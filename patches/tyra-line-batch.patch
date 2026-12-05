@@ -16,10 +16,10 @@ index 653ac9a..099c8db 100644
  
  $(BUILDDIR)/%.$(OBJEXT): $(SRCDIR)/%.$(VCLEXT)
 diff --git a/engine/inc/renderer/3d/renderer_3d_utility.hpp b/engine/inc/renderer/3d/renderer_3d_utility.hpp
-index 4d48171..e91bccf 100644
+index 4d48171..f899697 100644
 --- a/engine/inc/renderer/3d/renderer_3d_utility.hpp
 +++ b/engine/inc/renderer/3d/renderer_3d_utility.hpp
-@@ -1,67 +1,109 @@
+@@ -1,67 +1,117 @@
 -/*
 -# _____        ____   ___
 -#   |     \/   ____| |___|
@@ -130,6 +130,14 @@ index 4d48171..e91bccf 100644
 +  void pushLine(const Vec4& from, const Vec4& to, const Color& color);
 +  void flushLines();
 +
++  // Depth for batched lines (racer patch): when lineDepthTest is set, the
++  // batch writes TEST_1 (z test GEQUAL, like the 3D pipelines) so lines hide
++  // behind z-buffered geometry and write z themselves. lineDepthBias (in GS
++  // z units, 24-bit) pulls every line toward the camera so lines lying on a
++  // surface do not stipple against it.
++  bool lineDepthTest = false;
++  u32 lineDepthBias = 0;
++
 +  // Running totals for profiling (never reset by the engine): batches sent,
 +  // lines pushed, lines that survived clipping, EE cycles spent in
 +  // flushLines().
@@ -197,7 +205,7 @@ index 4d48171..e91bccf 100644
 +
 +}  // namespace Tyra
 diff --git a/engine/src/renderer/3d/renderer_3d_utility.cpp b/engine/src/renderer/3d/renderer_3d_utility.cpp
-index 62a90d9..78c8078 100644
+index 62a90d9..2fb3bd7 100644
 --- a/engine/src/renderer/3d/renderer_3d_utility.cpp
 +++ b/engine/src/renderer/3d/renderer_3d_utility.cpp
 @@ -19,7 +19,7 @@
@@ -209,7 +217,7 @@ index 62a90d9..78c8078 100644
  
  Renderer3DUtility::~Renderer3DUtility() {}
  
-@@ -111,6 +111,114 @@ void Renderer3DUtility::drawLine(const Vec4& from, const Vec4& to,
+@@ -111,6 +111,125 @@ void Renderer3DUtility::drawLine(const Vec4& from, const Vec4& to,
    packet2_free(packet);
  }
  
@@ -285,8 +293,19 @@ index 62a90d9..78c8078 100644
 +  // Pass 1 is the thickening copy, offset by the 2049/2048 screen scale.
 +  const s8 thickness = 2;
 +  const u32 loops = static_cast<u32>(visible) * thickness;
-+  packet2_add_u64(packet, GIF_SET_TAG(1, 0, 0, 0, GIF_FLG_PACKED, 1));
++  packet2_add_u64(packet, GIF_SET_TAG(2, 0, 0, 0, GIF_FLG_PACKED, 1));
 +  packet2_add_u64(packet, GIF_REG_AD);
++  if (lineDepthTest) {
++    packet2_add_u64(packet,
++                    GS_SET_TEST(DRAW_ENABLE, ATEST_METHOD_NOTEQUAL, 0x00,
++                                ATEST_KEEP_FRAMEBUFFER, DRAW_DISABLE,
++                                DRAW_DISABLE, DRAW_ENABLE,
++                                ZTEST_METHOD_GREATER_EQUAL));
++  } else {
++    packet2_add_u64(packet,
++                    GS_SET_TEST(0, 0, 0, 0, 0, 0, DRAW_ENABLE, ZTEST_METHOD_ALLPASS));
++  }
++  packet2_add_u64(packet, GS_REG_TEST);
 +  packet2_add_u64(packet,
 +                  GS_SET_PRIM(prim.type, prim.shading, prim.mapping,
 +                              prim.fogging, prim.blending, prim.antialiasing,
@@ -324,7 +343,7 @@ index 62a90d9..78c8078 100644
  void Renderer3DUtility::drawBBox(const CoreBBox& v, const Color& color) {
    const u8 stripsCount = 6;
    const u8 vertCount = 4;
-@@ -312,4 +420,102 @@ bool Renderer3DUtility::calcLineVertices(xyz_t* outputArray, const Vec4& a,
+@@ -312,4 +431,104 @@ bool Renderer3DUtility::calcLineVertices(xyz_t* outputArray, const Vec4& a,
    return true;
  }
  
@@ -418,11 +437,13 @@ index 62a90d9..78c8078 100644
 +
 +  outputArray[0].x = static_cast<u16>(ftoi4(converted1.x));
 +  outputArray[0].y = static_cast<u16>(ftoi4(converted1.y));
-+  outputArray[0].z = static_cast<u32>(ftoi4(converted1.z));
++  u32 za = static_cast<u32>(ftoi4(converted1.z)) + lineDepthBias;
++  u32 zb = static_cast<u32>(ftoi4(converted2.z)) + lineDepthBias;
++  outputArray[0].z = za;
 +
 +  outputArray[1].x = static_cast<u16>(ftoi4(converted2.x));
 +  outputArray[1].y = static_cast<u16>(ftoi4(converted2.y));
-+  outputArray[1].z = static_cast<u32>(ftoi4(converted2.z));
++  outputArray[1].z = zb;
 +  return true;
 +}
 +

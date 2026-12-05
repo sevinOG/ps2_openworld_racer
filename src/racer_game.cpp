@@ -100,6 +100,8 @@ constexpr float kFeelHz = 30.0F;
 // EE clock (COP0 Count) and the NTSC field rate, for frame timing.
 constexpr float kEeHz = 294912000.0F;
 constexpr float kFieldHz = 59.94F;
+// GS z units (32-bit z buffer) every crayon line is pulled toward the camera.
+constexpr unsigned int kLineDepthBias = 4096;
 
 namespace {
 inline unsigned int eeCycles();
@@ -3989,6 +3991,15 @@ void RacerGame::loop() {
   Tyra::PlanesClipAlgorithm::clipMargin =
       (firstPerson && !atBench) ? kFpClipMargin : kTpClipMargin;
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
+#ifndef RACER_LINES_NO_DEPTH
+  // Crayon lines z-test against the filled ground (and write z), pulled a
+  // little toward the camera so lines lying on the ground stay solid.
+  engine->renderer.renderer3D.utility.lineDepthTest = true;
+#ifdef RACER_LOADER_TEST
+  if (testLinesNoDepth) engine->renderer.renderer3D.utility.lineDepthTest = false;
+#endif
+  engine->renderer.renderer3D.utility.lineDepthBias = kLineDepthBias;
+#endif
   engine->renderer.renderer3D.usePipeline(stapip);
   PROF_LAP(ProfBegin);
 #ifndef RACER_NO_GROUND

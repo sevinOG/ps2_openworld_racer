@@ -5,11 +5,11 @@ IMAGE="${TYRA_IMAGE:-h4570/tyra}"
 mkdir -p bin obj
 # Upstream Tyra has no line batcher, and its dep rule calls fmt, which the
 # h4570/tyra image does not ship. Apply our patch onto a clean submodule.
-# The marker is the newest patch's batched clipper; a tree with no patch or an
+# The marker is the newest patch's line depth test; a tree with no patch or an
 # older one gets those files reset and the current patch applied, and the
 # engine library is rebuilt below.
 UTIL=vendor/tyra/engine/inc/renderer/3d/renderer_3d_utility.hpp
-if ! grep -q 'calcBatchedLine' "$UTIL"; then
+if ! grep -q 'lineDepthTest' "$UTIL"; then
   git -C vendor/tyra checkout -- Makefile.base \
     engine/inc/renderer/3d/renderer_3d_utility.hpp \
     engine/src/renderer/3d/renderer_3d_utility.cpp
