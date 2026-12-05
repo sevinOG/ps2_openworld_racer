@@ -27,6 +27,7 @@ class GroundRenderer {
   int lastQuadUpdates() const { return quadUpdates; }  // quads rewritten
   int lastDetailQuads() const { return detailQuadsDrawn; }  // span-detail quads
   int lastDetailTris() const { return detailTris; }
+  int lastDetailDropped() const { return detailDropped; }  // overflowed quads
   // EE cycles this frame in tops / corners / colours / quads.
   unsigned int lastPhase(int i) const { return phase[i]; }
 
@@ -109,6 +110,7 @@ class GroundRenderer {
   int quadUpdates = 0;
   int detailQuadsDrawn = 0;
   int detailTris = 0;
+  int detailDropped = 0;
   unsigned int phase[4] = {};
 };
 

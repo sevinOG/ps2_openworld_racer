@@ -287,6 +287,14 @@ class RacerGame : public Tyra::Game {
   void testPileReport(const char* tag, float tx, float tz);
   float testPeakBefore = 0.0F;
   bool testCamOverride = false;
+  int testSideDropped = 0;
+  int testCaveStep = 0;
+  long long testCaveSnow0 = 0;
+  int testCaveBox[4] = {};
+  int testCaveFell = 0;
+  long long testCaveRelaxG = 0;
+  float testCaveRelaxT = 0.0F;
+  float testCaveHold = 0.0F;
   bool testLinesNoDepth = false;
   Tyra::Vec4 testCamPos, testCamLook;
   int testSiteX = 0, testSiteZ = 0;

@@ -380,6 +380,16 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
     relaxFrames = 900;
     relaxX = Terrain::cellOf(lip.x);
     relaxZ = Terrain::cellOf(lip.z);
+    // M4: cutting under a roof can leave it unsupported. Checked every 8th
+    // cutting frame around the lip; debris joins the slump below.
+    static unsigned int caveTick = 0;
+    if (cutThisFrameG > 0 && (caveTick++ & 7) == 0) {
+      Terrain::CollapseStats st;
+      if (Terrain::collapse(relaxX - 16, relaxZ - 16, relaxX + 16, relaxZ + 16, &st) > 0) {
+        relaxX = (st.x0 + st.x1) / 2;
+        relaxZ = (st.z0 + st.z1) / 2;
+      }
+    }
   }
   if (relaxFrames <= 0) return;
   relaxFrames--;

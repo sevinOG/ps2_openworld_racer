@@ -340,9 +340,13 @@ void GroundRenderer::buildDetail(FineSlot* s) {
 }
 
 namespace {
+int gDetailDropped = 0;  // quads that did not fit a detail buffer, this frame
 inline void pushQuad(Vec4* v, Color* c, int* n, int max, const Vec4& a, const Vec4& b,
                      const Vec4& cc, const Vec4& d, const Color& col) {
-  if (*n + 6 > max) return;
+  if (*n + 6 > max) {
+    gDetailDropped++;
+    return;
+  }
   int k = *n;
   v[k] = a; c[k++] = col;
   v[k] = b; c[k++] = col;
@@ -448,6 +452,7 @@ void GroundRenderer::buildSlice(FineSlot* s) {
 
 void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focusZ) {
   frame++;
+  gDetailDropped = 0;
   tris = 0;
   remeshes = 0;
   quadUpdates = 0;
@@ -637,6 +642,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   bag.count = static_cast<u32>(kRingSlots * kRingSlots * 6);
   stapip->core.render(&bag);
   tris += ringLive * 2;
+  detailDropped = gDetailDropped;
 }
 
 void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {

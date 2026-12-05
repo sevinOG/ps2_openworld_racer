@@ -682,6 +682,117 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
   return movedG;
 }
 
+// M4 cave-ins. A column with a gap holds a roof (every span above its lowest
+// gap). The roof is carried sideways by its neighbours: support spreads from
+// solid columns (no gap, top at or above the roof's underside) through
+// roofed columns, one cell per step, up to kMaxOverhangCells. Roofs further
+// out than that are unsupported: their spans drop, in order, onto what is
+// left of the column (mass moves whole, so it is exact), and the result is
+// left disturbed for relax() to slump to repose.
+namespace {
+constexpr int kCollapseMax = 64;  // box side, cells
+bool lowestGap(const Column& c, int* g) {
+  for (int k = 1; k < c.n; k++) {
+    if (c.s[k].bot > c.s[k - 1].top + 0.01F) {
+      *g = k;
+      return true;
+    }
+  }
+  return false;
+}
+}  // namespace
+
+int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
+  CollapseStats local = {};
+  if (!st) st = &local;
+  *st = CollapseStats{};
+  if (ix1 - ix0 + 1 > kCollapseMax) ix1 = ix0 + kCollapseMax - 1;
+  if (iz1 - iz0 + 1 > kCollapseMax) iz1 = iz0 + kCollapseMax - 1;
+  const int w = ix1 - ix0 + 1, h = iz1 - iz0 + 1;
+  if (w <= 0 || h <= 0) return 0;
+  static signed char dist[kCollapseMax][kCollapseMax];  // -1 unknown, roofed
+  static float roofBot[kCollapseMax][kCollapseMax];
+  static unsigned short qx[kCollapseMax * kCollapseMax], qz[kCollapseMax * kCollapseMax];
+  int qn = 0;
+  bool any = false;
+  for (int z = 0; z < h; z++) {
+    for (int x = 0; x < w; x++) {
+      dist[z][x] = 127;  // not part of a roof, not a support
+      Column c;
+      columnAt(ix0 + x, iz0 + z, &c);
+      int g;
+      if (lowestGap(c, &g)) {
+        dist[z][x] = -1;
+        roofBot[z][x] = c.s[g].bot;
+        st->roofCells++;
+        any = true;
+      } else {
+        roofBot[z][x] = columnTop(c);  // its top, for the support test
+      }
+    }
+  }
+  if (!any) return 0;
+  // Sources: solid columns next to a roofed cell and tall enough to carry it.
+  static const int nx[4] = {1, -1, 0, 0}, nz[4] = {0, 0, 1, -1};
+  for (int z = 0; z < h; z++) {
+    for (int x = 0; x < w; x++) {
+      if (dist[z][x] != -1) continue;
+      for (int k = 0; k < 4; k++) {
+        int ax = x + nx[k], az = z + nz[k];
+        if (ax < 0 || az < 0 || ax >= w || az >= h) continue;
+        if (dist[az][ax] != 127) continue;  // roofed (marked or not): no support
+        if (roofBot[az][ax] >= roofBot[z][x] - 0.01F) {
+          dist[z][x] = 1;
+          qx[qn] = static_cast<unsigned short>(x);
+          qz[qn++] = static_cast<unsigned short>(z);
+          break;
+        }
+      }
+    }
+  }
+  for (int q = 0; q < qn; q++) {
+    int x = qx[q], z = qz[q];
+    if (dist[z][x] >= kMaxOverhangCells) continue;
+    for (int k = 0; k < 4; k++) {
+      int ax = x + nx[k], az = z + nz[k];
+      if (ax < 0 || az < 0 || ax >= w || az >= h) continue;
+      if (dist[az][ax] != -1) continue;
+      dist[az][ax] = static_cast<signed char>(dist[z][x] + 1);
+      qx[qn] = static_cast<unsigned short>(ax);
+      qz[qn++] = static_cast<unsigned short>(az);
+    }
+  }
+  // Drop every roof left unsupported.
+  for (int z = 0; z < h; z++) {
+    for (int x = 0; x < w; x++) {
+      if (dist[z][x] != -1) continue;
+      Column* c = editColumn(ix0 + x, iz0 + z);
+      if (!c) continue;
+      int g;
+      if (!lowestGap(*c, &g)) continue;
+      Span fall[kMaxSpans];
+      int nf = 0;
+      for (int k = g; k < c->n; k++) fall[nf++] = c->s[k];
+      c->n = static_cast<unsigned char>(g);
+      c->s[g - 1].flags |= 1;
+      for (int k = 0; k < nf; k++) {
+        int put = deposit(ix0 + x, iz0 + z, fall[k].mat, fall[k].massG);
+        if (put != fall[k].massG) gLostG += fall[k].massG - put;
+        st->fellG += fall[k].massG;
+        if (fall[k].mat == MatSnow) st->fellSnowG += fall[k].massG;
+      }
+      st->spans += nf;
+      st->cells++;
+      if (st->cells == 1 || ix0 + x < st->x0) st->x0 = ix0 + x;
+      if (st->cells == 1 || ix0 + x > st->x1) st->x1 = ix0 + x;
+      if (st->cells == 1 || iz0 + z < st->z0) st->z0 = iz0 + z;
+      if (st->cells == 1 || iz0 + z > st->z1) st->z1 = iz0 + z;
+      markDirty(ix0 + x, iz0 + z);
+    }
+  }
+  return st->cells;
+}
+
 int moveSnow(int sx, int sz, int dx, int dz, float aboveY, int maxG) {
   int g = carveAbove(sx, sz, aboveY, MatSnow, maxG);
   if (g <= 0) return 0;

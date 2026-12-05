@@ -905,8 +905,11 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         float bzw = Terrain::cellCentre(testSiteZ);
         testCamPos = Vec4(bxw - 2.4F, testFloorY + 2.4F, bzw - 2.8F);
         testCamLook = Vec4(bxw + 0.3F, testFloorY + 0.7F, bzw);
+        if (ground.lastDetailDropped() > testSideDropped) testSideDropped = ground.lastDetailDropped();
       }
       if (testPhaseClock > 2.8F) {
+        printf("SIDE VIEW span detail: %d quads, %d tris, worst overflow %d quads dropped\n",
+               ground.lastDetailQuads(), ground.lastDetailTris(), testSideDropped);
         testBuildUndercutCam();
         // Count what the renderer drew for it this frame.
         int gaps = 0;
@@ -946,7 +949,107 @@ void RacerGame::testDumpScript(LoaderInput* in) {
     case 24:
       if (testPhaseClock > 2.5F) {
         testScoopReport("lines");
-        testPhaseTo(20, "DONE");
+        // M4: look down on the bank top over the cave before it goes.
+        float bxw = Terrain::cellCentre(testSiteX);
+        float bzw = Terrain::cellCentre(testSiteZ);
+        testCamPos = Vec4(bxw - 2.6F, testFloorY + 3.6F, bzw - 3.4F);
+        testCamLook = Vec4(bxw + 0.5F, testFloorY + 0.9F, bzw + 0.1F);
+        testPhaseTo(25, "CAVE-IN");
+      }
+      break;
+    case 25:
+      // Scripted cave-in: dig the cave deeper and wider (0.55 u under bank
+      // cells dx 0..11, dz -10..10), so the middle of the snow roof is more
+      // than 0.7 m from anything that carries it; Terrain::collapse drops
+      // it and relax() slumps the debris to repose.
+      if (testCaveStep == 0 && testPhaseClock > 1.2F) {
+        testCaveStep = 1;
+        testCaveSnow0 = Terrain::snowMassNowG() - Terrain::snowMassBaseG();
+        long long under = 0, placed = 0;
+        for (int dz = -10; dz <= 10; dz++) {
+          for (int dx = 0; dx < 12; dx++) {
+            int ix = testSiteX + dx, iz = testSiteZ + dz;
+            const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+            if (c && c->n > 1) {
+              bool gap = false;
+              for (int k = 1; k < c->n; k++) gap |= c->s[k].bot > c->s[k - 1].top + 0.01F;
+              if (gap) continue;  // already under the roof
+            }
+            float soilTop = Terrain::solidTopAt(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+            int g = Terrain::undercut(ix, iz, soilTop - 0.55F, Terrain::MatSoil, 2000000);
+            under += g;
+            placed += Terrain::deposit(testSiteX - 66 + (dx & 3), iz, Terrain::MatSoil, g);
+          }
+        }
+        testSkipNext = true;
+        printf("CAVE-IN dig: cave widened to dx 0..11, dz -10..10: soil undercut %lldg, placed %lldg "
+               "(%s)\n", under, placed, under == placed ? "soil conserved" : "SOIL MISMATCH");
+      } else if (testCaveStep == 1 && testPhaseClock > 1.8F) {
+        testCaveStep = 2;
+        unsigned int t0, t1;
+        asm volatile("mfc0 %0, $9" : "=r"(t0));
+        Terrain::CollapseStats st;
+        int fell = Terrain::collapse(testSiteX - 6, testSiteZ - 16, testSiteX + 18, testSiteZ + 16, &st);
+        asm volatile("mfc0 %0, $9" : "=r"(t1));
+        testCaveBox[0] = st.x0;
+        testCaveBox[1] = st.z0;
+        testCaveBox[2] = st.x1;
+        testCaveBox[3] = st.z1;
+        testCaveFell = fell;
+        testCaveRelaxG = 0;
+        testCaveRelaxT = 0.0F;
+        long long now = Terrain::snowMassNowG() - Terrain::snowMassBaseG();
+        testSkipNext = true;
+        printf("COLLAPSE roofed cells %d, unsupported (> %d cells from support) %d fell: %d spans, "
+               "%lldg (snow %lldg), cells x %d..%d z %d..%d; check %.2fms; snow mass %lld -> %lldg "
+               "(err %lldg), lost %dg\n",
+               st.roofCells, Terrain::kMaxOverhangCells, fell, st.spans, st.fellG, st.fellSnowG,
+               st.x0 - testSiteX, st.x1 - testSiteX, st.z0 - testSiteZ, st.z1 - testSiteZ,
+               static_cast<float>(t1 - t0) / 294912.0F, testCaveSnow0, now, now - testCaveSnow0,
+               Terrain::lostG());
+      } else if (testCaveStep == 2) {
+        // Slump: two relax passes a frame over the debris and its rim.
+        int m = Terrain::relax(testCaveBox[0] - 6, testCaveBox[1] - 6, testCaveBox[2] + 6,
+                               testCaveBox[3] + 6, 2);
+        testCaveRelaxG += m;
+        testCaveRelaxT += 1.0F / 60.0F;
+        if ((m == 0 && testCaveRelaxT > 0.3F) || testCaveRelaxT > 8.0F) {
+          testCaveStep = 3;
+          // Steepest snow step between two cells that both fell.
+          float worst = 0.0F, lo = 1e9F, hi = -1e9F;
+          for (int iz = testCaveBox[1]; iz <= testCaveBox[3]; iz++) {
+            for (int ix = testCaveBox[0]; ix <= testCaveBox[2]; ix++) {
+              const Terrain::Column* a = Terrain::storedColumnAt(ix, iz);
+              if (!a || a->n == 0) continue;
+              float ta = a->s[a->n - 1].top;
+              if (ta < lo) lo = ta;
+              if (ta > hi) hi = ta;
+              const Terrain::Column* b = Terrain::storedColumnAt(ix + 1, iz);
+              const Terrain::Column* d = Terrain::storedColumnAt(ix, iz + 1);
+              if (b && b->n && ix + 1 <= testCaveBox[2]) {
+                float t = fabsf(b->s[b->n - 1].top - ta) / Terrain::kCell;
+                if (t > worst) worst = t;
+              }
+              if (d && d->n && iz + 1 <= testCaveBox[3]) {
+                float t = fabsf(d->s[d->n - 1].top - ta) / Terrain::kCell;
+                if (t > worst) worst = t;
+              }
+            }
+          }
+          long long now = Terrain::snowMassNowG() - Terrain::snowMassBaseG();
+          printf("SETTLED after %.2fs, relax moved %lldg; debris tops %.3f..%.3fu, steepest step %.2f "
+                 "(repose %.2f); snow held (ground - base) %lld -> %lldg (err %lldg), lost %dg\n",
+                 testCaveRelaxT, testCaveRelaxG, lo, hi, worst,
+                 Terrain::kMaterials[Terrain::MatSnow].reposeTan, testCaveSnow0, now,
+                 now - testCaveSnow0, Terrain::lostG());
+          testScoopReport("cave-in");
+        }
+      } else if (testCaveStep == 3 && testCaveRelaxT > 0.0F) {
+        testCaveRelaxT = -1.0F;
+        testCaveHold = 0.0F;
+      } else if (testCaveStep == 3) {
+        testCaveHold += 1.0F / 60.0F;
+        if (testCaveHold > 2.0F) testPhaseTo(20, "DONE");
       }
       break;
     default:

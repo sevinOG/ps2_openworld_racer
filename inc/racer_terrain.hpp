@@ -119,6 +119,20 @@ int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG);
 // (x0, z0, x1, z1), if given, gets the cells that gave snow away.
 int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box = nullptr);
 
+// Cave-ins (plan M4): roofs (spans above a gap) further than
+// kMaxOverhangCells from a solid column that carries them fall onto the floor
+// below, mass exact; relax() then slumps the debris. Returns cells collapsed.
+constexpr int kMaxOverhangCells = 7;  // 0.7 m of unsupported snow roof
+struct CollapseStats {
+  int roofCells;      // roofed cells found in the box
+  int cells;          // roofed cells that fell
+  int spans;          // spans that fell
+  long long fellG;    // grams that fell (all materials)
+  long long fellSnowG;
+  int x0, z0, x1, z1;  // cells that fell
+};
+int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st = nullptr);
+
 // Carve snow above `aboveY` from one cell and put it on another (back-drag,
 // bulldozing). Exact: if the destination cannot take it, it goes back.
 // Returns grams moved.
