@@ -246,6 +246,7 @@ class RacerGame : public Tyra::Game {
   void exitLoader();
   void updateInLoader(float dt);
   void updateLoaderCamera(float dt);
+  void keepLoaderOutOfNearClip();
   void drawLoader();
   void drawTerrainEdits();
 #ifdef RACER_LOADER_TEST
@@ -261,6 +262,9 @@ class RacerGame : public Tyra::Game {
   float testCpuMsMax = 0.0F;
   int testFrames = 0;
   unsigned int testPrevFrameCycles = 0;
+  bool testSkipNext = false;
+  bool testSkipPending = false;
+  int testSkippedFrames = 0;
   unsigned int testPrevCpuCycles = 0;
   void testLoaderInput(float dt, LoaderInput* in);
   void testScoopScript(LoaderInput* in);

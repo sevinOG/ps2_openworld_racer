@@ -32,6 +32,7 @@ constexpr float kArticRate = 0.9F;     // rad/s
 constexpr float kLiftRate = 0.55F;     // rad/s
 constexpr float kTiltRate = 0.9F;      // rad/s
 constexpr float kSnowDens = 150.0F;
+constexpr unsigned short kPackDens = 400;  // kg/m^3 under a loaded tire
 
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
 Vec4 cross3(const Vec4& a, const Vec4& b) {
@@ -290,6 +291,28 @@ void WheelLoader::grade() {
   }
 }
 
+// Tires pack the snow they roll over: each contact patch (about 0.3 m
+// wide, 0.3 m long) compacts the top snow span to kPackDens, same mass,
+// so the machine settles into its own ruts.
+void WheelLoader::packUnderWheels() {
+  for (int w = 0; w < 4; w++) {
+    const Vec4& axle = w < 2 ? rR : fR;
+    const Vec4& fwd = w < 2 ? rF : fF;
+    for (int a = -1; a <= 1; a++) {
+      for (int b = -1; b <= 1; b++) {
+        float x = wheel[w].x + axle.x * Terrain::kCell * a + fwd.x * Terrain::kCell * b;
+        float z = wheel[w].z + axle.z * Terrain::kCell * a + fwd.z * Terrain::kCell * b;
+        int ix = Terrain::cellOf(x);
+        int iz = Terrain::cellOf(z);
+        // Only where the ground is already stored (prefetch keeps it so
+        // around the machine), so packing never forces a chunk fill.
+        if (!Terrain::chunkEdited(ix, iz)) continue;
+        Terrain::pack(ix, iz, kPackDens);
+      }
+    }
+  }
+}
+
 void WheelLoader::update(float dt, const LoaderInput& in) {
   // Articulated steering (kinematic steering cylinders). Stick right turns
   // right, which is decreasing yaw in this world (as with the ute).
@@ -323,11 +346,25 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   tilt += clampf(in.tilt, -1.0F, 1.0F) * kTiltRate * dt;
   tilt = clampf(tilt, kTiltMin, kTiltMax);
 
+  // Settle into the snow: pack under the tires (moving or not, once per
+  // cell, it only acts on looser snow), then solve on the packed surface.
+  solvePose();
+  Terrain::setSimCenter(joint.x, joint.z);
+  packUnderWheels();
   solvePose();
   groundBucket();
   solvePose();
 
   Terrain::setSimCenter(lip.x, lip.z);
+  // Have the ground ahead (and around) stored before the bucket or tires
+  // need it, a slice per frame.
+  Terrain::prefetch(lip.x + sinf(yawR + artic) * 2.0F,
+                    lip.z + cosf(yawR + artic) * 2.0F, 3.0F);
+  Terrain::prefetch(joint.x, joint.z, 4.5F);
+  if (relaxFrames > 0) {
+    // The settling box can spill into the next chunk too.
+    Terrain::prefetch(Terrain::cellCentre(relaxX), Terrain::cellCentre(relaxZ), 3.2F);
+  }
   scoop();
   grade();
   dump(dt);
@@ -347,7 +384,17 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   if (relaxFrames <= 0) return;
   relaxFrames--;
   const int r = 20;
-  int moved = Terrain::relax(relaxX - r, relaxZ - r, relaxX + r, relaxZ + r, 2);
+  int x0 = relaxX - r, z0 = relaxZ - r, x1 = relaxX + r, z1 = relaxZ + r;
+  if (!active && relaxBoxValid) {
+    // Only where snow was still moving last frame, plus a margin.
+    if (relaxBox[0] - 2 > x0) x0 = relaxBox[0] - 2;
+    if (relaxBox[1] - 2 > z0) z0 = relaxBox[1] - 2;
+    if (relaxBox[2] + 2 < x1) x1 = relaxBox[2] + 2;
+    if (relaxBox[3] + 2 < z1) z1 = relaxBox[3] + 2;
+  }
+  // One pass while the machine is also cutting/dragging (CPU), two after.
+  int moved = Terrain::relax(x0, z0, x1, z1, active ? 1 : 2, relaxBox);
+  relaxBoxValid = moved > 0;
   if (!active && moved == 0) relaxFrames = 0;
 }
 

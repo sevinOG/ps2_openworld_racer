@@ -16,14 +16,43 @@ namespace {
 
 struct Chunk {
   int cx, cz;
+  bool live;
   long long baseSnowG;
   Column col[kChunkCells * kChunkCells];
 };
 
 constexpr int kHashSize = 128;  // power of two, > kChunkPool
+constexpr int kCols = kChunkCells * kChunkCells;
 Chunk gPool[kChunkPool];
-int gUsed = 0;
+int gSlots = 0;                 // pool slots ever handed out
+int gUsed = 0;                  // live (stored, complete) chunks
 short gHash[kHashSize];         // pool index + 1, 0 = empty
+
+// Evicted chunks: only their edited columns, packed into an arena. The
+// chunk comes back (generator + these columns) when something nears it.
+struct Rec {
+  int cx, cz;
+  int off, bytes;
+  long long baseG, nowG;  // snow baseline and current snow, for the check
+};
+constexpr int kMaxRecs = 256;
+constexpr int kArenaBytes = 1536 * 1024;
+Rec gRecs[kMaxRecs];
+int gRecCount = 0;
+unsigned char gArena[kArenaBytes];
+int gArenaUsed = 0;
+long long gEvBaseG = 0;
+long long gEvNowG = 0;
+int gEvictions = 0;
+int gRestores = 0;
+int gSyncFills = 0;  // chunks an edit had to wait for (a hitch each)
+
+// One chunk at a time is filled a slice per frame (no hitch); an edit that
+// needs it right now finishes it on the spot.
+struct Pending {
+  bool active;
+  int slot, cx, cz, next, rec;
+} gPend = {};
 float gSimX = 0.0F;
 float gSimZ = 0.0F;
 int gRefused = 0;
@@ -63,6 +92,7 @@ float snowDepthM(float x, float z) {
 }
 
 void buildColumn(int ix, int iz, Column* c) {
+  c->pad[0] = 0;
   float x = cellCentre(ix);
   float z = cellCentre(iz);
   float h = generator(x, z);
@@ -76,6 +106,7 @@ void buildColumn(int ix, int iz, Column* c) {
   float soilBot = snowBot - soilT;
   float rockBot = soilBot - rockT;
   c->n = 3;
+  c->pad[0] = 0;
   c->s[0] = {rockBot, soilBot,
              massOf(rockT, kMaterials[MatRock].densityKgM3),
              kMaterials[MatRock].densityKgM3, MatRock, 0};
@@ -98,29 +129,194 @@ long long chunkSnow(const Chunk& ch) {
   return g;
 }
 
-Chunk* allocChunk(int cx, int cz) {
-  if (gUsed >= kChunkPool) return nullptr;
-  Chunk* ch = &gPool[gUsed];
-  ch->cx = cx;
-  ch->cz = cz;
-  int x0 = cx << kChunkShift;
-  int z0 = cz << kChunkShift;
-  for (int j = 0; j < kChunkCells; j++) {
-    for (int i = 0; i < kChunkCells; i++) {
-      buildColumn(x0 + i, z0 + j, &ch->col[j * kChunkCells + i]);
+void rebuildHash() {
+  memset(gHash, 0, sizeof(gHash));
+  gLast = nullptr;
+  for (int i = 0; i < gSlots; i++) {
+    if (!gPool[i].live) continue;
+    unsigned int h = hashOf(gPool[i].cx, gPool[i].cz);
+    for (int probe = 0; probe < kHashSize; probe++) {
+      short& e = gHash[(h + probe) & (kHashSize - 1)];
+      if (e == 0) {
+        e = static_cast<short>(i + 1);
+        break;
+      }
     }
   }
-  ch->baseSnowG = chunkSnow(*ch);
-  unsigned int h = hashOf(cx, cz);
-  for (int probe = 0; probe < kHashSize; probe++) {
-    short& e = gHash[(h + probe) & (kHashSize - 1)];
-    if (e == 0) {
-      e = static_cast<short>(gUsed + 1);
-      break;
+}
+
+int findRec(int cx, int cz) {
+  for (int i = 0; i < gRecCount; i++) {
+    if (gRecs[i].cx == cx && gRecs[i].cz == cz) return i;
+  }
+  return -1;
+}
+
+constexpr int kSpanBytes = 12;  // bot, massG, dens, mat, flags (top derived)
+
+void compactArena() {
+  // Records sorted by offset, slid down over the gaps.
+  for (int i = 1; i < gRecCount; i++) {
+    Rec r = gRecs[i];
+    int j = i - 1;
+    while (j >= 0 && gRecs[j].off > r.off) {
+      gRecs[j + 1] = gRecs[j];
+      j--;
+    }
+    gRecs[j + 1] = r;
+  }
+  int at = 0;
+  for (int i = 0; i < gRecCount; i++) {
+    if (gRecs[i].off != at) memmove(gArena + at, gArena + gRecs[i].off, gRecs[i].bytes);
+    gRecs[i].off = at;
+    at += gRecs[i].bytes;
+  }
+  gArenaUsed = at;
+}
+
+bool evictSlot(int slot) {
+  Chunk& ch = gPool[slot];
+  int bytes = 0;
+  for (int i = 0; i < kCols; i++) {
+    if (ch.col[i].pad[0] & 1) bytes += 4 + kSpanBytes * ch.col[i].n;
+  }
+  if (gRecCount >= kMaxRecs) return false;
+  if (gArenaUsed + bytes > kArenaBytes) compactArena();
+  if (gArenaUsed + bytes > kArenaBytes) return false;
+  unsigned char* w = gArena + gArenaUsed;
+  for (int i = 0; i < kCols; i++) {
+    const Column& c = ch.col[i];
+    if (!(c.pad[0] & 1)) continue;
+    w[0] = static_cast<unsigned char>(i & 0xff);
+    w[1] = static_cast<unsigned char>(i >> 8);
+    w[2] = c.n;
+    w[3] = 0;
+    w += 4;
+    for (int k = 0; k < c.n; k++) {
+      memcpy(w, &c.s[k].bot, 4);
+      memcpy(w + 4, &c.s[k].massG, 4);
+      memcpy(w + 8, &c.s[k].dens, 2);
+      w[10] = c.s[k].mat;
+      w[11] = c.s[k].flags;
+      w += kSpanBytes;
     }
   }
+  Rec& r = gRecs[gRecCount++];
+  r.cx = ch.cx;
+  r.cz = ch.cz;
+  r.off = gArenaUsed;
+  r.bytes = bytes;
+  r.baseG = ch.baseSnowG;
+  r.nowG = chunkSnow(ch);
+  gArenaUsed += bytes;
+  gEvBaseG += r.baseG;
+  gEvNowG += r.nowG;
+  ch.live = false;
+  gUsed--;
+  gEvictions++;
+  rebuildHash();
+  return true;
+}
+
+void restoreInto(Chunk& ch, int ri) {
+  Rec r = gRecs[ri];
+  const unsigned char* p = gArena + r.off;
+  const unsigned char* end = p + r.bytes;
+  while (p < end) {
+    int i = p[0] | (p[1] << 8);
+    Column& c = ch.col[i];
+    c.n = p[2];
+    c.pad[0] = 1;
+    p += 4;
+    for (int k = 0; k < c.n; k++) {
+      memcpy(&c.s[k].bot, p, 4);
+      memcpy(&c.s[k].massG, p + 4, 4);
+      memcpy(&c.s[k].dens, p + 8, 2);
+      c.s[k].mat = p[10];
+      c.s[k].flags = p[11];
+      c.s[k].top = c.s[k].bot + thicknessOf(c.s[k].massG, c.s[k].dens);
+      p += kSpanBytes;
+    }
+  }
+  ch.baseSnowG = r.baseG;
+  gEvBaseG -= r.baseG;
+  gEvNowG -= r.nowG;
+  gRecs[ri] = gRecs[--gRecCount];  // arena bytes stay until compaction
+  gRestores++;
+}
+
+// A pool slot for a new chunk: a free one, else evict the stored chunk
+// farthest from the sim centre. -1 if nothing can be evicted.
+int takeSlot() {
+  if (gSlots < kChunkPool) return gSlots++;
+  int best = -1;
+  float bestD = -1.0F;
+  for (int i = 0; i < gSlots; i++) {
+    if (!gPool[i].live) return i;
+    float x = (static_cast<float>(gPool[i].cx) + 0.5F) * kCell * kChunkCells - gSimX;
+    float z = (static_cast<float>(gPool[i].cz) + 0.5F) * kCell * kChunkCells - gSimZ;
+    float d = x * x + z * z;
+    if (d > bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  if (best < 0 || !evictSlot(best)) return -1;
+  return best;
+}
+
+bool beginChunk(int cx, int cz) {
+  if (gPend.active) return false;
+  int slot = takeSlot();
+  if (slot < 0) return false;
+  gPend.active = true;
+  gPend.slot = slot;
+  gPend.cx = cx;
+  gPend.cz = cz;
+  gPend.next = 0;
+  gPend.rec = findRec(cx, cz);
+  gPool[slot].live = false;
+  gPool[slot].cx = cx;
+  gPool[slot].cz = cz;
+  return true;
+}
+
+void stepPending(int budget) {
+  if (!gPend.active) return;
+  Chunk& ch = gPool[gPend.slot];
+  int x0 = gPend.cx << kChunkShift;
+  int z0 = gPend.cz << kChunkShift;
+  int end = gPend.next + budget;
+  if (end > kCols) end = kCols;
+  for (int i = gPend.next; i < end; i++) {
+    buildColumn(x0 + (i & (kChunkCells - 1)), z0 + (i >> kChunkShift), &ch.col[i]);
+  }
+  gPend.next = end;
+  if (end < kCols) return;
+  int ri = findRec(gPend.cx, gPend.cz);  // index may have moved
+  if (ri >= 0) {
+    restoreInto(ch, ri);
+  } else {
+    ch.baseSnowG = chunkSnow(ch);
+  }
+  ch.live = true;
   gUsed++;
-  return ch;
+  gPend.active = false;
+  rebuildHash();
+}
+
+Chunk* ensureChunk(int cx, int cz) {
+  Chunk* f = findChunk(cx, cz);
+  if (f) return f;
+  gSyncFills++;
+  if (gPend.active) {
+    bool same = gPend.cx == cx && gPend.cz == cz;
+    stepPending(kCols);
+    if (same) return findChunk(cx, cz);
+  }
+  if (!beginChunk(cx, cz)) return nullptr;
+  stepPending(kCols);
+  return findChunk(cx, cz);
 }
 
 inline Column* storedColumn(int ix, int iz) {
@@ -169,6 +365,15 @@ void init() {
   memset(gHash, 0, sizeof(gHash));
   gLast = nullptr;
   gUsed = 0;
+  gSlots = 0;
+  gRecCount = 0;
+  gArenaUsed = 0;
+  gEvBaseG = 0;
+  gEvNowG = 0;
+  gEvictions = 0;
+  gRestores = 0;
+  gSyncFills = 0;
+  gPend = {};
   gRefused = 0;
   gLostG = 0;
   gDirty = false;
@@ -248,19 +453,24 @@ float solidTopAt(float x, float z) {
 
 Column* editColumn(int ix, int iz) {
   Column* c = storedColumn(ix, iz);
-  if (c) return c;
+  if (c) {
+    c->pad[0] |= 1;  // edited: kept if the chunk is ever evicted
+    return c;
+  }
   float dx = cellCentre(ix) - gSimX;
   float dz = cellCentre(iz) - gSimZ;
   if (dx * dx + dz * dz > kSimDiscRadius * kSimDiscRadius) {
     gRefused++;
     return nullptr;
   }
-  Chunk* ch = allocChunk(chunkCoord(ix), chunkCoord(iz));
+  Chunk* ch = ensureChunk(chunkCoord(ix), chunkCoord(iz));
   if (!ch) {
     gRefused++;
     return nullptr;
   }
-  return storedColumn(ix, iz);
+  Column* nc = storedColumn(ix, iz);
+  if (nc) nc->pad[0] |= 1;
+  return nc;
 }
 
 int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG) {
@@ -303,7 +513,17 @@ int deposit(int ix, int iz, unsigned char mat, int massG) {
   Column* c = editColumn(ix, iz);
   if (!c) return 0;
   if (c->n > 0 && c->s[c->n - 1].mat == mat) {
+    // Same material on top: one span, volumes add (loose snow landing on
+    // packed snow lowers the span's mean density, it does not compress).
     Span& sp = c->s[c->n - 1];
+    unsigned short d0 = kMaterials[mat].densityKgM3;
+    if (sp.dens != d0) {
+      float v = static_cast<float>(sp.massG) / static_cast<float>(sp.dens) +
+                static_cast<float>(massG) / static_cast<float>(d0);
+      float d = static_cast<float>(sp.massG + massG) / v;
+      sp.dens = static_cast<unsigned short>(d + 0.5F);
+      sp.flags &= static_cast<unsigned char>(~2);
+    }
     sp.massG += massG;
     refreshTop(&sp);
     sp.flags |= 1;
@@ -318,8 +538,9 @@ int deposit(int ix, int iz, unsigned char mat, int massG) {
   return massG;
 }
 
-int relax(int ix0, int iz0, int ix1, int iz1, int iters) {
+int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
   int movedG = 0;
+  int bx0 = ix1, bz0 = iz1, bx1 = ix0, bz1 = iz0;
   static const int kNx[4] = {1, -1, 0, 0};
   static const int kNz[4] = {0, 0, 1, -1};
   static int sweep = 0;
@@ -364,6 +585,11 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters) {
           if (deposit(ix + kNx[k], iz + kNz[k], MatSnow, g) != g) continue;
           top.massG -= g;
           movedG += g;
+          a->pad[0] |= 1;
+          if (ix < bx0) bx0 = ix;
+          if (ix > bx1) bx1 = ix;
+          if (iz < bz0) bz0 = iz;
+          if (iz > bz1) bz1 = iz;
           refreshTop(&top);
           top.flags |= 1;
           if (top.massG <= 0) {
@@ -374,6 +600,12 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters) {
         }
       }
     }
+  }
+  if (box) {
+    box[0] = bx0;
+    box[1] = bz0;
+    box[2] = bx1;
+    box[3] = bz1;
   }
   return movedG;
 }
@@ -443,16 +675,97 @@ bool dirtyBox(int* ix0, int* iz0, int* ix1, int* iz1) {
 }
 
 long long snowMassNowG() {
-  long long g = 0;
-  for (int i = 0; i < gUsed; i++) g += chunkSnow(gPool[i]);
+  long long g = gEvNowG;
+  for (int i = 0; i < gSlots; i++) {
+    if (gPool[i].live) g += chunkSnow(gPool[i]);
+  }
   return g;
 }
 
 long long snowMassBaseG() {
-  long long g = 0;
-  for (int i = 0; i < gUsed; i++) g += gPool[i].baseSnowG;
+  long long g = gEvBaseG;
+  for (int i = 0; i < gSlots; i++) {
+    if (gPool[i].live) g += gPool[i].baseSnowG;
+  }
   return g;
 }
+
+int pack(int ix, int iz, unsigned short dens) {
+  Column probe;
+  columnAt(ix, iz, &probe);
+  if (probe.n == 0) return 0;
+  const Span& pt = probe.s[probe.n - 1];
+  if (pt.mat != MatSnow || pt.dens >= dens) return 0;
+  Column* c = editColumn(ix, iz);
+  if (!c) return 0;
+  Span& sp = c->s[c->n - 1];
+  float before = sp.top;
+  sp.dens = dens;
+  refreshTop(&sp);
+  sp.flags |= 2;
+  markDirty(ix, iz);
+  return static_cast<int>((before - sp.top) * 1000.0F);
+}
+
+void service(float x, float z, float restoreR) {
+  stepPending(kServiceColumns);
+  if (gPend.active || gRecCount == 0) return;
+  int best = -1;
+  float bestD = restoreR * restoreR;
+  for (int i = 0; i < gRecCount; i++) {
+    float cx = (static_cast<float>(gRecs[i].cx) + 0.5F) * kCell * kChunkCells - x;
+    float cz = (static_cast<float>(gRecs[i].cz) + 0.5F) * kCell * kChunkCells - z;
+    float d = cx * cx + cz * cz;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  if (best >= 0) beginChunk(gRecs[best].cx, gRecs[best].cz);
+}
+
+void prefetch(float x, float z, float r) {
+  if (gPend.active) return;
+  int c0x = cellOf(x - r) >> kChunkShift;
+  int c1x = cellOf(x + r) >> kChunkShift;
+  int c0z = cellOf(z - r) >> kChunkShift;
+  int c1z = cellOf(z + r) >> kChunkShift;
+  const float half = 0.5F * kCell * kChunkCells;
+  for (int cz = c0z; cz <= c1z; cz++) {
+    for (int cx = c0x; cx <= c1x; cx++) {
+      if (findChunk(cx, cz)) continue;
+      float mx = (static_cast<float>(cx) + 0.5F) * kCell * kChunkCells;
+      float mz = (static_cast<float>(cz) + 0.5F) * kCell * kChunkCells;
+      // Chunk must touch the circle and lie inside the sim disc.
+      float dx = fabsf(mx - x) - half;
+      float dz = fabsf(mz - z) - half;
+      dx = dx > 0.0F ? dx : 0.0F;
+      dz = dz > 0.0F ? dz : 0.0F;
+      if (dx * dx + dz * dz > r * r) continue;
+      float sx = mx - gSimX;
+      float sz = mz - gSimZ;
+      if (sx * sx + sz * sz > kSimDiscRadius * kSimDiscRadius) continue;
+      beginChunk(cx, cz);
+      return;
+    }
+  }
+}
+
+int evictAll() {
+  int n = 0;
+  if (gPend.active) stepPending(kCols);
+  for (int i = 0; i < gSlots; i++) {
+    if (gPool[i].live && evictSlot(i)) n++;
+  }
+  return n;
+}
+
+int evictedChunks() { return gRecCount; }
+int arenaBytes() { return gArenaUsed; }
+int evictions() { return gEvictions; }
+int restores() { return gRestores; }
+int syncFills() { return gSyncFills; }
+bool pendingChunk() { return gPend.active; }
 
 int chunksInUse() { return gUsed; }
 int refusedEdits() { return gRefused; }

@@ -150,6 +150,26 @@ void RacerGame::updateLoaderCamera(float dt) {
   Vec4 desired(target.x - sy * dist, target.y + 6.0F, target.z - cy * dist);
   camPos += (desired - camPos) * (1.0F - expf(-5.0F * dt));
   camLook = Vec4(target.x + sy * 2.0F, target.y + 1.2F, target.z + cy * 2.0F);
+  keepLoaderOutOfNearClip();
+}
+
+// Tyra drops lines nearer than ~10 units in third person, so keep the
+// chase camera at least kMinCam from every part of the loader (pushing it
+// straight away from the nearest one).
+void RacerGame::keepLoaderOutOfNearClip() {
+  const WheelLoader& L = loader;
+  const float kMinCam = 11.5F;
+  Vec4 pts[5] = {L.rearAxle + L.rF * -1.4F, L.joint, L.lip,
+                 L.rearAxle + L.rU * 2.35F, L.frontAxle};
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < 5; i++) {
+      Vec4 d = camPos - pts[i];
+      float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+      if (len >= kMinCam || len < 1e-3F) continue;
+      float k = kMinCam / len;
+      camPos = Vec4(pts[i].x + d.x * k, pts[i].y + d.y * k, pts[i].z + d.z * k);
+    }
+  }
 }
 
 void RacerGame::drawLoader() {
@@ -361,6 +381,18 @@ void RacerGame::drawTerrainEdits() {
   z0 -= 4;
   x1 += 4;
   z1 += 4;
+  // Only the part near the action, so the grid stays fine.
+  {
+    const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    const int kReach = 70;
+    int fx = Terrain::cellOf(f.x);
+    int fz = Terrain::cellOf(f.z);
+    if (x0 < fx - kReach) x0 = fx - kReach;
+    if (x1 > fx + kReach) x1 = fx + kReach;
+    if (z0 < fz - kReach) z0 = fz - kReach;
+    if (z1 > fz + kReach) z1 = fz + kReach;
+    if (x0 > x1 || z0 > z1) return;
+  }
   // Keep the overlay near the focus and within a fixed line budget.
   int span = (x1 - x0) > (z1 - z0) ? (x1 - x0) : (z1 - z0);
   int stride = span / 26 + 1;
@@ -371,7 +403,7 @@ void RacerGame::drawTerrainEdits() {
   if (nx > kMax) nx = kMax;
   if (nz > kMax) nz = kMax;
   static float hts[kMax][kMax];
-  static unsigned char kind[kMax][kMax];  // 0 none, 1 snow, 2 scraped, 3 piled
+  static unsigned char kind[kMax][kMax];  // 0 none, 1 snow, 2 scraped, 3 piled, 4 packed
   for (int j = 0; j < nz; j++) {
     for (int i = 0; i < nx; i++) {
       int ix = x0 + i * stride;
@@ -391,7 +423,11 @@ void RacerGame::drawTerrainEdits() {
       } else if (c.n > 0) {
         touched = true;
       }
-      if (!touched) {
+      bool packed = c.n > 0 && c.s[c.n - 1].mat == Terrain::MatSnow &&
+                    (c.s[c.n - 1].flags & 2) != 0;
+      if (packed) {
+        kind[j][i] = 4;
+      } else if (!touched) {
         kind[j][i] = 1;
       } else if (snowT < 0.30F) {
         kind[j][i] = 2;
@@ -405,7 +441,9 @@ void RacerGame::drawTerrainEdits() {
   Color snowC(236.0F, 228.0F, 236.0F);
   Color cutC(150.0F, 132.0F, 210.0F);
   Color pileC(255.0F, 255.0F, 255.0F);
+  Color packC(176.0F, 168.0F, 196.0F);
   auto colorOf = [&](int a, int b) -> const Color& {
+    if (a == 4 && b == 4) return packC;
     if (a == 2 || b == 2) return cutC;
     if (a == 3 || b == 3) return pileC;
     return snowC;
@@ -435,6 +473,7 @@ void RacerGame::drawTerrainEdits() {
 // dent is in view, hold, then tip it out (early dump, plan M2) and hold.
 // Masses and frame times go to the EE console.
 void RacerGame::testScoopReport(const char* tag) {
+  testSkipNext = true;  // this frame does test-only scans and printing
   long long now = Terrain::snowMassNowG();
   long long base = Terrain::snowMassBaseG();
   long long bucket = loader.loadG;
@@ -446,15 +485,18 @@ void RacerGame::testScoopReport(const char* tag) {
   float cpuMs = testFrames > 0 ? testCpuMsSum / static_cast<float>(testFrames) : 0.0F;
   printf("MASS %s t=%.2f ground=%lldg bucket=%lldg base=%lldg err=%lldg "
          "(%.4f%% of moved, %.6f%% of base) cut=%lldg dumped=%lldg graded=%lldg lost=%dg fill=%.0f%% "
-         "lift=%.2f tilt=%.2f chunks=%d refused=%d frame avg=%.2fms max=%.2fms "
-         "(%.1f fps) cpu avg=%.2fms max=%.2fms over %d frames\n",
+         "lift=%.2f tilt=%.2f sink=%.3fu chunks=%d refused=%d sync=%d frame avg=%.2fms max=%.2fms "
+         "(%.1f fps) cpu avg=%.2fms max=%.2fms over %d frames (+%d report frames "
+         "not timed)\n",
          tag, scoopClock, now, bucket, base, err, errPctMoved, errPctBase,
          loader.cutTotalG, loader.dumpedTotalG, loader.gradedTotalG,
          Terrain::lostG(), loader.fill() * 100.0F,
-         loader.lift, loader.tilt, Terrain::chunksInUse(),
-         Terrain::refusedEdits(), avgMs, testFrameMsMax,
+         loader.lift, loader.tilt,
+         Terrain::generator(loader.rx, loader.rz) + loader.tireR - loader.rearAxle.y,
+         Terrain::chunksInUse(),
+         Terrain::refusedEdits(), Terrain::syncFills(), avgMs, testFrameMsMax,
          avgMs > 0.0F ? 1000.0F / avgMs : 0.0F, cpuMs, testCpuMsMax,
-         testFrames);
+         testFrames, testSkippedFrames);
   testFrameMsSum = 0.0F;
   testFrameMsMax = 0.0F;
   testCpuMsSum = 0.0F;
@@ -464,6 +506,16 @@ void RacerGame::testScoopReport(const char* tag) {
 
 void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
                                    unsigned int cpuCycles) {
+  // Frames that ran a report (stats scans over thousands of columns and
+  // console printing) are test instrumentation, counted apart. The timing
+  // noted now is the previous loop's, so the flag is delayed one loop.
+  bool skip = testSkipPending;
+  testSkipPending = testSkipNext;
+  testSkipNext = false;
+  if (skip) {
+    testSkippedFrames++;
+    return;
+  }
   float ms = static_cast<float>(frameCycles) * 1000.0F / kEeHzL;
   float cpu = static_cast<float>(cpuCycles) * 1000.0F / kEeHzL;
   if (ms > 0.0F && ms < 500.0F) {
@@ -484,6 +536,7 @@ void RacerGame::testPhaseTo(int p, const char* name) {
 }
 
 void RacerGame::testPileReport(const char* tag, float tx, float tz) {
+  testSkipNext = true;
   Terrain::PileStats st = Terrain::pileStats(tx, tz, 28);
   float dx = st.cx - tx;
   float dz = st.cz - tz;
@@ -713,6 +766,32 @@ void RacerGame::testDumpScript(LoaderInput* in) {
                testPeakBefore, after,
                testPeakBefore > 0.0F ? 100.0F * (1.0F - after / testPeakBefore) : 0.0F,
                L.gradedTotalG);
+        testPeakBefore = Terrain::pileStats(kDumpTx, kDumpTz, 28).peak;
+        testPhaseTo(16, "EVICT ALL");
+      }
+      break;
+    case 16: {
+      // Chunk persistence: push every stored chunk out to the arena, check
+      // the books still balance and the ground reads as generated, then let
+      // service() bring them back and compare the pile.
+      int n = Terrain::evictAll();
+      float h = Terrain::heightAt(kDumpTx, kDumpTz);
+      printf("EVICT %d chunks -> arena %d bytes, %d records; height at target "
+             "%.3f (generator %.3f)\n",
+             n, Terrain::arenaBytes(), Terrain::evictedChunks(), h,
+             Terrain::generator(kDumpTx, kDumpTz));
+      testScoopReport("evicted");
+      testPhaseTo(17, "RESTORE");
+      break;
+    }
+    case 17:
+      if (Terrain::evictedChunks() == 0 || testPhaseClock > 6.0F) {
+        float after = Terrain::pileStats(kDumpTx, kDumpTz, 28).peak;
+        printf("RESTORE %d left after %.2fs, %d restores; pile peak %.3fu "
+               "before evict, %.3fu after restore\n",
+               Terrain::evictedChunks(), testPhaseClock, Terrain::restores(),
+               testPeakBefore, after);
+        testScoopReport("restored");
         testPhaseTo(20, "DONE");
       }
       break;

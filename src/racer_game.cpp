@@ -3932,6 +3932,12 @@ void RacerGame::loop() {
     updateOnFoot(dt);
   }
   if (!inCar && !inLoader) updateCraft(dt);
+  // Terrain streaming: finish the chunk being filled, bring back evicted
+  // edits near whoever is active.
+  {
+    const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    Terrain::service(f.x, f.z, 10.0F);
+  }
   PROF_LAP(ProfUpdate);
   // Cubes step at a fixed 60 Hz so stacks settle the same at any frame rate.
   {

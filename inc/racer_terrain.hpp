@@ -22,7 +22,9 @@ constexpr float kCellAreaM2 = kCellM * kCellM;      // 0.01 m^2
 constexpr int kChunkShift = 5;
 constexpr int kChunkCells = 1 << kChunkShift;       // 32
 constexpr int kMaxSpans = 4;
-constexpr int kChunkPool = 40;                      // ~2.6 MB of columns
+constexpr int kChunkPool = 40;                      // ~2.8 MB of columns
+// Columns generated per frame for the chunk being filled in the background.
+constexpr int kServiceColumns = 256;
 // Sim disc: edits (and chunk allocation) only happen this close to the
 // active tool. 16 m in the plan.
 constexpr float kSimDiscRadius = 16.0F * kUnitsPerMetre;
@@ -49,12 +51,12 @@ struct Span {
   int massG;              // grams in this cell's span
   unsigned short dens;    // kg/m^3
   unsigned char mat;
-  unsigned char flags;    // bit 0: disturbed (scooped / deposited)
+  unsigned char flags;    // bit 0: disturbed (scooped / deposited), bit 1: packed
 };
 
 struct Column {
   unsigned char n;        // spans in use, bottom-up
-  unsigned char pad[3];
+  unsigned char pad[3];   // pad[0] bit 0: edited since generated
   Span s[kMaxSpans];
 };
 
@@ -109,8 +111,9 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG);
 int deposit(int ix, int iz, unsigned char mat, int massG);
 
 // Angle-of-repose slumping for disturbed snow inside the cell box,
-// `iters` passes. Mass moves in whole grams. Returns grams moved.
-int relax(int ix0, int iz0, int ix1, int iz1, int iters);
+// `iters` passes. Mass moves in whole grams. Returns grams moved; `box`
+// (x0, z0, x1, z1), if given, gets the cells that gave snow away.
+int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box = nullptr);
 
 // Carve snow above `aboveY` from one cell and put it on another (back-drag,
 // bulldozing). Exact: if the destination cannot take it, it goes back.
@@ -139,6 +142,27 @@ long long snowMassBaseG();
 int chunksInUse();
 int refusedEdits();
 int lostG();  // grams that could be placed nowhere (should stay 0)
+
+// Compact the top snow span of a cell to `dens` (tires): same mass,
+// thinner. Returns the sinkage in milli-units (0 if already that dense).
+int pack(int ix, int iz, unsigned short dens);
+
+// Chunk streaming. service() runs once a frame: it fills the pending chunk
+// a slice at a time and brings evicted chunks within `restoreR` of the
+// focus back. prefetch() starts filling a not-yet-stored chunk touching the
+// circle (inside the sim disc) so the machine never waits on one. When the
+// pool is full the stored chunk farthest from the sim centre is evicted:
+// its edited columns are packed into an arena, and its snow still counts
+// in the mass check.
+void service(float x, float z, float restoreR);
+void prefetch(float x, float z, float r);
+int evictAll();  // test hook: evict every stored chunk now
+int evictedChunks();
+int arenaBytes();
+int evictions();
+int restores();
+int syncFills();  // edits that had to fill a chunk on the spot
+bool pendingChunk();
 
 }  // namespace Terrain
 }  // namespace Racer

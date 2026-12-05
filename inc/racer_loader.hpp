@@ -73,6 +73,8 @@ class WheelLoader {
   bool grading = false;
   int relaxFrames = 0;
   int relaxX = 0, relaxZ = 0;  // cell the settling box is centred on
+  int relaxBox[4] = {0, 0, 0, 0};  // cells still moving last frame
+  bool relaxBoxValid = false;
 
   // Solved pose.
   Tyra::Vec4 rearAxle, joint, frontAxle;
@@ -90,6 +92,7 @@ class WheelLoader {
   void scoop();
   void dump(float dt);
   void grade();
+  void packUnderWheels();
 };
 
 }  // namespace Racer
