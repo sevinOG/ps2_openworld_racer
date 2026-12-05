@@ -16,7 +16,8 @@ VCLPPEXT    := vclpp
 DEPEXT      := d
 OBJEXT      := o
 
-CFLAGS      := -D_EE -Wall -O3
+# Test/profile variants: EXTRA_CFLAGS=-DRACER_TEST_SCOOP (see scripts/build-variant.sh)
+CFLAGS      := -D_EE -Wall -O3 $(EXTRA_CFLAGS)
 LIB         := -ltyra
 LIBDIRS     := -L$(ENGINEDIR)/bin
 INC         := -I$(INCDIR) -I$(ENGINEDIR)/inc

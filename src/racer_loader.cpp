@@ -1,0 +1,303 @@
+#include "racer_loader.hpp"
+
+#include <math.h>
+
+#include "racer_systems.hpp"
+#include "racer_terrain.hpp"
+
+namespace Racer {
+
+using Tyra::Vec4;
+
+const float WheelLoader::kProfile[WheelLoader::kProfileN][2] = {
+    {1.05F, -0.42F},   // lip
+    {0.08F, -0.42F},   // heel
+    {-0.12F, -0.22F},  // back, low
+    {-0.12F, 0.32F},   // back, top
+    {0.18F, 0.36F},    // spill guard
+};
+
+namespace {
+
+constexpr float kUnitsPerM = Terrain::kUnitsPerMetre;
+// Hydrostatic drive borrowed from the ute (Systems::kPumps / kMotors): the
+// engine-driven pump feeds both axle motors in parallel. Loader engine held
+// at a working 1100 rpm; the pump stroke is limited so the top speed is a
+// loader's, not a ute's.
+constexpr float kEngineRpm = 1100.0F;
+constexpr float kSwashLimit = 0.55F;
+constexpr float kSwashRate = 1.4F;     // stroke per second
+constexpr float kAccelMax = 3.0F;      // units/s^2 the loop can push
+constexpr float kArticRate = 0.9F;     // rad/s
+constexpr float kLiftRate = 0.55F;     // rad/s
+constexpr float kTiltRate = 0.9F;      // rad/s
+constexpr float kSnowDens = 150.0F;
+
+Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
+Vec4 cross3(const Vec4& a, const Vec4& b) {
+  return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+            a.x * b.y - a.y * b.x);
+}
+float dot3(const Vec4& a, const Vec4& b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+Vec4 norm3(const Vec4& a) {
+  float l = sqrtf(dot3(a, a));
+  if (l < 1e-6F) return v3(0.0F, 0.0F, 1.0F);
+  return v3(a.x / l, a.y / l, a.z / l);
+}
+Vec4 add(const Vec4& a, const Vec4& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
+Vec4 sub(const Vec4& a, const Vec4& b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+Vec4 mul(const Vec4& a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
+
+// Frame basis from a 3D forward and a 3D "rightish" (axle) direction.
+void basis(const Vec4& fwdIn, const Vec4& axleIn, Vec4* f, Vec4* r, Vec4* u) {
+  Vec4 fw = norm3(fwdIn);
+  Vec4 up = norm3(cross3(fw, axleIn));
+  if (up.y < 0.0F) up = mul(up, -1.0F);
+  Vec4 rt = norm3(cross3(up, fw));
+  if (dot3(rt, axleIn) < 0.0F) rt = mul(rt, -1.0F);
+  *f = fw;
+  *r = rt;
+  *u = up;
+}
+
+float clampf(float v, float lo, float hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+}  // namespace
+
+void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
+  tireR = tireRadius;
+  rx = x;
+  rz = z;
+  yawR = yaw;
+  artic = 0.0F;
+  speed = 0.0F;
+  swash = 0.0F;
+  lipPrevValid = false;
+  // Top speed per unit of pump stroke, from the ute's drive tables.
+  const auto& pump = Systems::kPumps[Systems::kPumpHydraulicMain];
+  const auto& motor = Systems::kMotors[0];
+  float motorRpm = pump.displacementCc * kEngineRpm * 0.5F / motor.displacementCc;
+  float wheelRpm = motorRpm / motor.diffRatio;
+  float mps = wheelRpm * 2.0F * 3.14159265F * (tireR / kUnitsPerM) / 60.0F;
+  vMaxPerSwash = mps * kUnitsPerM;
+  // Struck capacity: side-profile area (shoelace) x width, in m^3.
+  float a = 0.0F;
+  for (int i = 0; i < kProfileN; i++) {
+    const float* p = kProfile[i];
+    const float* q = kProfile[(i + 1) % kProfileN];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  a = fabsf(a) * 0.5F;
+  capStruckM3 = (a / (kUnitsPerM * kUnitsPerM)) *
+                (2.0F * kBucketHalfW / kUnitsPerM);
+  solvePose();
+  groundBucket();
+  solvePose();
+}
+
+float WheelLoader::fill() const {
+  return capStruckM3 > 0.0F ? loadM3 / capStruckM3 : 0.0F;
+}
+
+Vec4 WheelLoader::armPoint(float z, float y, float x) const {
+  return add(add(add(joint, mul(fF, z)), mul(fU, y)), mul(fR, x));
+}
+
+void WheelLoader::bucketLocal(float u, float w, float* z, float* y) const {
+  float pz = kArmPivotZ + kArmLen * cosf(lift);
+  float py = kArmPivotY + kArmLen * sinf(lift);
+  float c = cosf(tilt);
+  float s = sinf(tilt);
+  // u along (c, s), w along (-s, c) in the front frame's z-y plane.
+  *z = pz + u * c - w * s;
+  *y = py + u * s + w * c;
+}
+
+Vec4 WheelLoader::bucketPoint(float u, float w, float x) const {
+  float z, y;
+  bucketLocal(u, w, &z, &y);
+  return armPoint(z, y, x);
+}
+
+void WheelLoader::solvePose() {
+  Vec4 fr(sinf(yawR), 0.0F, cosf(yawR));
+  Vec4 rr(cosf(yawR), 0.0F, -sinf(yawR));
+  float yawF = yawR + artic;
+  Vec4 ff(sinf(yawF), 0.0F, cosf(yawF));
+  Vec4 rf(cosf(yawF), 0.0F, -sinf(yawF));
+  float jx = rx + fr.x * kLr;
+  float jz = rz + fr.z * kLr;
+  float fx = jx + ff.x * kLf;
+  float fz = jz + ff.z * kLf;
+  // Contact heights under the four tires.
+  float hRL = Terrain::heightAt(rx - rr.x * kHalfTrack, rz - rr.z * kHalfTrack);
+  float hRR = Terrain::heightAt(rx + rr.x * kHalfTrack, rz + rr.z * kHalfTrack);
+  float hFL = Terrain::heightAt(fx - rf.x * kHalfTrack, fz - rf.z * kHalfTrack);
+  float hFR = Terrain::heightAt(fx + rf.x * kHalfTrack, fz + rf.z * kHalfTrack);
+  float ry = 0.5F * (hRL + hRR) + tireR;
+  float fy = 0.5F * (hFL + hFR) + tireR;
+  float jy = 0.5F * (ry + fy);
+  rearAxle = v3(rx, ry, rz);
+  joint = v3(jx, jy, jz);
+  frontAxle = v3(fx, fy, fz);
+  basis(sub(joint, rearAxle),
+        v3(rr.x * 2.0F * kHalfTrack, hRR - hRL, rr.z * 2.0F * kHalfTrack),
+        &rF, &rR, &rU);
+  basis(sub(frontAxle, joint),
+        v3(rf.x * 2.0F * kHalfTrack, hFR - hFL, rf.z * 2.0F * kHalfTrack),
+        &fF, &fR, &fU);
+  wheel[0] = sub(rearAxle, mul(rR, kHalfTrack));
+  wheel[1] = add(rearAxle, mul(rR, kHalfTrack));
+  wheel[2] = sub(frontAxle, mul(fR, kHalfTrack));
+  wheel[3] = add(frontAxle, mul(fR, kHalfTrack));
+  lip = bucketPoint(kProfile[0][0], kProfile[0][1], 0.0F);
+}
+
+// Keep the lip and heel on (or above) the ground under the snow: the bucket
+// rests on the soil and slices through snow.
+void WheelLoader::groundBucket() {
+  for (int pass = 0; pass < 3; pass++) {
+    float worst = 0.0F;
+    const int idx[2] = {0, 1};
+    for (int k = 0; k < 2; k++) {
+      for (int side = -1; side <= 1; side++) {
+        Vec4 p = bucketPoint(kProfile[idx[k]][0], kProfile[idx[k]][1],
+                             0.9F * kBucketHalfW * static_cast<float>(side));
+        float g = Terrain::solidTopAt(p.x, p.z) + 0.02F;
+        if (g - p.y > worst) worst = g - p.y;
+      }
+    }
+    if (worst <= 0.0F) return;
+    float c = cosf(lift);
+    if (c < 0.2F) c = 0.2F;
+    lift += worst / (kArmLen * c);
+    if (lift > kLiftMax) lift = kLiftMax;
+  }
+}
+
+void WheelLoader::scoop() {
+  cutThisFrameG = 0;
+  scooping = false;
+  if (!lipPrevValid) return;
+  Vec4 move = sub(lip, lipPrev);
+  Vec4 flatF = norm3(v3(fF.x, 0.0F, fF.z));
+  float adv = dot3(move, flatF);
+  // The mouth only takes material while it is driven forward, not racked.
+  if (adv <= 0.0005F || tilt > 0.35F) return;
+  float roomM3 = heapedCapacityM3() - loadM3;
+  if (roomM3 <= 0.0F) return;
+  int roomG = static_cast<int>(roomM3 * kSnowDens * 1000.0F);
+  float len = sqrtf(move.x * move.x + move.z * move.z);
+  int steps = static_cast<int>(len / (Terrain::kCell * 0.9F)) + 1;
+  if (steps > 8) steps = 8;
+  int across = static_cast<int>(2.0F * kBucketHalfW / (Terrain::kCell * 0.9F)) + 1;
+  Vec4 lipL = bucketPoint(kProfile[0][0], kProfile[0][1], -kBucketHalfW);
+  Vec4 lipR = bucketPoint(kProfile[0][0], kProfile[0][1], kBucketHalfW);
+  Vec4 back = sub(lipPrev, lip);
+  for (int s = 0; s < steps && roomG > 0; s++) {
+    float t = steps > 1 ? static_cast<float>(s) / static_cast<float>(steps - 1) : 0.0F;
+    Vec4 off = mul(back, 1.0F - t);  // from the previous lip to the current
+    for (int a = 0; a < across && roomG > 0; a++) {
+      float k = static_cast<float>(a) / static_cast<float>(across - 1);
+      Vec4 p = add(add(lipL, mul(sub(lipR, lipL), k)), off);
+      int g = Terrain::carveAbove(Terrain::cellOf(p.x), Terrain::cellOf(p.z),
+                                  p.y, Terrain::MatSnow, roomG);
+      if (g > 0) {
+        roomG -= g;
+        cutThisFrameG += g;
+      }
+    }
+  }
+  if (cutThisFrameG > 0) {
+    loadG += cutThisFrameG;
+    loadM3 = static_cast<float>(loadG) / (kSnowDens * 1000.0F);
+    cutTotalG += cutThisFrameG;
+    scooping = true;
+  }
+}
+
+// Tipped past the dump angle, the load pours off the lip onto the ground
+// below it. (Early: plan M2 makes this the tested step.)
+void WheelLoader::dump(float dt) {
+  dumpedThisFrameG = 0;
+  if (loadG <= 0 || tilt > -0.35F) return;
+  float rate = (-0.35F - tilt) * 2.5F;  // fraction of the load per second
+  int want = static_cast<int>(static_cast<float>(loadG) * rate * dt) + 1500;
+  if (want > loadG) want = loadG;
+  int across = static_cast<int>(2.0F * kBucketHalfW / Terrain::kCell);
+  if (across < 1) across = 1;
+  int each = want / across;
+  int rest = want - each * across;
+  for (int a = 0; a < across; a++) {
+    float k = (static_cast<float>(a) + 0.5F) / static_cast<float>(across);
+    Vec4 p = bucketPoint(kProfile[0][0] + 0.06F, kProfile[0][1],
+                         -kBucketHalfW + 2.0F * kBucketHalfW * k);
+    int g = each + (a == 0 ? rest : 0);
+    dumpedThisFrameG += Terrain::deposit(Terrain::cellOf(p.x),
+                                         Terrain::cellOf(p.z),
+                                         Terrain::MatSnow, g);
+  }
+  loadG -= dumpedThisFrameG;
+  loadM3 = static_cast<float>(loadG) / (kSnowDens * 1000.0F);
+  dumpedTotalG += dumpedThisFrameG;
+}
+
+void WheelLoader::update(float dt, const LoaderInput& in) {
+  // Articulated steering (kinematic steering cylinders). Stick right turns
+  // right, which is decreasing yaw in this world (as with the ute).
+  float wantArtic = -clampf(in.steer, -1.0F, 1.0F) * kArticMax;
+  float da = wantArtic - artic;
+  float step = kArticRate * dt;
+  artic += clampf(da, -step, step);
+
+  // Hydrostatic drive: the pedal strokes the pump, motor speed follows the
+  // stroke; digging resistance drags it down.
+  float wantSwash = clampf(in.drive, -1.0F, 1.0F) * kSwashLimit;
+  float ds = wantSwash - swash;
+  float sstep = kSwashRate * dt;
+  swash += clampf(ds, -sstep, sstep);
+  float target = swash * vMaxPerSwash;
+  if (scooping) target *= 0.55F;
+  float dv = target - speed;
+  float vstep = kAccelMax * dt;
+  speed += clampf(dv, -vstep, vstep);
+
+  // Articulated kinematics: the rear axle rolls along its heading, the rear
+  // frame yaws so the front axle can follow the bent pin.
+  float denom = kLr + kLf * cosf(artic);
+  yawR += speed * sinf(artic) / denom * dt;
+  rx += sinf(yawR) * speed * dt;
+  rz += cosf(yawR) * speed * dt;
+  wheelSpin += speed / tireR * dt;
+
+  lift += clampf(in.lift, -1.0F, 1.0F) * kLiftRate * dt;
+  lift = clampf(lift, kLiftMin, kLiftMax);
+  tilt += clampf(in.tilt, -1.0F, 1.0F) * kTiltRate * dt;
+  tilt = clampf(tilt, kTiltMin, kTiltMax);
+
+  solvePose();
+  groundBucket();
+  solvePose();
+
+  Terrain::setSimCenter(lip.x, lip.z);
+  scoop();
+  dump(dt);
+  lipPrev = lip;
+  lipPrevValid = true;
+
+  // Let disturbed snow slump to its angle of repose around the bucket, for
+  // a few seconds after the last cut or dump.
+  if (cutThisFrameG > 0 || dumpedThisFrameG > 0) relaxFrames = 180;
+  if (relaxFrames <= 0) return;
+  relaxFrames--;
+  int cx = Terrain::cellOf(lip.x);
+  int cz = Terrain::cellOf(lip.z);
+  const int r = 20;
+  Terrain::relax(cx - r, cz - r, cx + r, cz + r, 1);
+}
+
+}  // namespace Racer

@@ -1,0 +1,126 @@
+#pragma once
+// Multi-span terrain (plan M0). The old analytic terrainHeight() is now only
+// the generator: untouched ground is rebuilt from it on demand and costs no
+// memory. A column is a short stack of solid spans (bottom, top, mass,
+// density, material), so a gap between two spans is a tunnel and a span
+// with air under it is a bridge. Mass is the stored quantity and thickness
+// is derived from it (mass / density), so scooping, dumping and slumping
+// move whole grams and conserve mass exactly.
+//
+// Units are world units (1.22 per metre). Working cells are 0.10 m
+// (kCell = 0.122 units) and live in 32x32-column chunks (3.2 m) that are
+// allocated from a fixed pool the first time something edits them, only
+// inside the sim disc around the active machine.
+
+namespace Racer {
+namespace Terrain {
+
+constexpr float kUnitsPerMetre = 1.22F;
+constexpr float kCellM = 0.10F;
+constexpr float kCell = kCellM * kUnitsPerMetre;  // 0.122 units
+constexpr float kCellAreaM2 = kCellM * kCellM;      // 0.01 m^2
+constexpr int kChunkShift = 5;
+constexpr int kChunkCells = 1 << kChunkShift;       // 32
+constexpr int kMaxSpans = 4;
+constexpr int kChunkPool = 40;                      // ~2.6 MB of columns
+// Sim disc: edits (and chunk allocation) only happen this close to the
+// active tool. 16 m in the plan.
+constexpr float kSimDiscRadius = 16.0F * kUnitsPerMetre;
+
+enum Material : unsigned char {
+  MatRock = 0,
+  MatSoil = 1,
+  MatSnow = 2,
+  MatCount
+};
+
+struct MaterialProps {
+  const char* name;
+  unsigned short densityKgM3;  // as placed (fresh / loose)
+  float reposeTan;             // tan(angle of repose)
+};
+// Snow first: low density, low repose, compactable (compaction lands with
+// tire sinkage; density is stored per span so it can rise later).
+extern const MaterialProps kMaterials[MatCount];
+
+struct Span {
+  float bot;              // world units
+  float top;              // world units, derived: bot + thickness(mass)
+  int massG;              // grams in this cell's span
+  unsigned short dens;    // kg/m^3
+  unsigned char mat;
+  unsigned char flags;    // bit 0: disturbed (scooped / deposited)
+};
+
+struct Column {
+  unsigned char n;        // spans in use, bottom-up
+  unsigned char pad[3];
+  Span s[kMaxSpans];
+};
+
+// The pre-M0 analytic surface. Only the terrain module and the init-time
+// grid cache call this directly.
+float generator(float x, float z);
+
+void init();
+void setSimCenter(float x, float z);
+
+inline int cellOf(float x) {
+  float f = x / kCell;
+  int i = static_cast<int>(f);
+  if (static_cast<float>(i) > f) i--;
+  return i;
+}
+inline float cellCentre(int i) {
+  return (static_cast<float>(i) + 0.5F) * kCell;
+}
+
+// Thickness in world units of `massG` grams at `dens` kg/m^3 in one cell.
+float thicknessOf(int massG, unsigned short dens);
+// Grams in a slab `units` thick at `dens` in one cell.
+int massOf(float units, unsigned short dens);
+
+// Surface (top of the highest span). Exactly generator(x, z) wherever no
+// edited chunk is involved, so untouched driving and walking do not change.
+float heightAt(float x, float z);
+// Top of the highest span that is not snow (the ground under the snow).
+float solidTopAt(float x, float z);
+
+// Column at a cell: the stored one if its chunk is edited, otherwise built
+// from the generator.
+void columnAt(int ix, int iz, Column* out);
+float columnTop(const Column& c);
+// Writable column; allocates (and fills) the chunk if needed. nullptr when
+// outside the sim disc or the pool is full.
+Column* editColumn(int ix, int iz);
+bool chunkEdited(int ix, int iz);
+bool anyEdits();
+inline bool editedAt(float x, float z) {
+  return anyEdits() && chunkEdited(cellOf(x), cellOf(z));
+}
+
+// Remove material of `mat` lying above `cutY` from the column (splitting a
+// span when the cut is inside it). Takes at most `maxG` grams; returns the
+// grams removed. Works on any span, so carving under an overhang leaves a
+// gap (the start of a tunnel) rather than flattening the column.
+int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG);
+// Add `massG` of `mat` on top of the column (growing a top span of the same
+// material, or stacking a new span). Returns grams placed.
+int deposit(int ix, int iz, unsigned char mat, int massG);
+
+// Angle-of-repose slumping for disturbed snow inside the cell box,
+// `iters` passes. Mass moves in whole grams.
+void relax(int ix0, int iz0, int ix1, int iz1, int iters);
+
+// Dirty box (cells) covering every edit so far, for drawing.
+bool dirtyBox(int* ix0, int* iz0, int* ix1, int* iz1);
+
+// Bookkeeping for the conservation check: snow grams in every edited chunk
+// now, and what those chunks held when they were first allocated.
+long long snowMassNowG();
+long long snowMassBaseG();
+int chunksInUse();
+int refusedEdits();
+
+}  // namespace Terrain
+}  // namespace Racer

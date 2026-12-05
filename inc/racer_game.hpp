@@ -2,6 +2,8 @@
 
 #include <tyra>
 
+#include "racer_loader.hpp"
+
 namespace Racer {
 
 struct Cube {
@@ -227,6 +229,37 @@ class RacerGame : public Tyra::Game {
   float testStateClock = 0.0F;
   void testTraceInput(float dt, float* lx, float* ly, float* rx, float* ry,
                       bool* square);
+#endif
+  // Wheel loader (plan M1): parked near spawn, R3 on foot summons it,
+  // Triangle at its cab door gets in and out.
+  WheelLoader loader;
+  bool inLoader = false;
+  Tyra::Vec4 loaderDoorPoint() const;
+  bool nearLoader() const;
+  void summonLoader();
+  void enterLoader();
+  void exitLoader();
+  void updateInLoader(float dt);
+  void updateLoaderCamera(float dt);
+  void drawLoader();
+  void drawTerrainEdits();
+#ifdef RACER_TEST_SCOOP
+  int testPhase = -1;
+  float scoopClock = 0.0F;
+  float testPhaseClock = 0.0F;
+  float testLastPrint = 0.0F;
+  bool testReported = false;
+  bool testCamInit = false;
+  float testFrameMsSum = 0.0F;
+  float testFrameMsMax = 0.0F;
+  float testCpuMsSum = 0.0F;
+  float testCpuMsMax = 0.0F;
+  int testFrames = 0;
+  unsigned int testPrevFrameCycles = 0;
+  unsigned int testPrevCpuCycles = 0;
+  void testScoopInput(float dt, LoaderInput* in);
+  void testScoopReport(const char* tag);
+  void testScoopNoteFrame(unsigned int frameCycles, unsigned int cpuCycles);
 #endif
   void ink(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Color& c);
   void carBasis(Tyra::Vec4* fwd, Tyra::Vec4* right, Tyra::Vec4* up) const;

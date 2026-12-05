@@ -3,9 +3,11 @@
 #include "racer_profile.hpp"
 #include "racer_cooling.hpp"
 #include "racer_systems.hpp"
+#include "racer_terrain.hpp"
 
 #include <math.h>
-#if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP)
+#if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP) || \
+    defined(RACER_TEST_SCOOP)
 #include <stdio.h>
 #endif
 #ifdef RACER_CAP_FIELDS
@@ -150,29 +152,12 @@ void RacerGame::carBasis(Vec4* fwd, Vec4* right, Vec4* up) const {
   *up = u3;
 }
 
-float terrainHeight(float x, float z) {
-  float h = 0.0F;
-  h += 4.2F * sinf(x * 0.045F) * cosf(z * 0.038F);
-  h += 6.5F * sinf(x * 0.017F + 0.6F) * sinf(z * 0.015F);
-  h += 2.0F * sinf(x * 0.09F + z * 0.06F);
-  float dx = x - 95.0F;
-  float dz = z - 70.0F;
-  h += 46.0F * expf(-(dx * dx + dz * dz) / 2400.0F);
-  float dx2 = x + 120.0F;
-  float dz2 = z - 30.0F;
-  h += 24.0F * expf(-(dx2 * dx2 + dz2 * dz2) / 3800.0F);
-  float dx3 = x - 20.0F;
-  float dz3 = z + 110.0F;
-  h += 16.0F * expf(-(dx3 * dx3 + dz3 * dz3) / 2800.0F);
-  return h;
-}
-
 // Heights of the snow grid's vertices, filled once in init(). The grid only
 // ever draws points on a 4-unit lattice (12-unit tiles split in 3), and the
 // focus is clamped to +-kWorld, so x and z stay within +-(kWorld + 5 tiles)
-// = +-240: lattice indices -60..60. Same terrainHeight() inputs as before,
-// so the drawn heights are bit-identical; drawWorld() just stops paying
-// ~1300 sin/cos/exp evaluations per frame.
+// = +-240: lattice indices -60..60. Filled from Terrain::generator(), the old
+// analytic formula, so untouched ground draws bit-identical to before;
+// lattice points inside edited terrain chunks read the live columns.
 namespace {
 constexpr int kGridHalf = 60;
 constexpr int kGridSide = kGridHalf * 2 + 1;
@@ -180,9 +165,13 @@ constexpr float kGridStep = 4.0F;
 float gGridHeight[kGridSide * kGridSide];
 
 inline float gridHeight(int ix, int iz) {
+  float x = static_cast<float>(ix) * kGridStep;
+  float z = static_cast<float>(iz) * kGridStep;
   if (ix < -kGridHalf || ix > kGridHalf || iz < -kGridHalf || iz > kGridHalf) {
-    return terrainHeight(static_cast<float>(ix) * kGridStep,
-                         static_cast<float>(iz) * kGridStep);
+    return Terrain::heightAt(x, z);
+  }
+  if (Terrain::anyEdits() && Terrain::editedAt(x, z)) {
+    return Terrain::heightAt(x, z);
   }
   return gGridHeight[(iz + kGridHalf) * kGridSide + (ix + kGridHalf)];
 }
@@ -214,7 +203,7 @@ void RacerGame::initCubes() {
   const float ox = 18.0F;
   const float oz = 14.0F;
   const float step = s * 2.0F + gap;
-  const float base = terrainHeight(ox, oz);
+  const float base = Terrain::heightAt(ox, oz);
   int n = 0;
   for (int iz = 0; iz < 2; iz++) {
     for (int ix = 0; ix < 2; ix++) {
@@ -244,19 +233,23 @@ void RacerGame::init() {
   // presents a frame after the Tyra splash.
   stapip.setRenderer(&engine->renderer.core);
   equipStockParts();
+  Terrain::init();
   for (int iz = -kGridHalf; iz <= kGridHalf; iz++) {
     for (int ix = -kGridHalf; ix <= kGridHalf; ix++) {
       gGridHeight[(iz + kGridHalf) * kGridSide + (ix + kGridHalf)] =
-          terrainHeight(static_cast<float>(ix) * kGridStep,
-                        static_cast<float>(iz) * kGridStep);
+          Terrain::generator(static_cast<float>(ix) * kGridStep,
+                             static_cast<float>(iz) * kGridStep);
     }
   }
   benchPos = Vec4(-8.0F, 0.0F, -18.0F);
-  benchPos.y = terrainHeight(benchPos.x, benchPos.z);
-  carPos.y = terrainHeight(carPos.x, carPos.z) + kWheelRadius + kStrut -
+  benchPos.y = Terrain::heightAt(benchPos.x, benchPos.z);
+  carPos.y = Terrain::heightAt(carPos.x, carPos.z) + kWheelRadius + kStrut -
              kDesignSag;
-  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
   initCubes();
+  // The wheel loader parks on the flattest open ground near spawn, facing
+  // +z into undisturbed snow.
+  loader.place(26.0F, 2.0F, 0.0F, corners[2].tire.radius);
 #ifdef RACER_PROFILE
   gProf.attach(&engine->renderer.renderer3D.utility);
 #endif
@@ -264,7 +257,7 @@ void RacerGame::init() {
   // Test-only build: already seated in the ute; updateInCar() drives a
   // lap around the map on its own (see autoDrive()).
   playerPos = Vec4(-12.0F, 0.0F, 30.0F);
-  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
   inCar = true;
   camYaw = carYaw;
 #endif
@@ -279,11 +272,16 @@ void RacerGame::init() {
 #ifdef RACER_TEST_FPCAR
   toggleView();
 #endif
+#ifdef RACER_TEST_SCOOP
+  // Test-only build: seated in the loader; testScoopInput() runs the scoop.
+  enterLoader();
+  helpHold = 0.0F;
+#endif
 #ifdef RACER_TEST_FP
   // Test-only build: on foot a little behind the ute, looking at it, in
   // first person. testFpScript() then drives the pad (see there).
   playerPos = Vec4(2.0F, 0.0F, -9.0F);
-  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
   camYaw = 0.0F;
   toggleView();
 #endif
@@ -375,7 +373,7 @@ void RacerGame::testCarSetup() {
   }
   // Park the penguin behind the camera so it stays out of the shots.
   playerPos = Vec4(-12.0F, 0.0F, 30.0F);
-  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
 }
 #endif
 
@@ -403,7 +401,7 @@ void RacerGame::testFpCarView(float dt) {
   float px = carPos.x + sp.px;
   float pz = carPos.z + sp.pz;
   playerPos = Vec4(px, 0.0F, pz);
-  playerPos.y = terrainHeight(px, pz);
+  playerPos.y = Terrain::heightAt(px, pz);
   playerVelY = 0.0F;
   float dx = carPos.x + sp.tx - px;
   float dz = carPos.z + sp.tz - pz;
@@ -647,7 +645,7 @@ void RacerGame::enterBench() {
   traceBits = 0;
   traceLatched = false;
   playerPos = Vec4(benchPos.x, 0.0F, benchPos.z - 2.65F);
-  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
   playerVelY = 0.0F;
   playerYaw = 0.0F;
   lookHeld = false;
@@ -662,7 +660,7 @@ Vec4 RacerGame::carDoorPoint() const {
   float s = Math::sin(carYaw);
   Vec4 p(carPos.x + c * kDoorX + s * kDoorZ, 0.0F,
          carPos.z - s * kDoorX + c * kDoorZ);
-  p.y = terrainHeight(p.x, p.z);
+  p.y = Terrain::heightAt(p.x, p.z);
   return p;
 }
 
@@ -685,10 +683,15 @@ void RacerGame::tryEnterExit() {
   if (!engine->pad.getClicked().Triangle) return;
 #endif
 
+  if (inLoader) {
+    exitLoader();
+    return;
+  }
+
   if (inCar) {
     // Out of the driver's door, onto the ground beside it.
     playerPos = carDoorPoint();
-    playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+    playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
     playerVelY = 0.0F;
     playerYaw = carYaw;
     camYaw = playerYaw;
@@ -722,6 +725,11 @@ void RacerGame::tryEnterExit() {
 
   if (nearBench()) {
     enterBench();
+    return;
+  }
+
+  if (nearLoader()) {
+    enterLoader();
     return;
   }
 
@@ -784,7 +792,7 @@ void RacerGame::updateOnFoot(float dt) {
   playerPos += move * kWalk * dt;
   clampToWorld(&playerPos);
 
-  float ground = terrainHeight(playerPos.x, playerPos.z);
+  float ground = Terrain::heightAt(playerPos.x, playerPos.z);
   bool grounded = playerVelY <= 0.0F && playerPos.y <= ground + 0.12F;
   if (grounded && engine->pad.getClicked().Cross) {
     playerVelY = 8.6F;
@@ -917,7 +925,7 @@ void RacerGame::updateInCar(float dt) {
   for (int i = 0; i < 4; i++) {
     float x = carPos.x + c * wx[i] + s * wz[i];
     float z = carPos.z - s * wx[i] + c * wz[i];
-    groundY[i] = terrainHeight(x, z);
+    groundY[i] = Terrain::heightAt(x, z);
     kSum += cornerSpring(corners[i]);
   }
   // Static sag. The ute's suspension is half the size of the old buggy's
@@ -955,6 +963,10 @@ void RacerGame::updateInCar(float dt) {
 }
 
 void RacerGame::updateCamera(float dt) {
+  if (inLoader) {
+    updateLoaderCamera(dt);
+    return;
+  }
   if (atBench) {
     const float dist = 14.0F;
     float cp = Math::cos(benchPitch);
@@ -1060,7 +1072,7 @@ void RacerGame::pushCubesFromCircle(float cx, float cz, float radius, float vx,
     float d2 = dx * dx + dz * dz;
     if (d2 > radius * radius) continue;
 
-    float ground = terrainHeight(cx, cz);
+    float ground = Terrain::heightAt(cx, cz);
     if (c.pos.y > ground + 2.4F) continue;
 
     float dist = sqrtf(d2);
@@ -1110,7 +1122,7 @@ void RacerGame::updateCubes(float dt) {
     c.pos.y += c.vel.y * dt;
     c.pos.z += c.vel.z * dt;
 
-    float ground = terrainHeight(c.pos.x, c.pos.z);
+    float ground = Terrain::heightAt(c.pos.x, c.pos.z);
     if (c.pos.y <= ground) {
       c.pos.y = ground;
       if (c.vel.y < 0.0F) c.vel.y = 0.0F;
@@ -1118,8 +1130,8 @@ void RacerGame::updateCubes(float dt) {
       if (damp < 0.0F) damp = 0.0F;
       c.vel.x *= damp;
       c.vel.z *= damp;
-      float hx = terrainHeight(c.pos.x + 1.2F, c.pos.z);
-      float hz = terrainHeight(c.pos.x, c.pos.z + 1.2F);
+      float hx = Terrain::heightAt(c.pos.x + 1.2F, c.pos.z);
+      float hz = Terrain::heightAt(c.pos.x, c.pos.z + 1.2F);
       c.vel.x += (ground - hx) * 14.0F * dt;
       c.vel.z += (ground - hz) * 14.0F * dt;
     }
@@ -1374,6 +1386,13 @@ void RacerGame::drawWaxPips(const Vec4& head, const Vec4& right, const Vec4& up)
 void RacerGame::drawPlayer() {
   // First person: the camera is inside the penguin's head (or the driver's).
   if (firstPerson && !atBench) return;
+  if (inLoader) {
+    // In the loader cab.
+    const WheelLoader& L = loader;
+    Vec4 seat = L.rearAxle + L.rF * 0.55F + L.rU * 0.95F;
+    drawPenguin(seat, L.rF * 0.8F, L.rR * 0.8F, L.rU * 0.62F);
+    return;
+  }
   if (inCar) {
     Vec4 fwd, right, up;
     carBasis(&fwd, &right, &up);
@@ -1599,7 +1618,7 @@ float RacerGame::cornerCompression(int i, const Vec4& origin, const Vec4& right,
   float z = carPos.z - Math::sin(carYaw) * wx[i] + Math::cos(carYaw) * wz[i];
   Vec4 mount = origin + right * wx[i] + fwd * wz[i];
   float rest = mount.y - kStrut;
-  float planted = terrainHeight(x, z) + corners[i].tire.radius;
+  float planted = Terrain::heightAt(x, z) + corners[i].tire.radius;
   float uy = up.y > 0.5F ? up.y : 0.5F;
   float c = (planted - rest) / uy;
   if (c < 0.0F) c = 0.0F;
@@ -3631,7 +3650,9 @@ static int textLen(const char* s) {
 
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
-  if ((inCar && helpHold <= 0.0F) || (!inCar && !atBench && !nearBench())) {
+  bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
+  bool seated = inCar || inLoader;
+  if ((seated && !msgUp) || (!seated && !atBench && !nearBench() && !msgUp)) {
     return;
   }
 
@@ -3767,7 +3788,7 @@ void RacerGame::drawHelp(float dt) {
   };
 
   bool sheet = atBench && helpVisible;
-  bool flash = (atBench || inCar) && helpHold > 0.0F && helpMsg[0] != '\0';
+  bool flash = msgUp;
   // The big sheet's type size; the wax bar uses it too so they match.
   float sheetHalfW = halfW * 0.92F;
   float sheetAdvance = (sheetHalfW - 0.2F) / 18.0F;
@@ -3869,7 +3890,8 @@ void RacerGame::loop() {
 #ifdef RACER_TEST_FPCAR
   testFpCarView(dt);
 #endif
-  if (!atBench) {
+  // In the loader the right stick runs the arms, so it does not look.
+  if (!atBench && !inLoader) {
     if (firstPerson) {
       updateFirstPersonLook(dt);
     } else {
@@ -3877,14 +3899,24 @@ void RacerGame::loop() {
     }
   }
   tryEnterExit();
+#ifndef RACER_TEST_SCOOP
+  // R3 on foot: bring the wheel loader over.
+  if (!inCar && !inLoader && !atBench && engine->pad.getClicked().R3) {
+    summonLoader();
+  }
+#endif
   if (inCar) {
     PROF_LAP(ProfUpdate);
     updateInCar(dt);
     PROF_LAP(ProfPhysics);
+  } else if (inLoader) {
+    PROF_LAP(ProfUpdate);
+    updateInLoader(dt);
+    PROF_LAP(ProfPhysics);
   } else if (!atBench) {
     updateOnFoot(dt);
   }
-  if (!inCar) updateCraft(dt);
+  if (!inCar && !inLoader) updateCraft(dt);
   PROF_LAP(ProfUpdate);
   // Cubes step at a fixed 60 Hz so stacks settle the same at any frame rate.
   {
@@ -3907,12 +3939,14 @@ void RacerGame::loop() {
   engine->renderer.renderer3D.usePipeline(stapip);
   PROF_LAP(ProfBegin);
   drawWorld();
+  drawTerrainEdits();
   PROF_LAP(ProfWorld);
   drawBench();
   PROF_LAP(ProfBench);
   drawCubes();
   PROF_LAP(ProfCubes);
   drawCar();
+  drawLoader();
   PROF_LAP(ProfCar);
   drawPlayer();
   PROF_LAP(ProfPlayer);
@@ -3933,7 +3967,19 @@ void RacerGame::loop() {
     }
   }
 #endif
+#ifdef RACER_TEST_SCOOP
+  unsigned int cpuCycles = eeCycles() - nowCycles;
+#endif
   engine->renderer.endFrame();
+#ifdef RACER_TEST_SCOOP
+  // Frame = this loop start to the next (includes the vsync wait);
+  // cpu = this loop start to just before endFrame (EE work only).
+  if (testPrevFrameCycles != 0) {
+    testScoopNoteFrame(nowCycles - testPrevFrameCycles, testPrevCpuCycles);
+  }
+  testPrevFrameCycles = nowCycles;
+  testPrevCpuCycles = cpuCycles;
+#endif
   PROF_LAP(ProfVsync);
   PROF_END_FRAME();
 }

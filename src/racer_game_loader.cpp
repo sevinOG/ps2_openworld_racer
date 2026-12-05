@@ -1,0 +1,563 @@
+// RacerGame side of the wheel loader (plan M1): driving it, its camera, its
+// line drawing, the edited-terrain overlay, and the RACER_TEST_SCOOP script.
+#include <math.h>
+
+#include "racer_game.hpp"
+#include "racer_profile.hpp"
+#include "racer_terrain.hpp"
+#ifdef RACER_TEST_SCOOP
+#include <stdio.h>
+#endif
+
+namespace Racer {
+
+using Tyra::Color;
+using Tyra::Vec4;
+
+namespace {
+constexpr float kLoaderDoorSide = 1.7F;
+constexpr float kLoaderReach = 2.6F;
+constexpr float kEeHzL = 294912000.0F;
+
+Vec4 lerp3(const Vec4& a, const Vec4& b, float t) {
+  return Vec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+              a.z + (b.z - a.z) * t);
+}
+}  // namespace
+
+Vec4 RacerGame::loaderDoorPoint() const {
+  const WheelLoader& L = loader;
+  Vec4 p(L.rearAxle.x + L.rF.x * 0.55F - L.rR.x * kLoaderDoorSide, 0.0F,
+         L.rearAxle.z + L.rF.z * 0.55F - L.rR.z * kLoaderDoorSide);
+  p.y = Terrain::heightAt(p.x, p.z);
+  return p;
+}
+
+bool RacerGame::nearLoader() const {
+  Vec4 d = loaderDoorPoint();
+  float dx = playerPos.x - d.x;
+  float dz = playerPos.z - d.z;
+  if (dx * dx + dz * dz < kLoaderReach * kLoaderReach) return true;
+  dx = playerPos.x - loader.joint.x;
+  dz = playerPos.z - loader.joint.z;
+  return dx * dx + dz * dz < 3.0F * 3.0F;
+}
+
+// R3 on foot: bring the loader to you, parked ahead and to the right with
+// its cab door just in front of you, so Triangle gets straight in.
+void RacerGame::summonLoader() {
+  float s = sinf(playerYaw);
+  float c = cosf(playerYaw);
+  const float ahead = 1.8F - 0.55F;  // door sits 0.55 ahead of the rear axle
+  float x = playerPos.x + s * ahead + c * kLoaderDoorSide;
+  float z = playerPos.z + c * ahead - s * kLoaderDoorSide;
+  loader.place(x, z, playerYaw, corners[2].tire.radius);
+  say("LOADER HERE");
+}
+
+void RacerGame::enterLoader() {
+  inLoader = true;
+  loader.speed = 0.0F;
+  loader.swash = 0.0F;
+  camYaw = loader.yawR;
+  camPitch = 0.42F;
+  fpYaw = 0.0F;
+  fpPitch = 0.0F;
+  lookHeld = false;
+  lookWasHeld = false;
+  lookReturning = false;
+  say("R STICK LIFT / TILT");
+}
+
+void RacerGame::exitLoader() {
+  playerPos = loaderDoorPoint();
+  playerVelY = 0.0F;
+  playerYaw = loader.yawR;
+  camYaw = playerYaw;
+  camPitch = 0.42F;
+  fpYaw = playerYaw;
+  fpPitch = 0.0F;
+  lookHeld = false;
+  lookWasHeld = false;
+  lookReturning = false;
+  inLoader = false;
+  loader.speed = 0.0F;
+  loader.swash = 0.0F;
+}
+
+void RacerGame::updateInLoader(float dt) {
+  if (helpHold > 0.0F) {
+    helpHold -= dt;
+    if (helpHold < 0.0F) helpHold = 0.0F;
+  }
+  LoaderInput in{};
+#ifdef RACER_TEST_SCOOP
+  testScoopInput(dt, &in);
+#else
+  const auto& l = engine->pad.getLeftJoyPad();
+  const auto& r = engine->pad.getRightJoyPad();
+  const auto& held = engine->pad.getPressed();
+  in.steer = turnShape(analog(l.h));
+  in.drive = (held.R2 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
+  // One joystick, ISO loader pattern: forward lowers, back raises; left
+  // racks the bucket back, right dumps.
+  in.lift = -analog(r.v);
+  in.tilt = -analog(r.h);
+#endif
+  loader.update(dt, in);
+}
+
+void RacerGame::updateLoaderCamera(float dt) {
+  const WheelLoader& L = loader;
+  if (firstPerson) {
+    Vec4 eye = L.rearAxle + L.rF * 0.6F + L.rU * 1.95F;
+    float yaw = L.yawR + 0.5F * L.artic;
+    float pitch = -0.18F;
+    float cp = cosf(pitch);
+    camPos = Vec4(eye.x, eye.y, eye.z);
+    camLook = Vec4(eye.x + sinf(yaw) * cp * 4.0F, eye.y + sinf(pitch) * 4.0F,
+                   eye.z + cosf(yaw) * cp * 4.0F);
+    camYaw = yaw;
+    return;
+  }
+#ifdef RACER_TEST_SCOOP
+  // Test camera: off the loader's left front, far enough out for the ~10
+  // unit line clip, looking between the cab and the bucket.
+  {
+    Vec4 look = lerp3(L.joint, L.lip, 0.55F);
+    look.y += 0.4F;
+    Vec4 side = L.rR * -10.5F;
+    Vec4 ahead = L.rF * 5.0F;
+    Vec4 want(look.x + side.x + ahead.x, look.y + 6.5F, look.z + side.z + ahead.z);
+    if (!testCamInit) {
+      camPos = want;
+      testCamInit = true;
+    }
+    camPos += (want - camPos) * (1.0F - expf(-3.0F * dt));
+    camLook = look;
+    return;
+  }
+#endif
+  float facing = L.yawR + 0.35F * L.artic;
+  float d = facing - camYaw;
+  while (d > 3.14159265F) d -= 6.2831853F;
+  while (d < -3.14159265F) d += 6.2831853F;
+  camYaw += d * (1.0F - expf(-6.0F * dt));
+  const float dist = 15.0F;
+  float cy = cosf(camYaw);
+  float sy = sinf(camYaw);
+  Vec4 target = L.joint;
+  Vec4 desired(target.x - sy * dist, target.y + 6.0F, target.z - cy * dist);
+  camPos += (desired - camPos) * (1.0F - expf(-5.0F * dt));
+  camLook = Vec4(target.x + sy * 2.0F, target.y + 1.2F, target.z + cy * 2.0F);
+}
+
+void RacerGame::drawLoader() {
+  const WheelLoader& L = loader;
+  Color yellow(250.0F, 196.0F, 40.0F);
+  Color dark(90.0F, 86.0F, 104.0F);
+  Color rubber(40.0F, 40.0F, 52.0F);
+  Color hub(206.0F, 204.0F, 214.0F);
+  Color steel(170.0F, 168.0F, 182.0F);
+  Color lipC(255.0F, 120.0F, 60.0F);
+  Color snowC(246.0F, 250.0F, 255.0F);
+
+  for (int i = 0; i < 4; i++) {
+    Vec4 axle = i < 2 ? L.rR : L.fR;
+    drawWheel(L.wheel[i], axle, L.wheelSpin, L.tireR, rubber, hub);
+  }
+  line(L.wheel[0], L.wheel[1], dark);
+  line(L.wheel[2], L.wheel[3], dark);
+
+  auto rearP = [&](float z, float y, float x) {
+    return L.rearAxle + L.rF * z + L.rU * y + L.rR * x;
+  };
+  auto box = [&](auto P, float z0, float z1, float y0, float y1, float hx,
+                 const Color& c) {
+    Vec4 v[8];
+    int n = 0;
+    for (int yi = 0; yi < 2; yi++) {
+      for (int zi = 0; zi < 2; zi++) {
+        for (int xi = 0; xi < 2; xi++) {
+          v[n++] = P(zi ? z1 : z0, yi ? y1 : y0, xi ? hx : -hx);
+        }
+      }
+    }
+    static const int e[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                 {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (int k = 0; k < 12; k++) line(v[e[k][0]], v[e[k][1]], c);
+  };
+  // Rear frame: counterweight, engine hood, cab (ROPS) over the pin end.
+  box(rearP, -1.40F, -1.10F, -0.20F, 0.70F, 0.78F, yellow);
+  box(rearP, -1.10F, 0.10F, 0.00F, 0.95F, 0.55F, yellow);
+  box(rearP, 0.10F, 1.05F, 0.30F, 2.35F, 0.62F, dark);
+  line(rearP(0.10F, 1.30F, -0.62F), rearP(1.05F, 2.35F, -0.62F), dark);
+  line(rearP(0.10F, 1.30F, 0.62F), rearP(1.05F, 2.35F, 0.62F), dark);
+  // Rear fenders.
+  box(rearP, -0.45F, 0.45F, 0.45F, 0.50F, 1.10F, yellow);
+
+  auto frontP = [&](float z, float y, float x) { return L.armPoint(z, y, x); };
+  // Front frame and the arm towers.
+  box(frontP, 0.00F, 1.70F, -0.15F, 0.35F, 0.45F, yellow);
+  box(frontP, -0.45F, 0.45F, 0.45F, 0.50F, 1.10F, yellow);  // front fenders
+  for (int s = -1; s <= 1; s += 2) {
+    float x = 0.48F * static_cast<float>(s);
+    Vec4 piv = frontP(WheelLoader::kArmPivotZ, WheelLoader::kArmPivotY, x);
+    line(frontP(0.05F, 0.35F, x), piv, yellow);
+    line(frontP(0.95F, 0.35F, x), piv, yellow);
+  }
+  // Articulation pin.
+  line(L.joint + L.fU * -0.2F, L.joint + L.fU * 0.6F, steel);
+
+  // Lift arms (both sides) and lift cylinders.
+  float pz = WheelLoader::kArmPivotZ;
+  float py = WheelLoader::kArmPivotY;
+  float az = pz + WheelLoader::kArmLen * cosf(L.lift);
+  float ay = py + WheelLoader::kArmLen * sinf(L.lift);
+  float dz = az - pz;
+  float dy = ay - py;
+  float nz = -dy / WheelLoader::kArmLen;  // arm normal (up side)
+  float ny = dz / WheelLoader::kArmLen;
+  auto onArm = [&](float t, float off, float x) {
+    return frontP(pz + dz * t + nz * off, py + dy * t + ny * off, x);
+  };
+  for (int s = -1; s <= 1; s += 2) {
+    float x = 0.58F * static_cast<float>(s);
+    line(onArm(0.0F, 0.0F, x), onArm(1.0F, 0.0F, x), yellow);
+    line(onArm(0.0F, 0.12F, x), onArm(0.85F, 0.12F, x), yellow);
+    Vec4 base = frontP(1.15F, 0.05F, 0.68F * static_cast<float>(s));
+    Vec4 rod = onArm(0.42F, -0.10F, 0.68F * static_cast<float>(s));
+    line(base, lerp3(base, rod, 0.6F), dark);
+    line(lerp3(base, rod, 0.6F), rod, steel);
+  }
+  line(onArm(0.62F, 0.0F, -0.58F), onArm(0.62F, 0.0F, 0.58F), yellow);
+
+  // Z-bar: bell crank on the cross tube, link to the bucket, tilt cylinder
+  // to the frame. The crank top is solved from the link length.
+  {
+    float cz = pz + dz * 0.62F + nz * 0.32F;
+    float cy = py + dy * 0.62F + ny * 0.32F;
+    float lz, ly;
+    L.bucketLocal(-0.18F, 0.40F, &lz, &ly);
+    const float r1 = 0.50F;  // crank top arm
+    const float r2 = 1.15F;  // link
+    float ex = lz - cz;
+    float ey = ly - cy;
+    float d = sqrtf(ex * ex + ey * ey);
+    float tz, ty;
+    if (d < 1e-4F || d > r1 + r2 || d < fabsf(r1 - r2)) {
+      float k = d > 1e-4F ? r1 / d : 0.0F;
+      tz = cz + ex * k;
+      ty = cy + ey * k;
+    } else {
+      float a = (r1 * r1 - r2 * r2 + d * d) / (2.0F * d);
+      float h = sqrtf(r1 * r1 - a * a);
+      float mz = cz + ex * a / d;
+      float my = cy + ey * a / d;
+      float t1z = mz - ey * h / d, t1y = my + ex * h / d;
+      float t2z = mz + ey * h / d, t2y = my - ex * h / d;
+      bool first = t1y > t2y;
+      tz = first ? t1z : t2z;
+      ty = first ? t1y : t2y;
+    }
+    float bz = cz - (tz - cz) * 0.9F;
+    float by = cy - (ty - cy) * 0.9F;
+    Vec4 C = frontP(cz, cy, 0.0F);
+    Vec4 T = frontP(tz, ty, 0.0F);
+    Vec4 B = frontP(bz, by, 0.0F);
+    Vec4 Lg = frontP(lz, ly, 0.0F);
+    line(T, B, yellow);
+    line(C + L.fR * -0.1F, C + L.fR * 0.1F, steel);
+    line(T, Lg, steel);
+    Vec4 A0 = frontP(0.70F, 1.20F, -0.06F);
+    Vec4 A1 = frontP(0.70F, 1.20F, 0.06F);
+    Vec4 B0 = frontP(bz, by, -0.06F);
+    Vec4 B1 = frontP(bz, by, 0.06F);
+    line(A0, lerp3(A0, B0, 0.55F), dark);
+    line(A1, lerp3(A1, B1, 0.55F), dark);
+    line(lerp3(A0, B0, 0.55F), B0, steel);
+    line(lerp3(A1, B1, 0.55F), B1, steel);
+  }
+
+  // Bucket: both side plates, cross members at every profile vertex.
+  const float hw = WheelLoader::kBucketHalfW;
+  for (int i = 0; i < WheelLoader::kProfileN; i++) {
+    int j = (i + 1) % WheelLoader::kProfileN;
+    const float* p = WheelLoader::kProfile[i];
+    const float* q = WheelLoader::kProfile[j];
+    line(L.bucketPoint(p[0], p[1], -hw), L.bucketPoint(q[0], q[1], -hw), yellow);
+    line(L.bucketPoint(p[0], p[1], hw), L.bucketPoint(q[0], q[1], hw), yellow);
+    if (i != 4) {
+      line(L.bucketPoint(p[0], p[1], -hw), L.bucketPoint(p[0], p[1], hw),
+           i == 0 ? lipC : yellow);
+    }
+  }
+  // Floor and back wall ribs so the bucket reads as a shell.
+  for (int k = 1; k < 4; k++) {
+    float x = -hw + 2.0F * hw * static_cast<float>(k) / 4.0F;
+    line(L.bucketPoint(1.05F, -0.42F, x), L.bucketPoint(0.08F, -0.42F, x), dark);
+    line(L.bucketPoint(-0.12F, -0.22F, x), L.bucketPoint(-0.12F, 0.32F, x), dark);
+  }
+
+  // The load: a mound of snow inside the bucket, filling from the floor and
+  // heaping above the rim once it is past struck capacity.
+  float f = L.fill();
+  if (f > 0.01F) {
+    float fs = f > 1.0F ? 1.0F : f;
+    float level = -0.42F + fs * 0.70F;
+    float heap = f > 0.55F ? (f - 0.55F) * 0.55F : 0.0F;
+    if (heap > 0.32F) heap = 0.32F;
+    // Front of the load where the level plane meets the side-plate edge
+    // (spill guard -> lip).
+    float tEdge = (level - (-0.42F)) / (0.36F + 0.42F);
+    float uFront = 1.05F + tEdge * (0.18F - 1.05F) - 0.04F;
+    float uBack = -0.08F;
+    if (uFront < uBack + 0.1F) uFront = uBack + 0.1F;
+    auto surf = [&](float un, float xn) {
+      float u = uBack + (uFront - uBack) * un;
+      float bump = heap * (1.0F - (2.0F * un - 1.0F) * (2.0F * un - 1.0F)) *
+                   (1.0F - xn * xn);
+      return L.bucketPoint(u, level + bump, xn * (hw - 0.06F));
+    };
+    const int nu = 5;
+    const int nx = 8;
+    for (int a = 0; a <= nu; a++) {
+      float un = static_cast<float>(a) / static_cast<float>(nu);
+      for (int b = 0; b < nx; b++) {
+        float x0 = -1.0F + 2.0F * static_cast<float>(b) / static_cast<float>(nx);
+        float x1 = -1.0F + 2.0F * static_cast<float>(b + 1) / static_cast<float>(nx);
+        line(surf(un, x0), surf(un, x1), snowC);
+      }
+    }
+    for (int b = 0; b <= 4; b++) {
+      float xn = -1.0F + 2.0F * static_cast<float>(b) / 4.0F;
+      for (int a = 0; a < nu; a++) {
+        float u0 = static_cast<float>(a) / static_cast<float>(nu);
+        float u1 = static_cast<float>(a + 1) / static_cast<float>(nu);
+        line(surf(u0, xn), surf(u1, xn), snowC);
+      }
+    }
+  }
+
+  if (!inLoader && !inCar && !atBench && nearLoader()) {
+    Vec4 d = loaderDoorPoint();
+    Color hint(255.0F, 210.0F, 140.0F);
+    const float r = 0.9F;
+    for (int i = 0; i < 16; i++) {
+      float a0 = (static_cast<float>(i) / 16.0F) * 6.2831853F;
+      float a1 = (static_cast<float>(i + 1) / 16.0F) * 6.2831853F;
+      line(Vec4(d.x + cosf(a0) * r, d.y + 0.08F, d.z + sinf(a0) * r),
+           Vec4(d.x + cosf(a1) * r, d.y + 0.08F, d.z + sinf(a1) * r), hint);
+    }
+  }
+}
+
+// Edited ground: a fine line grid over the dirty box at the cell heights.
+// Scraped cells (little or no snow left) draw in shade, piled snow bright.
+void RacerGame::drawTerrainEdits() {
+  int x0, z0, x1, z1;
+  if (!Terrain::dirtyBox(&x0, &z0, &x1, &z1)) return;
+  x0 -= 4;
+  z0 -= 4;
+  x1 += 4;
+  z1 += 4;
+  // Keep the overlay near the focus and within a fixed line budget.
+  int span = (x1 - x0) > (z1 - z0) ? (x1 - x0) : (z1 - z0);
+  int stride = span / 26 + 1;
+  if (stride < 2) stride = 2;
+  const int kMax = 40;
+  int nx = (x1 - x0) / stride + 1;
+  int nz = (z1 - z0) / stride + 1;
+  if (nx > kMax) nx = kMax;
+  if (nz > kMax) nz = kMax;
+  static float hts[kMax][kMax];
+  static unsigned char kind[kMax][kMax];  // 0 none, 1 snow, 2 scraped, 3 piled
+  for (int j = 0; j < nz; j++) {
+    for (int i = 0; i < nx; i++) {
+      int ix = x0 + i * stride;
+      int iz = z0 + j * stride;
+      if (!Terrain::chunkEdited(ix, iz)) {
+        kind[j][i] = 0;
+        continue;
+      }
+      Terrain::Column c;
+      Terrain::columnAt(ix, iz, &c);
+      hts[j][i] = Terrain::columnTop(c) + 0.03F;
+      float snowT = 0.0F;
+      bool touched = false;
+      if (c.n > 0 && c.s[c.n - 1].mat == Terrain::MatSnow) {
+        snowT = c.s[c.n - 1].top - c.s[c.n - 1].bot;
+        touched = (c.s[c.n - 1].flags & 1) != 0;
+      } else if (c.n > 0) {
+        touched = true;
+      }
+      if (!touched) {
+        kind[j][i] = 1;
+      } else if (snowT < 0.30F) {
+        kind[j][i] = 2;
+      } else if (snowT > 0.72F) {
+        kind[j][i] = 3;
+      } else {
+        kind[j][i] = 1;
+      }
+    }
+  }
+  Color snowC(236.0F, 228.0F, 236.0F);
+  Color cutC(150.0F, 132.0F, 210.0F);
+  Color pileC(255.0F, 255.0F, 255.0F);
+  auto colorOf = [&](int a, int b) -> const Color& {
+    if (a == 2 || b == 2) return cutC;
+    if (a == 3 || b == 3) return pileC;
+    return snowC;
+  };
+  for (int j = 0; j < nz; j++) {
+    for (int i = 0; i < nx; i++) {
+      if (kind[j][i] == 0) continue;
+      float x = Terrain::cellCentre(x0 + i * stride);
+      float z = Terrain::cellCentre(z0 + j * stride);
+      if (i + 1 < nx && kind[j][i + 1] != 0) {
+        float x2 = Terrain::cellCentre(x0 + (i + 1) * stride);
+        line(Vec4(x, hts[j][i], z), Vec4(x2, hts[j][i + 1], z),
+             colorOf(kind[j][i], kind[j][i + 1]));
+      }
+      if (j + 1 < nz && kind[j + 1][i] != 0) {
+        float z2 = Terrain::cellCentre(z0 + (j + 1) * stride);
+        line(Vec4(x, hts[j][i], z), Vec4(x, hts[j + 1][i], z2),
+             colorOf(kind[j][i], kind[j + 1][i]));
+      }
+    }
+  }
+}
+
+#ifdef RACER_TEST_SCOOP
+// Scripted scoop: settle, lower the bucket, drive into the snow until the
+// bucket is full (or the time runs out), rack back, lift, back off so the
+// dent is in view, hold, then tip it out (early dump, plan M2) and hold.
+// Masses and frame times go to the EE console.
+void RacerGame::testScoopReport(const char* tag) {
+  long long now = Terrain::snowMassNowG();
+  long long base = Terrain::snowMassBaseG();
+  long long bucket = loader.loadG;
+  long long err = now + bucket - base;
+  long long moved = loader.cutTotalG > 0 ? loader.cutTotalG : 1;
+  float errPctMoved = 100.0F * static_cast<float>(err) / static_cast<float>(moved);
+  float errPctBase = base > 0 ? 100.0F * static_cast<float>(err) / static_cast<float>(base) : 0.0F;
+  float avgMs = testFrames > 0 ? testFrameMsSum / static_cast<float>(testFrames) : 0.0F;
+  float cpuMs = testFrames > 0 ? testCpuMsSum / static_cast<float>(testFrames) : 0.0F;
+  printf("SCOOP %s t=%.2f ground=%lldg bucket=%lldg base=%lldg err=%lldg "
+         "(%.4f%% of moved, %.6f%% of base) cut=%lldg dumped=%lldg fill=%.0f%% "
+         "lift=%.2f tilt=%.2f chunks=%d refused=%d frame avg=%.2fms max=%.2fms "
+         "(%.1f fps) cpu avg=%.2fms max=%.2fms over %d frames\n",
+         tag, scoopClock, now, bucket, base, err, errPctMoved, errPctBase,
+         loader.cutTotalG, loader.dumpedTotalG, loader.fill() * 100.0F,
+         loader.lift, loader.tilt, Terrain::chunksInUse(),
+         Terrain::refusedEdits(), avgMs, testFrameMsMax,
+         avgMs > 0.0F ? 1000.0F / avgMs : 0.0F, cpuMs, testCpuMsMax,
+         testFrames);
+  testFrameMsSum = 0.0F;
+  testFrameMsMax = 0.0F;
+  testCpuMsSum = 0.0F;
+  testCpuMsMax = 0.0F;
+  testFrames = 0;
+}
+
+void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
+                                   unsigned int cpuCycles) {
+  float ms = static_cast<float>(frameCycles) * 1000.0F / kEeHzL;
+  float cpu = static_cast<float>(cpuCycles) * 1000.0F / kEeHzL;
+  if (ms > 0.0F && ms < 500.0F) {
+    testFrameMsSum += ms;
+    if (ms > testFrameMsMax) testFrameMsMax = ms;
+    testCpuMsSum += cpu;
+    if (cpu > testCpuMsMax) testCpuMsMax = cpu;
+    testFrames++;
+  }
+}
+
+void RacerGame::testScoopInput(float dt, LoaderInput* in) {
+  scoopClock += dt;
+  float t = scoopClock;
+  auto phase = [&](int p, const char* name) {
+    if (testPhase != p) {
+      testPhase = p;
+      testPhaseClock = 0.0F;
+      say(name);
+      printf("SCOOP phase %d %s t=%.2f\n", p, name, t);
+    }
+  };
+  testPhaseClock += dt;
+  if (testPhase < 0) {
+    printf("SCOOP start: loader at %.2f %.2f yaw %.2f, bucket struck %.3f m3 "
+           "heaped %.3f m3, top speed %.2f u/s per stroke, cell %.3f u "
+           "(%.2f m), sim disc %.1f u\n",
+           loader.rx, loader.rz, loader.yawR, loader.struckCapacityM3(),
+           loader.heapedCapacityM3(), loader.vMaxPerSwash, Terrain::kCell,
+           Terrain::kCellM, Terrain::kSimDiscRadius);
+    phase(0, "SETTLE");
+  }
+  // Keep the bucket level unless a phase says otherwise.
+  float level = -loader.tilt * 3.0F;
+  switch (testPhase) {
+    case 0:
+      if (testPhaseClock > 1.0F) phase(1, "LOWER BUCKET");
+      break;
+    case 1:
+      in->lift = -1.0F;
+      in->tilt = level;
+      if (testPhaseClock > 1.8F) {
+        testScoopReport("before");
+        phase(2, "SCOOP SNOW");
+      }
+      break;
+    case 2:
+      in->drive = 0.55F;
+      in->lift = -0.3F;
+      in->tilt = level;
+      if (loader.fill() >= 1.20F || testPhaseClock > 6.0F) phase(3, "STOP");
+      break;
+    case 3:
+      in->tilt = 1.0F;  // rack back as it stops
+      if (testPhaseClock > 0.9F) phase(4, "LIFT");
+      break;
+    case 4:
+      in->lift = 1.0F;
+      in->tilt = loader.tilt < 0.55F ? 1.0F : 0.0F;
+      if (loader.lift > 0.55F) phase(5, "BACK OFF");
+      break;
+    case 5:
+      in->drive = -0.45F;
+      if (testPhaseClock > 1.6F) phase(6, "HOLDING SNOW");
+      break;
+    case 6:
+      if (testPhaseClock > 0.5F && !testReported) {
+        testScoopReport("lifted");
+        testReported = true;
+      }
+      if (testPhaseClock > 8.0F) phase(7, "DUMP");
+      break;
+    case 7:
+      in->tilt = -1.0F;
+      if (testPhaseClock > 2.5F) {
+        phase(8, "DUMPED");
+      }
+      break;
+    case 8:
+      if (testPhaseClock > 3.0F && testReported) {
+        testScoopReport("dumped");
+        testReported = false;
+      }
+      break;
+    default:
+      break;
+  }
+  if (testPhase == 8 && t - testLastPrint > 6.0F) {
+    testScoopReport("hold");
+    testLastPrint = t;
+  } else if (testPhase < 8 && t - testLastPrint > 1.0F) {
+    testScoopReport("tick");
+    testLastPrint = t;
+  }
+}
+#endif
+
+}  // namespace Racer

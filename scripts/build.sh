@@ -17,6 +17,7 @@ if ! grep -q 'calcBatchedLine' "$UTIL"; then
   rm -f vendor/tyra/engine/bin/libtyra.a
 fi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e EXTRA_CFLAGS="${EXTRA_CFLAGS:-}" \
   -v "$(pwd)":/src -w /src "$IMAGE" \
   bash -lc 'set -e
     if [ ! -f vendor/tyra/engine/bin/libtyra.a ]; then
@@ -28,7 +29,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   '
 ls -lh bin/racer.elf
 GAMES="/mnt/c/Users/ananb/Documents/PCSX2/games"
-if [ -d /mnt/c/Users/ananb/Documents/PCSX2 ]; then
+if [ -z "${EXTRA_CFLAGS:-}" ] && [ -d /mnt/c/Users/ananb/Documents/PCSX2 ]; then
   mkdir -p "$GAMES"
   cp -f bin/racer.elf "$GAMES/racer.elf"
   echo "copied to $GAMES/racer.elf"
