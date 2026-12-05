@@ -1,14 +1,16 @@
 #pragma once
 // Wheel loader prototype (plan M1). Articulated frame on the ute's running
 // gear: the ute's tire spec and track, and a hydrostatic drive whose top
-// speed comes from the ute's pump and axle-motor tables. Lift (Z-bar arms)
-// and tilt are kinematic for now; M5 puts them on the hydraulic circuit.
+// speed comes from the ute's pump and axle-motor tables. M5: the drive and
+// the lift and tilt cylinders run on the hydraulic circuit (Hydraulics).
 //
 // Frames: the rear frame carries the engine and cab, the front frame the
 // arms and bucket, joined by the articulation pin. Car-style yaw: forward is
 // (sin yaw, 0, cos yaw). Lengths are world units (1.22 per metre).
 
 #include <tyra>
+
+#include "racer_hydraulics.hpp"
 
 namespace Racer {
 
@@ -76,6 +78,19 @@ class WheelLoader {
   int relaxX = 0, relaxZ = 0;  // cell the settling box is centred on
   int relaxBox[4] = {0, 0, 0, 0};  // cells still moving last frame
   bool relaxBoxValid = false;
+  bool relaxSkip = false;  // last pass was expensive: rest a frame
+  bool relaxHeavy = false;  // this frame ran an expensive slump pass
+
+  // Hydraulics (M5) and what the machine is pushing against.
+  Hydraulics hyd;
+  static constexpr float kMassKg = 3500.0F;       // machine, empty bucket
+  static constexpr float kArmMassKg = 250.0F;     // both arms, COG mid-arm
+  static constexpr float kBucketMassKg = 200.0F;
+  float digResistN = 0.0F;     // this frame's cutting / pushing resistance
+  float rollResistN = 0.0F;
+  float liftLoadPa = 0.0F, tiltLoadPa = 0.0F;
+  // EE cycles last update: dig resistance, pose + tires, cut/dump/grade, slump.
+  unsigned int costCyc[4] = {0, 0, 0, 0};
 
   // Solved pose.
   Tyra::Vec4 rearAxle, joint, frontAxle;
@@ -94,6 +109,7 @@ class WheelLoader {
   void dump(float dt);
   void grade();
   void packUnderWheels();
+  float digResistance() const;
 };
 
 }  // namespace Racer

@@ -287,6 +287,9 @@ void RacerGame::init() {
   // Test-only build: seated in the loader; testScoopInput() runs the scoop.
   enterLoader();
   helpHold = 0.0F;
+  // Warmed up, so the scripted runs are not timed on cold oil (the M5
+  // phases test cold oil on their own).
+  loader.hyd.setOilC(40.0F);
 #endif
 #ifdef RACER_TEST_FP
   // Test-only build: on foot a little behind the ute, looking at it, in

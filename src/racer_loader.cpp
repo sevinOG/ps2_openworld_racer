@@ -27,14 +27,18 @@ constexpr float kUnitsPerM = Terrain::kUnitsPerMetre;
 constexpr float kEngineRpm = 1100.0F;
 constexpr float kSwashLimit = 0.55F;
 constexpr float kSwashRate = 1.4F;     // stroke per second
-constexpr float kAccelMax = 3.0F;      // units/s^2 the loop can push
 constexpr float kArticRate = 0.9F;     // rad/s
-constexpr float kLiftRate = 0.55F;     // rad/s
-constexpr float kTiltRate = 0.9F;      // rad/s
 constexpr float kSnowDens = 150.0F;
+constexpr float kAmbientC = -10.0F;     // the snowfield's air
+constexpr float kG = 9.81F;
 constexpr unsigned short kPackDens = 400;  // kg/m^3 under a loaded tire
 
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
+inline unsigned int cyc() {
+  unsigned int c;
+  asm volatile("mfc0 %0, $9" : "=r"(c));
+  return c;
+}
 Vec4 cross3(const Vec4& a, const Vec4& b) {
   return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
             a.x * b.y - a.y * b.x);
@@ -86,6 +90,8 @@ void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
   float mps = wheelRpm * 2.0F * 3.14159265F * (tireR / kUnitsPerM) / 60.0F;
   vMaxPerSwash = mps * kUnitsPerM;
   // Struck capacity: side-profile area (shoelace) x width, in m^3.
+  // Oil starts at the air temperature of the snowfield (tests warm it).
+  hyd.init(tireR / kUnitsPerM, kAmbientC, kAmbientC);
   float a = 0.0F;
   for (int i = 0; i < kProfileN; i++) {
     const float* p = kProfile[i];
@@ -322,6 +328,46 @@ void WheelLoader::packUnderWheels() {
   }
 }
 
+// Resistance to driving the bucket forward: material standing above the
+// lip just ahead of it, across the mouth, is cut (or, with the bucket full,
+// shoved). Cutting resistance per square metre of face: loose snow 1.5 kPa,
+// rising with the square of density (packed 400 kg/m^3: ~11 kPa); soil
+// 25 kPa, compacted 60. A full bucket pushes the face: three times that.
+float WheelLoader::digResistance() const {
+  if (!lipPrevValid || tilt > 0.35F) return 0.0F;
+  Vec4 flatF = norm3(v3(fF.x, 0.0F, fF.z));
+  const int kN = 6;
+  const float segM = 2.0F * kBucketHalfW / kUnitsPerM / static_cast<float>(kN);
+  bool full = heapedCapacityM3() - loadM3 <= 0.0F;
+  float f = 0.0F;
+  for (int a = 0; a < kN; a++) {
+    float x = -kBucketHalfW + 2.0F * kBucketHalfW * (static_cast<float>(a) + 0.5F) / kN;
+    Vec4 p = add(bucketPoint(kProfile[0][0], kProfile[0][1], x), mul(flatF, Terrain::kCell));
+    int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+    const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+    Terrain::Column gen;
+    if (!c) {
+      Terrain::columnAt(ix, iz, &gen);
+      c = &gen;
+    }
+    if (c->n == 0) continue;
+    const Terrain::Span& t = c->s[c->n - 1];
+    float h = (t.top - p.y) / kUnitsPerM;
+    if (h <= 0.0F) continue;
+    float sigma;
+    if (t.mat == Terrain::MatSnow) {
+      float r = static_cast<float>(t.dens) / kSnowDens;
+      sigma = 1500.0F * r * r;
+    } else if (t.mat == Terrain::MatSoil) {
+      sigma = (t.flags & 2) ? 60000.0F : 25000.0F;
+    } else {
+      sigma = 2.0e6F;  // rock: a wall
+    }
+    f += segM * h * sigma;
+  }
+  return full ? 3.0F * f : f;
+}
+
 void WheelLoader::update(float dt, const LoaderInput& in) {
   // Articulated steering (kinematic steering cylinders). Stick right turns
   // right, which is decreasing yaw in this world (as with the ute).
@@ -330,17 +376,50 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   float step = kArticRate * dt;
   artic += clampf(da, -step, step);
 
-  // Hydrostatic drive: the pedal strokes the pump, motor speed follows the
-  // stroke; digging resistance drags it down.
+  // Hydrostatic drive: the pedal strokes the pump (servo rate limited);
+  // the loop's pressure, the motors and the machine's mass, rolling and
+  // digging resistance set the speed (Hydraulics). Lift and tilt spools
+  // meter the work pump to the cylinders against their loads.
   float wantSwash = clampf(in.drive, -1.0F, 1.0F) * kSwashLimit;
   float ds = wantSwash - swash;
   float sstep = kSwashRate * dt;
   swash += clampf(ds, -sstep, sstep);
-  float target = swash * vMaxPerSwash;
-  if (scooping) target *= 0.55F;
-  float dv = target - speed;
-  float vstep = kAccelMax * dt;
-  speed += clampf(dv, -vstep, vstep);
+  {
+    const float loadKg = static_cast<float>(loadG) * 0.001F;
+    const float massKg = kMassKg + loadKg;
+    const float armM = kArmLen / kUnitsPerM;
+    // Arms: their own weight at mid-length, bucket and load at the tip.
+    float tauLift = kG * cosf(lift) * (kArmMassKg * 0.5F * armM + (kBucketMassKg + loadKg) * armM);
+    liftLoadPa = tauLift / Hydraulics::kLiftLeverM / Hydraulics::kLiftAreaM2;
+    // Bucket and load centre ~0.45 m ahead of the bucket pin: racking back
+    // lifts it.
+    float tauTilt = kG * (kBucketMassKg + loadKg) * 0.45F * cosf(lift + tilt);
+    tiltLoadPa = tauTilt / Hydraulics::kTiltLeverM / Hydraulics::kTiltAreaM2;
+    unsigned int td = cyc();
+    digResistN = digResistance();
+    costCyc[0] = cyc() - td;
+    // Rolling on snow: ~5% of the weight.
+    rollResistN = 0.05F * massKg * kG;
+    HydraulicsInput hi;
+    hi.swash = swash;
+    hi.liftSpool = clampf(in.lift, -1.0F, 1.0F);
+    hi.tiltSpool = clampf(in.tilt, -1.0F, 1.0F);
+    hi.liftLoadPa = liftLoadPa;
+    hi.tiltLoadPa = tiltLoadPa;
+    hi.liftStopHi = lift >= kLiftMax - 1e-4F;
+    hi.liftStopLo = lift <= kLiftMin + 1e-4F;
+    hi.tiltStopHi = tilt >= kTiltMax - 1e-4F;
+    hi.tiltStopLo = tilt <= kTiltMin + 1e-4F;
+    hi.massKg = massKg;
+    hi.resistN = rollResistN + digResistN;
+    // Pedal released: the park brake holds the machine (as a loader's
+    // automatic park brake does), so it does not creep through the loop's
+    // leakage on a slope.
+    if (fabsf(swash) < 0.01F && fabsf(hyd.state().speedMs) < 0.3F) hi.resistN += 30000.0F;
+    hi.gradeN = -massKg * kG * rF.y;  // uphill slows, downhill pushes
+    hyd.step(dt, hi);
+    speed = hyd.state().speedMs * kUnitsPerM;
+  }
 
   // Articulated kinematics: the rear axle rolls along its heading, the rear
   // frame yaws so the front axle can follow the bent pin.
@@ -350,19 +429,22 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   rz += cosf(yawR) * speed * dt;
   wheelSpin += speed / tireR * dt;
 
-  lift += clampf(in.lift, -1.0F, 1.0F) * kLiftRate * dt;
+  // Cylinder rod speed over its moment arm is the joint's angular rate.
+  lift += hyd.state().liftVelMs / Hydraulics::kLiftLeverM * dt;
   lift = clampf(lift, kLiftMin, kLiftMax);
-  tilt += clampf(in.tilt, -1.0F, 1.0F) * kTiltRate * dt;
+  tilt += hyd.state().tiltVelMs / Hydraulics::kTiltLeverM * dt;
   tilt = clampf(tilt, kTiltMin, kTiltMax);
 
   // Settle into the snow: pack under the tires (moving or not, once per
   // cell, it only acts on looser snow), then solve on the packed surface.
+  unsigned int tc0 = cyc();
   solvePose();
   Terrain::setSimCenter(joint.x, joint.z);
   packUnderWheels();
   solvePose();
   groundBucket();
   solvePose();
+  costCyc[1] = cyc() - tc0;
 
   Terrain::setSimCenter(lip.x, lip.z);
   // Have the ground ahead (and around) stored before the bucket or tires
@@ -374,9 +456,11 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
     // The settling box can spill into the next chunk too.
     Terrain::prefetch(Terrain::cellCentre(relaxX), Terrain::cellCentre(relaxZ), 3.2F);
   }
+  tc0 = cyc();
   scoop();
   grade();
   dump(dt);
+  costCyc[2] = cyc() - tc0;
   lipPrev = lip;
   lipPrevValid = true;
 
@@ -400,8 +484,18 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
       }
     }
   }
+  costCyc[3] = 0;
+  relaxHeavy = false;
   if (relaxFrames <= 0) return;
+  // A pass that cost over 1 ms (a whole face slumping) gets the next frame
+  // off, so the slump runs at half rate instead of missing frames; the
+  // ground's span-detail rebuild waits for that off frame too.
+  if (relaxSkip) {
+    relaxSkip = false;
+    return;
+  }
   relaxFrames--;
+  tc0 = cyc();
   const int r = 20;
   int x0 = relaxX - r, z0 = relaxZ - r, x1 = relaxX + r, z1 = relaxZ + r;
   if (!active && relaxBoxValid) {
@@ -411,10 +505,14 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
     if (relaxBox[2] + 2 < x1) x1 = relaxBox[2] + 2;
     if (relaxBox[3] + 2 < z1) z1 = relaxBox[3] + 2;
   }
-  // One pass while the machine is also cutting/dragging (CPU), two after.
-  int moved = Terrain::relax(x0, z0, x1, z1, active ? 1 : 2, relaxBox);
+  // One pass a frame (two used to run after the cut; with the hydraulics
+  // and a slumping face in the same frame that went over budget).
+  int moved = Terrain::relax(x0, z0, x1, z1, 1, relaxBox);
   relaxBoxValid = moved > 0;
   if (!active && moved == 0) relaxFrames = 0;
+  costCyc[3] = cyc() - tc0;
+  relaxSkip = costCyc[3] > 294912u;  // 1 ms at 294.912 MHz
+  relaxHeavy = relaxSkip;
 }
 
 }  // namespace Racer

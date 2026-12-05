@@ -306,6 +306,13 @@ class RacerGame : public Tyra::Game {
   bool testBridgeBoxValid = false;
   bool testBridgeOdd = false;
   bool testPackedDone = false;
+  float testHydMsMax = 0.0F;
+  float testLoaderMs[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float testHydT0 = 0.0F, testHydLast = 0.0F, testHydClock = 0.0F, testHydPeakP = 0.0F;
+  float testHydRaise[2] = {0.0F, 0.0F};
+  int testHydStep = 0, testHydStill = 0;
+  float testHydPrevLift = 0.0F, testHydLift0 = 0.0F;
+  void testBuildBank();
   void testBuildBridges();
   long long testBridgeBoxMass();
   bool testLinesNoDepth = false;

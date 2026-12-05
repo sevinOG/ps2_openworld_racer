@@ -59,6 +59,7 @@ void RacerGame::enterLoader() {
   inLoader = true;
   loader.speed = 0.0F;
   loader.swash = 0.0F;
+  loader.hyd.halt();
   camYaw = loader.yawR;
   camPitch = 0.42F;
   fpYaw = 0.0F;
@@ -83,6 +84,7 @@ void RacerGame::exitLoader() {
   inLoader = false;
   loader.speed = 0.0F;
   loader.swash = 0.0F;
+  loader.hyd.halt();
 }
 
 void RacerGame::updateInLoader(float dt) {
@@ -105,6 +107,17 @@ void RacerGame::updateInLoader(float dt) {
   in.tilt = -analog(r.h);
 #endif
   loader.update(dt, in);
+  if (loader.relaxHeavy) ground.holdDetail();
+#ifdef RACER_LOADER_TEST
+  {
+    float ms = static_cast<float>(loader.hyd.state().stepCycles) * 1000.0F / kEeHzL;
+    if (ms > testHydMsMax) testHydMsMax = ms;
+    for (int i = 0; i < 4; i++) {
+      float m = static_cast<float>(loader.costCyc[i]) * 1000.0F / kEeHzL;
+      if (m > testLoaderMs[i]) testLoaderMs[i] = m;
+    }
+  }
+#endif
 }
 
 void RacerGame::updateLoaderCamera(float dt) {
@@ -516,6 +529,20 @@ void RacerGame::testScoopReport(const char* tag) {
            testWorstPhase[2] * k, testWorstPhase[3] * k, testWorstPhase[4] * k);
     for (int i = 0; i < kCostN; i++) testCostWorst[i] = 0;
   }
+  {
+    const HydraulicsState& h = loader.hyd.state();
+    printf("HYD %s drive %.0f bar relief %.1f L/min v %.2f m/s trac %.1f kN dig %.1f kN | work %.0f bar "
+           "lift %.0f tilt %.0f bypass %.0f relief %.1f L/min (lift load %.0f bar) | oil %.1f C %.0f cSt "
+           "heat %.1f kW cool %.2f kW hydcost %.3f ms\n",
+           tag, h.driveP * 1e-5F, h.driveQReliefM3s * 60000.0F, h.speedMs, h.tractionN * 1e-3F,
+           loader.digResistN * 1e-3F, h.workP * 1e-5F, h.liftQ * 60000.0F, h.tiltQ * 60000.0F,
+           h.bypassQ * 60000.0F, h.workQReliefM3s * 60000.0F, loader.liftLoadPa * 1e-5F, h.oilC,
+           h.viscCst, h.heatW * 1e-3F, h.coolW * 1e-3F, testHydMsMax);
+    printf("LOADCOST %s max ms: dig %.2f pose+tires %.2f cut/dump/grade %.2f slump %.2f\n", tag,
+           testLoaderMs[0], testLoaderMs[1], testLoaderMs[2], testLoaderMs[3]);
+    for (int i = 0; i < 4; i++) testLoaderMs[i] = 0.0F;
+    testHydMsMax = 0.0F;
+  }
   testRemeshSum = 0;
   testQuadsMax = 0;
   testFrameMsSum = 0.0F;
@@ -549,6 +576,18 @@ void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
   if (ms > 0.0F && ms < 500.0F) {
     testFrameMsSum += ms;
     if (ms > testFrameMsMax) testFrameMsMax = ms;
+    if (ms > 17.5F) {
+      const float k = 1000.0F / kEeHzL;
+      const unsigned int* w = testCostPrev;
+      printf("SLOW frame %.2fms cpu %.2fms phase %d t=%.2f: upd=%.2f loader=%.2f service=%.2f misc=%.2f "
+             "ground=%.2f world=%.2f edits=%.2f draw=%.2f flush=%.2f [tops=%.2f corners=%.2f colours=%.2f "
+             "quads=%.2f detail=%.2f] slump=%.2f cut=%.2f\n",
+             ms, cpu, testPhase, testPhaseClock, w[0] * k, w[1] * k, w[2] * k, w[3] * k, w[4] * k,
+             w[5] * k, w[6] * k, w[7] * k, w[8] * k, testPrevPhase[0] * k, testPrevPhase[1] * k,
+             testPrevPhase[2] * k, testPrevPhase[3] * k, testPrevPhase[4] * k, loader.costCyc[3] * k,
+             loader.costCyc[2] * k);
+      testSkipNext = true;  // the print itself
+    }
     testCpuMsSum += cpu;
     if (cpu > testCpuMsMax) {
       testCpuMsMax = cpu;
@@ -819,6 +858,50 @@ long long RacerGame::testBridgeBoxMass() {
   return m;
 }
 
+// M5 stall test: a 1.0 m bank of packed snow (400 kg/m^3) across the
+// bucket's path, a metre ahead of the lip, built from snow taken from a
+// borrow strip beside the site (mass moves, the books stay balanced). The
+// camera goes back to following the loader.
+void RacerGame::testBuildBank() {
+  const WheelLoader& L = loader;
+  float fx = sinf(L.yawR + L.artic), fz = cosf(L.yawR + L.artic);
+  float rx = fz, rz = -fx;
+  int n = 0;
+  long long moved = 0;
+  int bx = Terrain::cellOf(L.lip.x + rx * 6.0F), bz = Terrain::cellOf(L.lip.z + rz * 6.0F);
+  int borrow = 0;
+  for (float a = 1.0F; a <= 2.4F; a += Terrain::kCell * 0.7F) {
+    for (float b = -1.6F; b <= 1.6F; b += Terrain::kCell * 0.7F) {
+      float x = L.lip.x + fx * a + rx * b, z = L.lip.z + fz * a + rz * b;
+      int ix = Terrain::cellOf(x), iz = Terrain::cellOf(z);
+      float top = Terrain::heightAt(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+      float want = L.lip.y + 1.0F * Terrain::kUnitsPerMetre;
+      if (top >= want - 0.01F) continue;
+      float tM = (want - top) / Terrain::kUnitsPerMetre;
+      int g = static_cast<int>(tM * Terrain::kCellAreaM2 * 400.0F * 1000.0F);
+      // Take it from the borrow strip, cell by cell, down to its ground.
+      int got = 0;
+      while (got < g && borrow < 4000) {
+        int cx = bx + (borrow % 40) - 20, cz = bz + borrow / 40;
+        int t = Terrain::carveAbove(cx, cz, -1e9F, Terrain::MatSnow, g - got);
+        got += t;
+        if (got < g) borrow++;
+      }
+      if (got > 0 && Terrain::deposit(ix, iz, Terrain::MatSnow, got, 400) == got) {
+        Terrain::settleTop(ix, iz);  // a bank that stands, not a fresh pour
+        n++;
+        moved += got;
+      }
+    }
+  }
+  testHydT0 = loader.hyd.state().oilC;
+  testCamOverride = false;
+  testCamInit = false;
+  testSkipNext = true;
+  printf("BANK %d cells of packed snow (400 kg/m^3), 1.0 m above the lip, 1.0-2.4 units ahead; "
+         "%lldg moved from %d borrow cells\n", n, moved, borrow + 1);
+}
+
 void RacerGame::testDumpScript(LoaderInput* in) {
   const WheelLoader& L = loader;
   float level = -L.tilt * 3.0F;
@@ -889,7 +972,19 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       if (testPhaseClock > 2.2F) testPhaseTo(6, "TO TARGET");
       break;
     case 6:
-      in->drive = 0.42F;
+      {
+        // Ease off on the way in: the machine now has mass and coasts, so
+        // aim for a speed that falls with the distance left, with a little
+        // feedback on the actual speed (units/s).
+        // A speed it can stop from in the distance left at ~0.8 units/s^2.
+        float left = along - 0.15F;
+        float wantV = left > 0.0F ? sqrtf(1.6F * left) : 0.0F;
+        if (wantV > 1.4F) wantV = 1.4F;
+        if (wantV < 0.2F) wantV = 0.2F;
+        float full = L.vMaxPerSwash * 0.55F;  // speed at full pedal
+        float d = (wantV + 2.0F * (wantV - L.speed)) / full;
+        in->drive = d < 0.0F ? 0.0F : (d > 0.42F ? 0.42F : d);
+      }
       in->steer = steerTo(kDumpTx, kDumpTz);
       in->lift = L.lift < 0.15F ? 0.5F : 0.0F;
       if (flatDist < 0.35F || along < 0.0F || testPhaseClock > 12.0F) {
@@ -899,9 +994,13 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       }
       break;
     case 7:
+      // Hold the wheel where it is: a released stick would swing the front
+      // frame (and the bucket) back to straight while stopped.
+      in->steer = -L.artic / WheelLoader::kArticMax;
       if (testPhaseClock > 0.6F) testPhaseTo(8, "DUMP");
       break;
     case 8:
+      in->steer = -L.artic / WheelLoader::kArticMax;
       in->tilt = -1.0F;
       if (testPhaseClock > 2.6F) testPhaseTo(9, "SETTLE PILE");
       break;
@@ -1315,9 +1414,102 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         }
       } else if (testBridgeStep == 3) {
         testBridgeFallT += 1.0F / 60.0F;
-        if (testBridgeFallT > 2.5F) testPhaseTo(20, "DONE");
+        if (testBridgeFallT > 2.5F) {
+          testBuildBank();
+          testPhaseTo(28, "STALL");
+        }
       }
       break;
+    case 28: {
+      // M5: bucket down, full pedal into a 1.0 m packed-snow bank. Cutting
+      // resistance beats the motors' torque: the machine stalls, the drive
+      // loop sits on its 420 bar relief and the oil heats.
+      const HydraulicsState& h = loader.hyd.state();
+      in->lift = testPhaseClock < 1.5F ? -1.0F : -0.2F;
+      in->tilt = level;
+      in->drive = testPhaseClock < 1.5F ? 0.0F : 1.0F;
+      if (testPhaseClock > 1.5F && testPhaseClock - testHydLast >= 0.5F) {
+        testHydLast = testPhaseClock;
+        printf("STALL t=%.1fs drive %.0f bar, relief %.1f L/min, v %.2f m/s, traction %.1f kN vs dig "
+               "%.1f + roll %.1f kN, oil %.2f C, heat %.1f kW (relief %.1f kW)\n",
+               testPhaseClock - 1.5F, h.driveP * 1e-5F, h.driveQReliefM3s * 60000.0F, h.speedMs,
+               h.tractionN * 1e-3F, loader.digResistN * 1e-3F, loader.rollResistN * 1e-3F, h.oilC,
+               h.heatW * 1e-3F, h.reliefHeatW * 1e-3F);
+      }
+      if (testPhaseClock > 7.5F) {
+        printf("STALL result: %s; drive pressure %.0f bar (relief 420), oil %.2f -> %.2f C (+%.2f K in "
+               "6 s)\n",
+               fabsf(h.speedMs) < 0.02F ? "STALLED" : "still moving", h.driveP * 1e-5F, testHydT0,
+               h.oilC, h.oilC - testHydT0);
+        testScoopReport("stall");
+        testHydLast = 0.0F;
+        testPhaseTo(29, "LIFT TO STOP");
+      }
+      break;
+    }
+    case 29: {
+      // Arms raised against the top stop: the work pump goes over its relief.
+      const HydraulicsState& h = loader.hyd.state();
+      in->lift = 1.0F;
+      if (testPhaseClock - testHydLast >= 0.5F) {
+        testHydLast = testPhaseClock;
+        printf("LIFT t=%.1fs arm %.3f rad, work %.0f bar, lift flow %.1f L/min, relief %.1f L/min, oil "
+               "%.2f C\n",
+               testPhaseClock, loader.lift, h.workP * 1e-5F, h.liftQ * 60000.0F,
+               h.workQReliefM3s * 60000.0F, h.oilC);
+      }
+      if (testPhaseClock > 5.0F) {
+        testScoopReport("lift-stop");
+        testHydStep = 0;
+        testPhaseTo(30, "COLD OIL");
+      }
+      break;
+    }
+    case 30: {
+      // Cold vs warm oil: the same full-stick raise, from the bucket resting
+      // on the ground through 0.5 rad, timed at -20 C and at 50 C.
+      const HydraulicsState& h = loader.hyd.state();
+      const float temps[2] = {-20.0F, 50.0F};
+      int run = testHydStep / 2;
+      loader.hyd.setOilC(temps[run]);
+      if (testHydStep % 2 == 0) {
+        // Lower until the arms stop moving (bucket on the ground).
+        in->lift = -1.0F;
+        testHydClock += 1.0F / 60.0F;
+        if (fabsf(loader.lift - testHydPrevLift) < 1e-4F) testHydStill++; else testHydStill = 0;
+        testHydPrevLift = loader.lift;
+        if ((testHydStill > 20 && testHydClock > 0.5F) || testHydClock > 20.0F) {
+          testHydStep++;
+          testHydClock = 0.0F;
+          testHydPeakP = 0.0F;
+          testHydLift0 = loader.lift;
+        }
+      } else {
+        in->lift = 1.0F;
+        testHydClock += 1.0F / 60.0F;
+        if (h.workP > testHydPeakP) testHydPeakP = h.workP;
+        if (loader.lift >= testHydLift0 + 0.5F || testHydClock > 20.0F) {
+          testHydRaise[run] = testHydClock;
+          printf("RAISE at %.0f C (%.0f cSt): 0.5 rad from %.3f in %.2fs; pump filling %.0f%%, work "
+                 "pressure up to %.0f bar (lift load %.0f bar), lift flow %.1f L/min, relief %.1f "
+                 "L/min\n",
+                 temps[run], h.viscCst, testHydLift0, testHydClock, h.pumpFill * 100.0F,
+                 testHydPeakP * 1e-5F, loader.liftLoadPa * 1e-5F, h.liftQ * 60000.0F,
+                 h.workQReliefM3s * 60000.0F);
+          testHydStep++;
+          testHydClock = 0.0F;
+          testHydStill = 0;
+          if (testHydStep >= 4) {
+            printf("COLD OIL result: raise %.2fs at -20 C vs %.2fs at 50 C (%.1fx slower)\n",
+                   testHydRaise[0], testHydRaise[1],
+                   testHydRaise[1] > 0.0F ? testHydRaise[0] / testHydRaise[1] : 0.0F);
+            testScoopReport("cold-oil");
+            testPhaseTo(20, "DONE");
+          }
+        }
+      }
+      break;
+    }
     default:
       break;
   }
