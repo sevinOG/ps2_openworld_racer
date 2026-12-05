@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a test/profile variant into bin/racer_<name>.elf, e.g.
 #   ./scripts/build-variant.sh scoop -DRACER_TEST_SCOOP
+#   ./scripts/build-variant.sh dump -DRACER_TEST_DUMP
 # Game objects are rebuilt with the extra flags, then cleared again (and
 # bin/racer.elf removed) so the next plain ./scripts/build.sh relinks the
 # normal game.

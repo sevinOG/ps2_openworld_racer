@@ -5,7 +5,7 @@
 #include "racer_game.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
 #include <stdio.h>
 #endif
 
@@ -91,8 +91,8 @@ void RacerGame::updateInLoader(float dt) {
     if (helpHold < 0.0F) helpHold = 0.0F;
   }
   LoaderInput in{};
-#ifdef RACER_TEST_SCOOP
-  testScoopInput(dt, &in);
+#ifdef RACER_LOADER_TEST
+  testLoaderInput(dt, &in);
 #else
   const auto& l = engine->pad.getLeftJoyPad();
   const auto& r = engine->pad.getRightJoyPad();
@@ -120,7 +120,7 @@ void RacerGame::updateLoaderCamera(float dt) {
     camYaw = yaw;
     return;
   }
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
   // Test camera: off the loader's left front, far enough out for the ~10
   // unit line clip, looking between the cab and the bucket.
   {
@@ -429,7 +429,7 @@ void RacerGame::drawTerrainEdits() {
   }
 }
 
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
 // Scripted scoop: settle, lower the bucket, drive into the snow until the
 // bucket is full (or the time runs out), rack back, lift, back off so the
 // dent is in view, hold, then tip it out (early dump, plan M2) and hold.
@@ -438,18 +438,19 @@ void RacerGame::testScoopReport(const char* tag) {
   long long now = Terrain::snowMassNowG();
   long long base = Terrain::snowMassBaseG();
   long long bucket = loader.loadG;
-  long long err = now + bucket - base;
+  long long err = now + bucket - base + Terrain::lostG();
   long long moved = loader.cutTotalG > 0 ? loader.cutTotalG : 1;
   float errPctMoved = 100.0F * static_cast<float>(err) / static_cast<float>(moved);
   float errPctBase = base > 0 ? 100.0F * static_cast<float>(err) / static_cast<float>(base) : 0.0F;
   float avgMs = testFrames > 0 ? testFrameMsSum / static_cast<float>(testFrames) : 0.0F;
   float cpuMs = testFrames > 0 ? testCpuMsSum / static_cast<float>(testFrames) : 0.0F;
-  printf("SCOOP %s t=%.2f ground=%lldg bucket=%lldg base=%lldg err=%lldg "
-         "(%.4f%% of moved, %.6f%% of base) cut=%lldg dumped=%lldg fill=%.0f%% "
+  printf("MASS %s t=%.2f ground=%lldg bucket=%lldg base=%lldg err=%lldg "
+         "(%.4f%% of moved, %.6f%% of base) cut=%lldg dumped=%lldg graded=%lldg lost=%dg fill=%.0f%% "
          "lift=%.2f tilt=%.2f chunks=%d refused=%d frame avg=%.2fms max=%.2fms "
          "(%.1f fps) cpu avg=%.2fms max=%.2fms over %d frames\n",
          tag, scoopClock, now, bucket, base, err, errPctMoved, errPctBase,
-         loader.cutTotalG, loader.dumpedTotalG, loader.fill() * 100.0F,
+         loader.cutTotalG, loader.dumpedTotalG, loader.gradedTotalG,
+         Terrain::lostG(), loader.fill() * 100.0F,
          loader.lift, loader.tilt, Terrain::chunksInUse(),
          Terrain::refusedEdits(), avgMs, testFrameMsMax,
          avgMs > 0.0F ? 1000.0F / avgMs : 0.0F, cpuMs, testCpuMsMax,
@@ -474,72 +475,102 @@ void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
   }
 }
 
-void RacerGame::testScoopInput(float dt, LoaderInput* in) {
+void RacerGame::testPhaseTo(int p, const char* name) {
+  if (testPhase == p) return;
+  testPhase = p;
+  testPhaseClock = 0.0F;
+  say(name);
+  printf("LOADER phase %d %s t=%.2f\n", p, name, scoopClock);
+}
+
+void RacerGame::testPileReport(const char* tag, float tx, float tz) {
+  Terrain::PileStats st = Terrain::pileStats(tx, tz, 28);
+  float dx = st.cx - tx;
+  float dz = st.cz - tz;
+  printf("PILE %s target=(%.2f,%.2f) centroid=(%.2f,%.2f) off=%.2fu (%.2fm) "
+         "peak=%.3fu (%.2fm) volume=%.3fm3 cells=%d maxSlope=%.2f "
+         "(repose %.2f) steep=%.1f%% lost=%dg\n",
+         tag, tx, tz, st.cx, st.cz, sqrtf(dx * dx + dz * dz),
+         sqrtf(dx * dx + dz * dz) / Terrain::kUnitsPerMetre, st.peak,
+         st.peak / Terrain::kUnitsPerMetre, st.volumeM3, st.cells, st.maxSlope,
+         Terrain::kMaterials[Terrain::MatSnow].reposeTan, st.steepFrac * 100.0F,
+         Terrain::lostG());
+}
+
+void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
   scoopClock += dt;
-  float t = scoopClock;
-  auto phase = [&](int p, const char* name) {
-    if (testPhase != p) {
-      testPhase = p;
-      testPhaseClock = 0.0F;
-      say(name);
-      printf("SCOOP phase %d %s t=%.2f\n", p, name, t);
-    }
-  };
   testPhaseClock += dt;
   if (testPhase < 0) {
-    printf("SCOOP start: loader at %.2f %.2f yaw %.2f, bucket struck %.3f m3 "
+    printf("LOADER start: loader at %.2f %.2f yaw %.2f, bucket struck %.3f m3 "
            "heaped %.3f m3, top speed %.2f u/s per stroke, cell %.3f u "
            "(%.2f m), sim disc %.1f u\n",
            loader.rx, loader.rz, loader.yawR, loader.struckCapacityM3(),
            loader.heapedCapacityM3(), loader.vMaxPerSwash, Terrain::kCell,
            Terrain::kCellM, Terrain::kSimDiscRadius);
-    phase(0, "SETTLE");
+    testPhaseTo(0, "SETTLE");
   }
-  // Keep the bucket level unless a phase says otherwise.
+#ifdef RACER_TEST_DUMP
+  testDumpScript(in);
+  bool done = testPhase >= 20;
+#else
+  testScoopScript(in);
+  bool done = testPhase == 8;
+#endif
+  if (done && scoopClock - testLastPrint > 6.0F) {
+    testScoopReport("hold");
+    testLastPrint = scoopClock;
+  } else if (!done && scoopClock - testLastPrint > 1.0F) {
+    testScoopReport("tick");
+    testLastPrint = scoopClock;
+  }
+}
+
+// Scripted scoop: settle, lower the bucket, drive into the snow until the
+// bucket is full (or the time runs out), rack back, lift, back off so the
+// dent is in view, hold, then tip it out and hold.
+void RacerGame::testScoopScript(LoaderInput* in) {
   float level = -loader.tilt * 3.0F;
   switch (testPhase) {
     case 0:
-      if (testPhaseClock > 1.0F) phase(1, "LOWER BUCKET");
+      if (testPhaseClock > 1.0F) testPhaseTo(1, "LOWER BUCKET");
       break;
     case 1:
       in->lift = -1.0F;
       in->tilt = level;
       if (testPhaseClock > 1.8F) {
         testScoopReport("before");
-        phase(2, "SCOOP SNOW");
+        testPhaseTo(2, "SCOOP SNOW");
       }
       break;
     case 2:
       in->drive = 0.55F;
       in->lift = -0.3F;
       in->tilt = level;
-      if (loader.fill() >= 1.20F || testPhaseClock > 6.0F) phase(3, "STOP");
+      if (loader.fill() >= 1.20F || testPhaseClock > 6.0F) testPhaseTo(3, "STOP");
       break;
     case 3:
       in->tilt = 1.0F;  // rack back as it stops
-      if (testPhaseClock > 0.9F) phase(4, "LIFT");
+      if (testPhaseClock > 0.9F) testPhaseTo(4, "LIFT");
       break;
     case 4:
       in->lift = 1.0F;
       in->tilt = loader.tilt < 0.55F ? 1.0F : 0.0F;
-      if (loader.lift > 0.55F) phase(5, "BACK OFF");
+      if (loader.lift > 0.55F) testPhaseTo(5, "BACK OFF");
       break;
     case 5:
       in->drive = -0.45F;
-      if (testPhaseClock > 1.6F) phase(6, "HOLDING SNOW");
+      if (testPhaseClock > 1.6F) testPhaseTo(6, "HOLDING SNOW");
       break;
     case 6:
       if (testPhaseClock > 0.5F && !testReported) {
         testScoopReport("lifted");
         testReported = true;
       }
-      if (testPhaseClock > 8.0F) phase(7, "DUMP");
+      if (testPhaseClock > 8.0F) testPhaseTo(7, "DUMP");
       break;
     case 7:
       in->tilt = -1.0F;
-      if (testPhaseClock > 2.5F) {
-        phase(8, "DUMPED");
-      }
+      if (testPhaseClock > 2.5F) testPhaseTo(8, "DUMPED");
       break;
     case 8:
       if (testPhaseClock > 3.0F && testReported) {
@@ -550,14 +581,146 @@ void RacerGame::testScoopInput(float dt, LoaderInput* in) {
     default:
       break;
   }
-  if (testPhase == 8 && t - testLastPrint > 6.0F) {
-    testScoopReport("hold");
-    testLastPrint = t;
-  } else if (testPhase < 8 && t - testLastPrint > 1.0F) {
-    testScoopReport("tick");
-    testLastPrint = t;
+}
+
+#ifdef RACER_TEST_DUMP
+// Scripted dump (plan M2): scoop as in the scoop test, carry the load to a
+// target spot off to the side, tip it out there, let it settle into a pile
+// at the angle of repose, then drive past it, set the edge down at the old
+// snow level and back-drag the pile flat. Mass and pile shape are printed.
+namespace {
+constexpr float kDumpTx = 31.5F;
+constexpr float kDumpTz = 11.0F;
+float wrapPi(float a) {
+  while (a > 3.14159265F) a -= 6.2831853F;
+  while (a < -3.14159265F) a += 6.2831853F;
+  return a;
+}
+}  // namespace
+
+void RacerGame::testDumpScript(LoaderInput* in) {
+  const WheelLoader& L = loader;
+  float level = -L.tilt * 3.0F;
+  // Front-frame heading and the lip's along-track distance to the target.
+  float fx = sinf(L.yawR + L.artic);
+  float fz = cosf(L.yawR + L.artic);
+  float toTx = kDumpTx - L.lip.x;
+  float toTz = kDumpTz - L.lip.z;
+  float along = toTx * fx + toTz * fz;
+  float flatDist = sqrtf(toTx * toTx + toTz * toTz);
+  auto steerTo = [&](float tx, float tz) {
+    float want = atan2f(tx - L.joint.x, tz - L.joint.z);
+    float err = wrapPi(want - (L.yawR + L.artic));
+    float st = -2.5F * err;
+    return st > 1.0F ? 1.0F : (st < -1.0F ? -1.0F : st);
+  };
+  auto holdLip = [&](float aboveOriginal) {
+    float want = Terrain::generator(L.lip.x, L.lip.z) + aboveOriginal;
+    float u = (want - L.lip.y) * 6.0F;
+    return u > 1.0F ? 1.0F : (u < -1.0F ? -1.0F : u);
+  };
+  switch (testPhase) {
+    case 0:
+      if (testPhaseClock > 1.0F) testPhaseTo(1, "LOWER BUCKET");
+      break;
+    case 1:
+      in->lift = -1.0F;
+      in->tilt = level;
+      if (testPhaseClock > 1.8F) testPhaseTo(2, "SCOOP SNOW");
+      break;
+    case 2:
+      in->drive = 0.55F;
+      in->lift = -0.3F;
+      in->tilt = level;
+      if (L.fill() >= 1.20F || testPhaseClock > 6.0F) testPhaseTo(3, "RACK BACK");
+      break;
+    case 3:
+      in->tilt = 1.0F;
+      if (testPhaseClock > 0.9F) testPhaseTo(4, "CARRY HEIGHT");
+      break;
+    case 4:
+      in->lift = L.lift < 0.15F ? 1.0F : 0.0F;
+      in->tilt = L.tilt < 0.6F ? 1.0F : 0.0F;
+      if (L.lift >= 0.15F) {
+        testScoopReport("loaded");
+        testPhaseTo(5, "REVERSE");
+      }
+      break;
+    case 5:
+      in->drive = -0.5F;
+      if (testPhaseClock > 2.2F) testPhaseTo(6, "TO TARGET");
+      break;
+    case 6:
+      in->drive = 0.42F;
+      in->steer = steerTo(kDumpTx, kDumpTz);
+      in->lift = L.lift < 0.15F ? 0.5F : 0.0F;
+      if (flatDist < 0.35F || along < 0.0F || testPhaseClock > 12.0F) {
+        printf("LOADER at target: lip (%.2f,%.2f) miss %.2fu after %.2fs\n",
+               L.lip.x, L.lip.z, flatDist, testPhaseClock);
+        testPhaseTo(7, "STOP");
+      }
+      break;
+    case 7:
+      if (testPhaseClock > 0.6F) testPhaseTo(8, "DUMP");
+      break;
+    case 8:
+      in->tilt = -1.0F;
+      if (testPhaseClock > 2.6F) testPhaseTo(9, "SETTLE PILE");
+      break;
+    case 9:
+      in->tilt = 0.0F;
+      if (testPhaseClock > 3.5F) {
+        testScoopReport("dumped");
+        testPileReport("dumped", kDumpTx, kDumpTz);
+        testPeakBefore = Terrain::pileStats(kDumpTx, kDumpTz, 12).peak;
+        testPhaseTo(10, "LEVEL BUCKET");
+      }
+      break;
+    case 10:
+      in->tilt = level;
+      in->drive = -0.4F;
+      in->lift = L.lift < 0.35F ? 1.0F : 0.0F;  // clear the pile
+      if (testPhaseClock > 1.2F) testPhaseTo(11, "PAST PILE");
+      break;
+    case 11:
+      in->tilt = level;
+      in->drive = 0.40F;
+      in->lift = L.lift < 0.35F ? 1.0F : 0.0F;
+      if (along < -2.1F || testPhaseClock > 8.0F) testPhaseTo(12, "SET EDGE");
+      break;
+    case 12:
+      in->lift = holdLip(0.04F);
+      in->tilt = (-0.12F - L.tilt) * 3.0F;
+      if (testPhaseClock > 1.6F) testPhaseTo(13, "BACK DRAG");
+      break;
+    case 13:
+      in->drive = -0.35F;
+      in->lift = holdLip(0.04F);
+      in->tilt = (-0.12F - L.tilt) * 3.0F;
+      if (along > 2.6F || testPhaseClock > 7.0F) testPhaseTo(14, "LIFT CLEAR");
+      break;
+    case 14:
+      in->lift = 0.6F;
+      if (testPhaseClock > 1.0F) testPhaseTo(15, "SETTLE");
+      break;
+    case 15:
+      if (testPhaseClock > 3.0F) {
+        testScoopReport("dragged");
+        testPileReport("dragged", kDumpTx, kDumpTz);
+        float after = Terrain::pileStats(kDumpTx, kDumpTz, 12).peak;
+        printf("DRAG peak within 1.5u of target %.3fu -> %.3fu (%.0f%% lower), "
+               "graded %lldg\n",
+               testPeakBefore, after,
+               testPeakBefore > 0.0F ? 100.0F * (1.0F - after / testPeakBefore) : 0.0F,
+               L.gradedTotalG);
+        testPhaseTo(20, "DONE");
+      }
+      break;
+    default:
+      break;
   }
 }
+#endif
 #endif
 
 }  // namespace Racer

@@ -68,7 +68,11 @@ class WheelLoader {
   long long cutTotalG = 0;
   long long dumpedTotalG = 0;
   bool scooping = false;
+  int gradedThisFrameG = 0;
+  long long gradedTotalG = 0;
+  bool grading = false;
   int relaxFrames = 0;
+  int relaxX = 0, relaxZ = 0;  // cell the settling box is centred on
 
   // Solved pose.
   Tyra::Vec4 rearAxle, joint, frontAxle;
@@ -85,6 +89,7 @@ class WheelLoader {
   void groundBucket();
   void scoop();
   void dump(float dt);
+  void grade();
 };
 
 }  // namespace Racer

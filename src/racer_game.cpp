@@ -7,7 +7,7 @@
 
 #include <math.h>
 #if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP) || \
-    defined(RACER_TEST_SCOOP)
+    defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP)
 #include <stdio.h>
 #endif
 #ifdef RACER_CAP_FIELDS
@@ -272,7 +272,7 @@ void RacerGame::init() {
 #ifdef RACER_TEST_FPCAR
   toggleView();
 #endif
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
   // Test-only build: seated in the loader; testScoopInput() runs the scoop.
   enterLoader();
   helpHold = 0.0F;
@@ -3636,6 +3636,21 @@ static void glyphRows(char ch, unsigned char out[7]) {
       g = r;
       break;
     }
+    case 'V': {
+      static const unsigned char r[7] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
+      g = r;
+      break;
+    }
+    case 'J': {
+      static const unsigned char r[7] = {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C};
+      g = r;
+      break;
+    }
+    case 'Z': {
+      static const unsigned char r[7] = {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+      g = r;
+      break;
+    }
     default:
       break;
   }
@@ -3899,7 +3914,7 @@ void RacerGame::loop() {
     }
   }
   tryEnterExit();
-#ifndef RACER_TEST_SCOOP
+#ifndef RACER_LOADER_TEST
   // R3 on foot: bring the wheel loader over.
   if (!inCar && !inLoader && !atBench && engine->pad.getClicked().R3) {
     summonLoader();
@@ -3967,11 +3982,11 @@ void RacerGame::loop() {
     }
   }
 #endif
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
   unsigned int cpuCycles = eeCycles() - nowCycles;
 #endif
   engine->renderer.endFrame();
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
   // Frame = this loop start to the next (includes the vsync wait);
   // cpu = this loop start to just before endFrame (EE work only).
   if (testPrevFrameCycles != 0) {

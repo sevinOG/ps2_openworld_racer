@@ -109,8 +109,25 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG);
 int deposit(int ix, int iz, unsigned char mat, int massG);
 
 // Angle-of-repose slumping for disturbed snow inside the cell box,
-// `iters` passes. Mass moves in whole grams.
-void relax(int ix0, int iz0, int ix1, int iz1, int iters);
+// `iters` passes. Mass moves in whole grams. Returns grams moved.
+int relax(int ix0, int iz0, int ix1, int iz1, int iters);
+
+// Carve snow above `aboveY` from one cell and put it on another (back-drag,
+// bulldozing). Exact: if the destination cannot take it, it goes back.
+// Returns grams moved.
+int moveSnow(int sx, int sz, int dx, int dz, float aboveY, int maxG);
+
+// Shape of the material piled above the original surface (top minus the
+// generator) in a box of +-r cells around (cx, cz): for the dump test.
+struct PileStats {
+  int cells;          // cells more than 0.05 units above the original
+  float peak;         // units above the original surface
+  float cx, cz;       // centroid, weighted by height above the original
+  float volumeM3;     // volume above the original
+  float maxSlope;     // steepest surface step (tan) on the pile
+  float steepFrac;    // fraction of pile cells steeper than repose + 0.05
+};
+PileStats pileStats(float cx, float cz, int r);
 
 // Dirty box (cells) covering every edit so far, for drawing.
 bool dirtyBox(int* ix0, int* iz0, int* ix1, int* iz1);
@@ -121,6 +138,7 @@ long long snowMassNowG();
 long long snowMassBaseG();
 int chunksInUse();
 int refusedEdits();
+int lostG();  // grams that could be placed nowhere (should stay 0)
 
 }  // namespace Terrain
 }  // namespace Racer

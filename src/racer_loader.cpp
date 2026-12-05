@@ -246,6 +246,50 @@ void WheelLoader::dump(float dt) {
   dumpedTotalG += dumpedThisFrameG;
 }
 
+// Back-drag: reversing with the bucket down and the lip forward (level or
+// tipped), the cutting edge shaves off whatever snow stands above it and
+// carries it along as a windrow in front of the edge (toward the machine),
+// leaving the ground level at the lip height. Mass moves cell to cell.
+void WheelLoader::grade() {
+  gradedThisFrameG = 0;
+  grading = false;
+  // Only while the machine itself backs up (not when the arms swing the
+  // lip back as they lower).
+  if (!lipPrevValid || tilt > 0.15F || speed > -0.05F) return;
+  Vec4 move = sub(lip, lipPrev);
+  Vec4 flatF = norm3(v3(fF.x, 0.0F, fF.z));
+  float adv = dot3(move, flatF);
+  if (adv >= -0.0005F) return;
+  // Carry direction: the way the edge is travelling, one cell (or a bit
+  // more on the diagonal) ahead of it.
+  float mx = -flatF.x;
+  float mz = -flatF.z;
+  int stepX = 0;
+  int stepZ = 0;
+  if (fabsf(mx) > 0.38F) stepX = mx > 0.0F ? 1 : -1;
+  if (fabsf(mz) > 0.38F) stepZ = mz > 0.0F ? 1 : -1;
+  int across = static_cast<int>(2.0F * kBucketHalfW / (Terrain::kCell * 0.9F)) + 1;
+  Vec4 lipL = bucketPoint(kProfile[0][0], kProfile[0][1], -kBucketHalfW);
+  Vec4 lipR = bucketPoint(kProfile[0][0], kProfile[0][1], kBucketHalfW);
+  int lastX = 0x7fffffff;
+  int lastZ = 0x7fffffff;
+  for (int a = 0; a < across; a++) {
+    float k = static_cast<float>(a) / static_cast<float>(across - 1);
+    Vec4 p = add(lipL, mul(sub(lipR, lipL), k));
+    int ix = Terrain::cellOf(p.x);
+    int iz = Terrain::cellOf(p.z);
+    if (ix == lastX && iz == lastZ) continue;
+    lastX = ix;
+    lastZ = iz;
+    int g = Terrain::moveSnow(ix, iz, ix + stepX, iz + stepZ, p.y, 4000);
+    gradedThisFrameG += g;
+  }
+  if (gradedThisFrameG > 0) {
+    gradedTotalG += gradedThisFrameG;
+    grading = true;
+  }
+}
+
 void WheelLoader::update(float dt, const LoaderInput& in) {
   // Articulated steering (kinematic steering cylinders). Stick right turns
   // right, which is decreasing yaw in this world (as with the ute).
@@ -285,19 +329,26 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
 
   Terrain::setSimCenter(lip.x, lip.z);
   scoop();
+  grade();
   dump(dt);
   lipPrev = lip;
   lipPrevValid = true;
 
   // Let disturbed snow slump to its angle of repose around the bucket, for
-  // a few seconds after the last cut or dump.
-  if (cutThisFrameG > 0 || dumpedThisFrameG > 0) relaxFrames = 180;
+  // a few seconds after the last cut, drag or pour. Two passes while snow
+  // is actively moving so a pour settles into a cone as it lands.
+  // Keeps going until a pass moves nothing (capped at 15 s).
+  bool active = cutThisFrameG > 0 || dumpedThisFrameG > 0 || gradedThisFrameG > 0;
+  if (active) {
+    relaxFrames = 900;
+    relaxX = Terrain::cellOf(lip.x);
+    relaxZ = Terrain::cellOf(lip.z);
+  }
   if (relaxFrames <= 0) return;
   relaxFrames--;
-  int cx = Terrain::cellOf(lip.x);
-  int cz = Terrain::cellOf(lip.z);
   const int r = 20;
-  Terrain::relax(cx - r, cz - r, cx + r, cz + r, 1);
+  int moved = Terrain::relax(relaxX - r, relaxZ - r, relaxX + r, relaxZ + r, 2);
+  if (!active && moved == 0) relaxFrames = 0;
 }
 
 }  // namespace Racer

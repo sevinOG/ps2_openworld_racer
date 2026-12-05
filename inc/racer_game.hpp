@@ -4,6 +4,11 @@
 
 #include "racer_loader.hpp"
 
+// Scripted loader test builds share the loader test harness.
+#if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP)
+#define RACER_LOADER_TEST 1
+#endif
+
 namespace Racer {
 
 struct Cube {
@@ -243,7 +248,7 @@ class RacerGame : public Tyra::Game {
   void updateLoaderCamera(float dt);
   void drawLoader();
   void drawTerrainEdits();
-#ifdef RACER_TEST_SCOOP
+#ifdef RACER_LOADER_TEST
   int testPhase = -1;
   float scoopClock = 0.0F;
   float testPhaseClock = 0.0F;
@@ -257,7 +262,12 @@ class RacerGame : public Tyra::Game {
   int testFrames = 0;
   unsigned int testPrevFrameCycles = 0;
   unsigned int testPrevCpuCycles = 0;
-  void testScoopInput(float dt, LoaderInput* in);
+  void testLoaderInput(float dt, LoaderInput* in);
+  void testScoopScript(LoaderInput* in);
+  void testDumpScript(LoaderInput* in);
+  void testPhaseTo(int p, const char* name);
+  void testPileReport(const char* tag, float tx, float tz);
+  float testPeakBefore = 0.0F;
   void testScoopReport(const char* tag);
   void testScoopNoteFrame(unsigned int frameCycles, unsigned int cpuCycles);
 #endif

@@ -27,6 +27,7 @@ short gHash[kHashSize];         // pool index + 1, 0 = empty
 float gSimX = 0.0F;
 float gSimZ = 0.0F;
 int gRefused = 0;
+int gLostG = 0;
 bool gDirty = false;
 int gDx0, gDz0, gDx1, gDz1;
 
@@ -38,13 +39,19 @@ inline unsigned int hashOf(int cx, int cz) {
 
 inline int chunkCoord(int i) { return i >> kChunkShift; }  // floor for ints
 
+Chunk* gLast = nullptr;  // one-entry cache: most lookups hit the same chunk
+
 Chunk* findChunk(int cx, int cz) {
+  if (gLast && gLast->cx == cx && gLast->cz == cz) return gLast;
   unsigned int h = hashOf(cx, cz);
   for (int probe = 0; probe < kHashSize; probe++) {
     short e = gHash[(h + probe) & (kHashSize - 1)];
     if (e == 0) return nullptr;
     Chunk* c = &gPool[e - 1];
-    if (c->cx == cx && c->cz == cz) return c;
+    if (c->cx == cx && c->cz == cz) {
+      gLast = c;
+      return c;
+    }
   }
   return nullptr;
 }
@@ -160,8 +167,10 @@ float generator(float x, float z) {
 
 void init() {
   memset(gHash, 0, sizeof(gHash));
+  gLast = nullptr;
   gUsed = 0;
   gRefused = 0;
+  gLostG = 0;
   gDirty = false;
 }
 
@@ -309,24 +318,42 @@ int deposit(int ix, int iz, unsigned char mat, int massG) {
   return massG;
 }
 
-void relax(int ix0, int iz0, int ix1, int iz1, int iters) {
+int relax(int ix0, int iz0, int ix1, int iz1, int iters) {
+  int movedG = 0;
   static const int kNx[4] = {1, -1, 0, 0};
   static const int kNz[4] = {0, 0, 1, -1};
-  if (gUsed == 0) return;
+  static int sweep = 0;
+  if (gUsed == 0) return 0;
+  const float limit = kMaterials[MatSnow].reposeTan * kCell;
   for (int it = 0; it < iters; it++) {
-    for (int iz = iz0; iz <= iz1; iz++) {
-      for (int ix = ix0; ix <= ix1; ix++) {
+    // Alternate the sweep direction so piles do not lean toward the scan
+    // order (Gauss-Seidel bias).
+    bool rev = (sweep++ & 1) != 0;
+    for (int jz = iz0; jz <= iz1; jz++) {
+      int iz = rev ? iz1 - (jz - iz0) : jz;
+      for (int jx = ix0; jx <= ix1; jx++) {
+        int ix = rev ? ix1 - (jx - ix0) : jx;
         Column* a = storedColumn(ix, iz);
         if (!a || a->n == 0) continue;
         Span& top = a->s[a->n - 1];
         if (top.mat != MatSnow) continue;
         for (int k = 0; k < 4; k++) {
           Column* b = storedColumn(ix + kNx[k], iz + kNz[k]);
-          if (!b || b->n == 0) continue;
+          if (!b) {
+            // Neighbour chunk not stored yet: compare against the generated
+            // column and only allocate it if snow actually has to flow in,
+            // so a pile at a chunk edge does not stand as a wall.
+            if (!(top.flags & 1)) continue;
+            Column gen;
+            buildColumn(ix + kNx[k], iz + kNz[k], &gen);
+            if (top.top - columnTop(gen) <= limit) continue;
+            b = editColumn(ix + kNx[k], iz + kNz[k]);
+            if (!b) continue;
+          }
+          if (b->n == 0) continue;
           bool disturbed =
               (top.flags & 1) || (b->s[b->n - 1].flags & 1);
           if (!disturbed) continue;
-          float limit = kMaterials[MatSnow].reposeTan * kCell;
           float diff = top.top - columnTop(*b);
           if (diff <= limit) continue;
           // Move a quarter of the excess (four neighbours share it).
@@ -336,6 +363,7 @@ void relax(int ix0, int iz0, int ix1, int iz1, int iters) {
           if (g <= 0) continue;
           if (deposit(ix + kNx[k], iz + kNz[k], MatSnow, g) != g) continue;
           top.massG -= g;
+          movedG += g;
           refreshTop(&top);
           top.flags |= 1;
           if (top.massG <= 0) {
@@ -347,6 +375,62 @@ void relax(int ix0, int iz0, int ix1, int iz1, int iters) {
       }
     }
   }
+  return movedG;
+}
+
+int moveSnow(int sx, int sz, int dx, int dz, float aboveY, int maxG) {
+  int g = carveAbove(sx, sz, aboveY, MatSnow, maxG);
+  if (g <= 0) return 0;
+  int put = deposit(dx, dz, MatSnow, g);
+  if (put == g) return g;
+  // Could not place it (pool or disc): give it back where it came from.
+  int back = deposit(sx, sz, MatSnow, g);
+  if (back != g) gLostG += g - back;
+  return 0;
+}
+
+PileStats pileStats(float cx, float cz, int r) {
+  PileStats st = {};
+  int ox = cellOf(cx);
+  int oz = cellOf(cz);
+  float wsum = 0.0F;
+  float sx = 0.0F;
+  float sz = 0.0F;
+  int steep = 0;
+  int pairs = 0;
+  for (int iz = oz - r; iz <= oz + r; iz++) {
+    for (int ix = ox - r; ix <= ox + r; ix++) {
+      Column c;
+      columnAt(ix, iz, &c);
+      float x = cellCentre(ix);
+      float z = cellCentre(iz);
+      float ex = columnTop(c) - generator(x, z);
+      if (ex > 0.05F) {
+        st.cells++;
+        wsum += ex;
+        sx += ex * x;
+        sz += ex * z;
+        st.volumeM3 += ex / kUnitsPerMetre * kCellAreaM2;
+        if (ex > st.peak) st.peak = ex;
+        // Slope to +x and +z neighbours, surface vs surface.
+        Column n;
+        columnAt(ix + 1, iz, &n);
+        float t1 = fabsf(columnTop(n) - columnTop(c)) / kCell;
+        columnAt(ix, iz + 1, &n);
+        float t2 = fabsf(columnTop(n) - columnTop(c)) / kCell;
+        float t = t1 > t2 ? t1 : t2;
+        if (t > st.maxSlope) st.maxSlope = t;
+        pairs++;
+        if (t > kMaterials[MatSnow].reposeTan + 0.05F) steep++;
+      }
+    }
+  }
+  if (wsum > 0.0F) {
+    st.cx = sx / wsum;
+    st.cz = sz / wsum;
+  }
+  st.steepFrac = pairs > 0 ? static_cast<float>(steep) / static_cast<float>(pairs) : 0.0F;
+  return st;
 }
 
 bool dirtyBox(int* ix0, int* iz0, int* ix1, int* iz1) {
@@ -372,6 +456,7 @@ long long snowMassBaseG() {
 
 int chunksInUse() { return gUsed; }
 int refusedEdits() { return gRefused; }
+int lostG() { return gLostG; }
 
 }  // namespace Terrain
 }  // namespace Racer
