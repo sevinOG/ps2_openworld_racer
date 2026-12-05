@@ -315,6 +315,9 @@ class RacerGame : public Tyra::Game {
   void testBuildBank();
   void testBuildBridges();
   long long testBridgeBoxMass();
+  long long testSoilBoxMass(int cx, int cz);
+  int testSoilX = 0, testSoilZ = 0;
+  long long testSoil0 = 0;
   bool testLinesNoDepth = false;
   Tyra::Vec4 testCamPos, testCamLook;
   int testSiteX = 0, testSiteZ = 0;

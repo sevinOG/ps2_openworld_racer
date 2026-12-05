@@ -29,6 +29,10 @@ constexpr float kSwashLimit = 0.55F;
 constexpr float kSwashRate = 1.4F;     // stroke per second
 constexpr float kArticRate = 0.9F;     // rad/s
 constexpr float kSnowDens = 150.0F;
+constexpr float kSoilDens = 1500.0F;   // loose dirt, as placed
+// Most the lip rides up onto dirt in one frame (~6 cm); a taller step under
+// the edge is a face it digs into.
+constexpr float kBiteStep = 0.08F;
 constexpr float kAmbientC = -10.0F;     // the snowfield's air
 constexpr float kG = 9.81F;
 constexpr unsigned short kPackDens = 400;  // kg/m^3 under a loaded tire
@@ -175,6 +179,11 @@ void WheelLoader::groundBucket() {
         Vec4 p = bucketPoint(kProfile[idx[k]][0], kProfile[idx[k]][1],
                              0.9F * kBucketHalfW * static_cast<float>(side));
         float g = Terrain::solidTopAt(p.x, p.z) + 0.02F;
+        // A lip point standing well inside dirt (more than the edge can
+        // ride up in a frame) is a face, not ground: the edge bites it
+        // (scoop cuts it, digResistance pushes back) instead of the bucket
+        // jumping onto it. The heel always rides.
+        if (k == 0 && g - p.y > kBiteStep) continue;
         if (g - p.y > worst) worst = g - p.y;
       }
     }
@@ -189,6 +198,8 @@ void WheelLoader::groundBucket() {
 void WheelLoader::scoop() {
   cutThisFrameG = 0;
   cutThisFrameM3 = 0.0F;
+  int cutSoilG = 0;
+  float cutSoilM3 = 0.0F;
   scooping = false;
   if (!lipPrevValid) return;
   Vec4 move = sub(lip, lipPrev);
@@ -212,21 +223,34 @@ void WheelLoader::scoop() {
     for (int a = 0; a < across && roomG > 0; a++) {
       float k = static_cast<float>(a) / static_cast<float>(across - 1);
       Vec4 p = add(add(lipL, mul(sub(lipR, lipL), k)), off);
-      float vol = 0.0F;
-      int g = Terrain::carveAbove(Terrain::cellOf(p.x), Terrain::cellOf(p.z),
-                                  p.y, Terrain::MatSnow, roomG, &vol);
-      if (g > 0) {
-        // Room is volume: packed snow takes less of it than loose.
-        cutThisFrameM3 += vol;
-        roomM3 -= vol;
+      // Whatever is exposed above the edge, snow or dirt, layer by layer
+      // (snow on a dirt bank, dirt dumped on snow).
+      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+      for (int layer = 0; layer < 4 && roomM3 > 0.0F; layer++) {
+        float vol = 0.0F;
+        int g = Terrain::carveAbove(ix, iz, p.y, Terrain::MatSnow, roomG, &vol);
+        float svol = 0.0F;
+        int sg = 0;
+        if (roomM3 - vol > 0.0F) {
+          int soilRoom = static_cast<int>((roomM3 - vol) * kSoilDens * 1000.0F);
+          sg = Terrain::carveAbove(ix, iz, p.y, Terrain::MatSoil, soilRoom, &svol);
+        }
+        if (g + sg <= 0) break;
+        // Room is volume: packed material takes less of it than loose.
+        cutThisFrameM3 += vol + svol;
+        roomM3 -= vol + svol;
         roomG = roomM3 > 0.0F ? static_cast<int>(roomM3 * kSnowDens * 1000.0F) : 0;
-        cutThisFrameG += g;
+        cutThisFrameG += g + sg;
+        cutSoilG += sg;
+        cutSoilM3 += svol;
       }
     }
   }
   if (cutThisFrameG > 0) {
     loadG += cutThisFrameG;
     loadM3 += cutThisFrameM3;  // at the density it was cut at
+    loadSoilG += cutSoilG;
+    loadSoilM3 += cutSoilM3;
     cutTotalG += cutThisFrameG;
     scooping = true;
   }
@@ -242,23 +266,42 @@ void WheelLoader::dump(float dt) {
   if (want > loadG) want = loadG;
   int across = static_cast<int>(2.0F * kBucketHalfW / Terrain::kCell);
   if (across < 1) across = 1;
-  int each = want / across;
-  int rest = want - each * across;
-  // The load comes out at its mean density: a packed bite stays packed.
-  float densF = loadM3 > 0.0F ? static_cast<float>(loadG) / (loadM3 * 1000.0F) : kSnowDens;
-  unsigned short dens = static_cast<unsigned short>(densF + 0.5F);
-  for (int a = 0; a < across; a++) {
-    float k = (static_cast<float>(a) + 0.5F) / static_cast<float>(across);
-    Vec4 p = bucketPoint(kProfile[0][0] + 0.06F, kProfile[0][1],
-                         -kBucketHalfW + 2.0F * kBucketHalfW * k);
-    int g = each + (a == 0 ? rest : 0);
-    dumpedThisFrameG += Terrain::deposit(Terrain::cellOf(p.x),
-                                         Terrain::cellOf(p.z),
-                                         Terrain::MatSnow, g, dens);
+  // Dirt and snow come out in proportion, each at its own mean density: a
+  // packed bite stays packed.
+  int snowG = loadG - loadSoilG;
+  float snowM3 = loadM3 - loadSoilM3;
+  int wantSoil = loadSoilG > 0 ? static_cast<int>(static_cast<long long>(want) * loadSoilG / loadG) : 0;
+  if (wantSoil > loadSoilG) wantSoil = loadSoilG;
+  int wantSnow = want - wantSoil;
+  if (wantSnow > snowG) wantSnow = snowG;
+  float snowDensF = snowM3 > 1e-6F && snowG > 0 ? static_cast<float>(snowG) / (snowM3 * 1000.0F) : kSnowDens;
+  float soilDensF = loadSoilM3 > 1e-6F && loadSoilG > 0
+                        ? static_cast<float>(loadSoilG) / (loadSoilM3 * 1000.0F) : kSoilDens;
+  int outSnow = 0, outSoil = 0;
+  for (int m = 0; m < 2; m++) {
+    int w = m == 0 ? wantSnow : wantSoil;
+    if (w <= 0) continue;
+    unsigned char mat = m == 0 ? Terrain::MatSnow : Terrain::MatSoil;
+    unsigned short dens = static_cast<unsigned short>((m == 0 ? snowDensF : soilDensF) + 0.5F);
+    int each = w / across;
+    int rest = w - each * across;
+    for (int a = 0; a < across; a++) {
+      float k = (static_cast<float>(a) + 0.5F) / static_cast<float>(across);
+      Vec4 p = bucketPoint(kProfile[0][0] + 0.06F, kProfile[0][1],
+                           -kBucketHalfW + 2.0F * kBucketHalfW * k);
+      int g = each + (a == 0 ? rest : 0);
+      int put = Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), mat, g, dens);
+      if (m == 0) outSnow += put; else outSoil += put;
+    }
   }
+  dumpedThisFrameG = outSnow + outSoil;
   loadG -= dumpedThisFrameG;
-  loadM3 -= static_cast<float>(dumpedThisFrameG) / (densF * 1000.0F);
+  loadSoilG -= outSoil;
+  loadM3 -= static_cast<float>(outSnow) / (snowDensF * 1000.0F) +
+            static_cast<float>(outSoil) / (soilDensF * 1000.0F);
+  loadSoilM3 -= static_cast<float>(outSoil) / (soilDensF * 1000.0F);
   if (loadG <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
+  if (loadSoilG <= 0 || loadSoilM3 < 0.0F) loadSoilM3 = 0.0F;
   dumpedTotalG += dumpedThisFrameG;
 }
 

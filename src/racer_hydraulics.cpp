@@ -29,6 +29,7 @@ constexpr int kDriveSubsteps = 4;
 constexpr float kWorkDispM3 = 50.0e-6F;
 constexpr float kWorkLeak = 1.0e-12F;     // gear pump slip at 46 cSt
 constexpr float kBypassCdA = 2.47e-5F;    // full pump flow at ~6 bar, spools centred
+constexpr float kBypassCloseStroke = 0.6F;  // spool stroke where the centre land shuts
 constexpr float kPortCdA = 2.14e-5F;      // full stroke: ~8 bar per metering edge
 constexpr float kWorkCrackPa = 410.0e5F;
 constexpr float kWorkReliefK = 6.1e-10F;
@@ -149,7 +150,14 @@ float Hydraulics::workFlow(float p, const HydraulicsInput& in, float* qLift, flo
   float pT = back ? in.tiltLoadPa : -in.tiltLoadPa / kRodRatio;
   *qTilt = cylinderFlow(p, pT, in.tiltSpool, aT, back ? kRodRatio : 1.0F / kRodRatio,
                         back ? in.tiltStopHi : in.tiltStopLo);
-  float open = (1.0F - fminf(fabsf(in.liftSpool), 1.0F)) * (1.0F - fminf(fabsf(in.tiltSpool), 1.0F));
+  // The open-centre (bypass) land closes over the first ~60% of a spool's
+  // stroke, as on a real metering spool, so pressure builds to the load
+  // well before full stick; past that the stroke only meters the port.
+  auto centre = [](float s) {
+    float o = 1.0F - fabsf(s) * (1.0F / kBypassCloseStroke);
+    return o > 0.0F ? o : 0.0F;
+  };
+  float open = centre(in.liftSpool) * centre(in.tiltSpool);
   *qBypass = kBypassCdA * open * sqrtf(2.0F * fmaxf(p, 0.0F) / kRho);
   *qRelief = p > kWorkCrackPa ? (p - kWorkCrackPa) * kWorkReliefK : 0.0F;
   return *qLift + *qTilt + *qBypass + *qRelief;

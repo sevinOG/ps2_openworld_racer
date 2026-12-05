@@ -63,9 +63,11 @@ class WheelLoader {
   float lift = -0.35F;         // arm angle (rad) from front-frame forward
   float tilt = 0.0F;           // bucket floor angle (rad) to front-frame forward
   float wheelSpin = 0.0F;
-  int loadG = 0;               // snow in the bucket, grams
+  int loadG = 0;               // material in the bucket (snow + dirt), grams
   float cutThisFrameM3 = 0.0F;  // volume of this frame's bite, at its own density
   float loadM3 = 0.0F;         // its volume
+  int loadSoilG = 0;           // the dirt part of loadG
+  float loadSoilM3 = 0.0F;     // the dirt part of loadM3
   int cutThisFrameG = 0;
   int dumpedThisFrameG = 0;
   long long cutTotalG = 0;

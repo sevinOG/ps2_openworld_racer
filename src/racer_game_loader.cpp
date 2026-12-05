@@ -498,7 +498,9 @@ void RacerGame::testScoopReport(const char* tag) {
   testSkipNext = true;  // this frame does test-only scans and printing
   long long now = Terrain::snowMassNowG();
   long long base = Terrain::snowMassBaseG();
-  long long bucket = loader.loadG;
+  // Snow books: the bucket's snow (its dirt is checked by the tests that
+  // dig dirt, against a box of the ground around them).
+  long long bucket = loader.loadG - loader.loadSoilG;
   long long err = now + bucket - base + Terrain::lostG();
   long long moved = loader.cutTotalG > 0 ? loader.cutTotalG : 1;
   float errPctMoved = 100.0F * static_cast<float>(err) / static_cast<float>(moved);
@@ -843,6 +845,22 @@ void RacerGame::testBuildBridges() {
          testBridgeX0, testBridgeZ0, kSoilG, snowOut, sideOut);
 }
 
+// Dirt within +-90 cells of a cell (the stall site and its borrow strip),
+// read through columnAt so cells not yet stored count as generated.
+long long RacerGame::testSoilBoxMass(int cx, int cz) {
+  long long m = 0;
+  Terrain::Column c;
+  for (int iz = cz - 90; iz <= cz + 90; iz++) {
+    for (int ix = cx - 90; ix <= cx + 90; ix++) {
+      Terrain::columnAt(ix, iz, &c);
+      for (int k = 0; k < c.n; k++) {
+        if (c.s[k].mat == Terrain::MatSoil) m += c.s[k].massG;
+      }
+    }
+  }
+  return m;
+}
+
 long long RacerGame::testBridgeBoxMass() {
   long long m = 0;
   // One cell wider than the slump box: relax can push edge cells outward.
@@ -858,10 +876,11 @@ long long RacerGame::testBridgeBoxMass() {
   return m;
 }
 
-// M5 stall test: a 1.0 m bank of packed snow (400 kg/m^3) across the
-// bucket's path, a metre ahead of the lip, built from snow taken from a
-// borrow strip beside the site (mass moves, the books stay balanced). The
-// camera goes back to following the loader.
+// M5 stall test: a 1.0 m bank of dirt (loose, 1500 kg/m^3, settled so it
+// stands) across the bucket's path, a metre ahead of the lip. The dirt is
+// dug from a borrow strip beside the site: each borrow cell's snow is lifted
+// off, up to 0.5 m of dirt taken from under it, and the snow put back (mass
+// moves, the books stay balanced). The camera goes back to the loader.
 void RacerGame::testBuildBank() {
   const WheelLoader& L = loader;
   float fx = sinf(L.yawR + L.artic), fz = cosf(L.yawR + L.artic);
@@ -869,7 +888,12 @@ void RacerGame::testBuildBank() {
   int n = 0;
   long long moved = 0;
   int bx = Terrain::cellOf(L.lip.x + rx * 6.0F), bz = Terrain::cellOf(L.lip.z + rz * 6.0F);
+  testSoilX = Terrain::cellOf(L.lip.x);
+  testSoilZ = Terrain::cellOf(L.lip.z);
+  testSoil0 = testSoilBoxMass(testSoilX, testSoilZ) + loader.loadSoilG;
   int borrow = 0;
+  const int perCell = static_cast<int>(0.5F * Terrain::kCellAreaM2 * 1500.0F * 1000.0F);
+  int cellLeft = 0;
   for (float a = 1.0F; a <= 2.4F; a += Terrain::kCell * 0.7F) {
     for (float b = -1.6F; b <= 1.6F; b += Terrain::kCell * 0.7F) {
       float x = L.lip.x + fx * a + rx * b, z = L.lip.z + fz * a + rz * b;
@@ -878,17 +902,29 @@ void RacerGame::testBuildBank() {
       float want = L.lip.y + 1.0F * Terrain::kUnitsPerMetre;
       if (top >= want - 0.01F) continue;
       float tM = (want - top) / Terrain::kUnitsPerMetre;
-      int g = static_cast<int>(tM * Terrain::kCellAreaM2 * 400.0F * 1000.0F);
-      // Take it from the borrow strip, cell by cell, down to its ground.
+      int g = static_cast<int>(tM * Terrain::kCellAreaM2 * 1500.0F * 1000.0F);
       int got = 0;
-      while (got < g && borrow < 4000) {
+      while (got < g && borrow < 6000) {
         int cx = bx + (borrow % 40) - 20, cz = bz + borrow / 40;
-        int t = Terrain::carveAbove(cx, cz, -1e9F, Terrain::MatSnow, g - got);
+        if (cellLeft <= 0) cellLeft = perCell;
+        float sv = 0.0F;
+        int snow = Terrain::carveAbove(cx, cz, -1e9F, Terrain::MatSnow, 1 << 30, &sv);
+        int t = Terrain::carveAbove(cx, cz, -1e9F, Terrain::MatSoil,
+                                    (g - got) < cellLeft ? (g - got) : cellLeft);
+        if (snow > 0) {
+          unsigned short d = static_cast<unsigned short>(snow / (sv * 1000.0F) + 0.5F);
+          Terrain::deposit(cx, cz, Terrain::MatSnow, snow, d);
+          Terrain::settleTop(cx, cz);
+        }
         got += t;
-        if (got < g) borrow++;
+        cellLeft -= t;
+        if (got < g || cellLeft <= 0) {
+          borrow++;
+          cellLeft = 0;
+        }
       }
-      if (got > 0 && Terrain::deposit(ix, iz, Terrain::MatSnow, got, 400) == got) {
-        Terrain::settleTop(ix, iz);  // a bank that stands, not a fresh pour
+      if (got > 0 && Terrain::deposit(ix, iz, Terrain::MatSoil, got) == got) {
+        Terrain::settleTop(ix, iz);  // a bank that stands, not a fresh tip
         n++;
         moved += got;
       }
@@ -898,7 +934,7 @@ void RacerGame::testBuildBank() {
   testCamOverride = false;
   testCamInit = false;
   testSkipNext = true;
-  printf("BANK %d cells of packed snow (400 kg/m^3), 1.0 m above the lip, 1.0-2.4 units ahead; "
+  printf("BANK %d cells of dirt (1500 kg/m^3), 1.0 m above the lip, 1.0-2.4 units ahead; "
          "%lldg moved from %d borrow cells\n", n, moved, borrow + 1);
 }
 
@@ -912,6 +948,15 @@ void RacerGame::testDumpScript(LoaderInput* in) {
   float toTz = kDumpTz - L.lip.z;
   float along = toTx * fx + toTz * fz;
   float flatDist = sqrtf(toTx * toTx + toTz * toTz);
+  // Tipping the bucket from carry to full dump swings the lip back toward
+  // the machine (~0.6 units at carry height), and the snow leaves the lip
+  // during that swing. Drive the carried lip to a point that far past the
+  // target so the pour lands on it.
+  const float kPourLead = 0.55F;
+  float aimX = kDumpTx + fx * kPourLead;
+  float aimZ = kDumpTz + fz * kPourLead;
+  float aimAlong = (aimX - L.lip.x) * fx + (aimZ - L.lip.z) * fz;
+  float aimDist = sqrtf((aimX - L.lip.x) * (aimX - L.lip.x) + (aimZ - L.lip.z) * (aimZ - L.lip.z));
   auto steerTo = [&](float tx, float tz) {
     float want = atan2f(tx - L.joint.x, tz - L.joint.z);
     float err = wrapPi(want - (L.yawR + L.artic));
@@ -977,7 +1022,7 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         // aim for a speed that falls with the distance left, with a little
         // feedback on the actual speed (units/s).
         // A speed it can stop from in the distance left at ~0.8 units/s^2.
-        float left = along - 0.15F;
+        float left = aimAlong - 0.15F;
         float wantV = left > 0.0F ? sqrtf(1.6F * left) : 0.0F;
         if (wantV > 1.4F) wantV = 1.4F;
         if (wantV < 0.2F) wantV = 0.2F;
@@ -987,9 +1032,10 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       }
       in->steer = steerTo(kDumpTx, kDumpTz);
       in->lift = L.lift < 0.15F ? 0.5F : 0.0F;
-      if (flatDist < 0.35F || along < 0.0F || testPhaseClock > 12.0F) {
-        printf("LOADER at target: lip (%.2f,%.2f) miss %.2fu after %.2fs\n",
-               L.lip.x, L.lip.z, flatDist, testPhaseClock);
+      if (aimDist < 0.35F || aimAlong < 0.0F || testPhaseClock > 12.0F) {
+        printf("LOADER at target: lip (%.2f,%.2f) %.2fu from the pour aim point, %.2fu from target, "
+               "after %.2fs\n",
+               L.lip.x, L.lip.z, aimDist, flatDist, testPhaseClock);
         testPhaseTo(7, "STOP");
       }
       break;
@@ -1006,6 +1052,7 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       break;
     case 9:
       in->tilt = 0.0F;
+      in->steer = -L.artic / WheelLoader::kArticMax;
       if (testPhaseClock > 3.5F) {
         testScoopReport("dumped");
         testPileReport("dumped", kDumpTx, kDumpTz);
@@ -1032,6 +1079,7 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       }
       break;
     case 10:
+      in->steer = -L.artic / WheelLoader::kArticMax;
       in->tilt = level;
       in->drive = -0.4F;
       in->lift = L.lift < 0.35F ? 1.0F : 0.0F;  // clear the pile
@@ -1040,15 +1088,21 @@ void RacerGame::testDumpScript(LoaderInput* in) {
     case 11:
       in->tilt = level;
       in->drive = 0.40F;
+      // Line the front frame up on the pile so the drag back crosses its
+      // middle (the frame straightened while the bucket was levelled).
+      if (along > -1.2F) in->steer = steerTo(kDumpTx, kDumpTz);
+      else in->steer = -L.artic / WheelLoader::kArticMax;
       in->lift = L.lift < 0.35F ? 1.0F : 0.0F;
       if (along < -2.1F || testPhaseClock > 8.0F) testPhaseTo(12, "SET EDGE");
       break;
     case 12:
+      in->steer = -L.artic / WheelLoader::kArticMax;
       in->lift = holdLip(0.04F);
       in->tilt = (-0.12F - L.tilt) * 3.0F;
       if (testPhaseClock > 1.6F) testPhaseTo(13, "BACK DRAG");
       break;
     case 13:
+      in->steer = -L.artic / WheelLoader::kArticMax;
       in->drive = -0.35F;
       in->lift = holdLip(0.04F);
       in->tilt = (-0.12F - L.tilt) * 3.0F;
@@ -1421,7 +1475,7 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       }
       break;
     case 28: {
-      // M5: bucket down, full pedal into a 1.0 m packed-snow bank. Cutting
+      // M5: bucket down, full pedal into a 1.0 m dirt bank. Cutting
       // resistance beats the motors' torque: the machine stalls, the drive
       // loop sits on its 420 bar relief and the oil heats.
       const HydraulicsState& h = loader.hyd.state();
@@ -1438,9 +1492,13 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       }
       if (testPhaseClock > 7.5F) {
         printf("STALL result: %s; drive pressure %.0f bar (relief 420), oil %.2f -> %.2f C (+%.2f K in "
-               "6 s)\n",
+               "6 s); bucket bit %dg of dirt (%.3f m3), %dg in all\n",
                fabsf(h.speedMs) < 0.02F ? "STALLED" : "still moving", h.driveP * 1e-5F, testHydT0,
-               h.oilC, h.oilC - testHydT0);
+               h.oilC, h.oilC - testHydT0, loader.loadSoilG, loader.loadSoilM3, loader.loadG);
+        {
+          long long m1 = testSoilBoxMass(testSoilX, testSoilZ) + loader.loadSoilG;
+          printf("DIRT books (ground + bucket) %lld -> %lldg (err %lldg)\n", testSoil0, m1, m1 - testSoil0);
+        }
         testScoopReport("stall");
         testHydLast = 0.0F;
         testPhaseTo(29, "LIFT TO STOP");
@@ -1472,6 +1530,12 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       const float temps[2] = {-20.0F, 50.0F};
       int run = testHydStep / 2;
       loader.hyd.setOilC(temps[run]);
+      if (testHydStep == 0 && testPhaseClock < 2.0F) {
+        // Back off the bank first so the bucket comes down on flat ground.
+        in->drive = -0.5F;
+        in->lift = 0.0F;
+        break;
+      }
       if (testHydStep % 2 == 0) {
         // Lower until the arms stop moving (bucket on the ground).
         in->lift = -1.0F;
