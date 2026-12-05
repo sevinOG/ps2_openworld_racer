@@ -122,7 +122,10 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box = nullptr);
 // Cave-ins (plan M4): roofs (spans above a gap) further than
 // kMaxOverhangCells from a solid column that carries them fall onto the floor
 // below, mass exact; relax() then slumps the debris. Returns cells collapsed.
-constexpr int kMaxOverhangCells = 7;  // 0.7 m of unsupported snow roof
+// Each roof's reach comes from its own spans (material, density, packed and
+// wet flags, thickness) treated as a beam; 0.40 m of loose snow reaches 7
+// cells. Spans flagged 4 are wet.
+constexpr int kMaxOverhangCells = 7;  // loose 0.40 m snow roof, for reports
 struct CollapseStats {
   int roofCells;      // roofed cells found in the box
   int cells;          // roofed cells that fell
@@ -132,6 +135,13 @@ struct CollapseStats {
   int x0, z0, x1, z1;  // cells that fell
 };
 int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st = nullptr);
+// Collapsed roofs fall for a moment before they land (mass never leaves the
+// column). Call once a frame; returns roofs that landed this frame.
+int updateFalling(float dt);
+int fallingCount();
+// Test hook: set the density and OR in flags (2 compacted, 4 wet) of a
+// column's top span if it is soil.
+int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags);
 
 // Carve snow above `aboveY` from one cell and put it on another (back-drag,
 // bulldozing). Exact: if the destination cannot take it, it goes back.

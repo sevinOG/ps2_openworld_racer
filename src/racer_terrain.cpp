@@ -691,6 +691,50 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
 // left disturbed for relax() to slump to repose.
 namespace {
 constexpr int kCollapseMax = 64;  // box side, cells
+// Strength of a roof, as a beam: a roof reaching L metres from its support
+// (a bridge of span 2L has the same peak stress) carries
+//   sigma = 3 * rho * g * L^2 / t
+// so it holds out to L = sqrt(sigma * t / (3 rho g)). Tensile strengths
+// (kPa): loose snow 6, rising with the square of density (packed 400 kg/m^3
+// about 43); loose soil 10, compacted soil 200, a quarter of that wet; rock
+// effectively unlimited. 0.40 m of loose snow reaches 0.74 m (7 cells).
+float spanStrengthPa(const Span& sp) {
+  float d = static_cast<float>(sp.dens);
+  float sig;
+  if (sp.mat == MatSnow) {
+    float r = d / 150.0F;
+    sig = 6000.0F * r * r;
+  } else if (sp.mat == MatSoil) {
+    sig = (sp.flags & 2) ? 200000.0F : 10000.0F;
+  } else {
+    sig = 5.0e6F;
+  }
+  if (sp.flags & 4) sig *= 0.25F;  // wet
+  return sig;
+}
+int roofReachCells(const Column& c, int g) {
+  float t = 0.0F, m = 0.0F, sigT = 0.0F;
+  for (int k = g; k < c.n; k++) {
+    float th = (c.s[k].top - c.s[k].bot) / kUnitsPerMetre;
+    t += th;
+    m += th * static_cast<float>(c.s[k].dens);
+    sigT += th * spanStrengthPa(c.s[k]);
+  }
+  if (t <= 1e-4F) return 0;
+  float rho = m / t, sig = sigT / t;
+  float L = sqrtf(sig * t / (3.0F * rho * 9.81F));
+  int cells = static_cast<int>(L / kCellM + 1e-3F);
+  return cells > 120 ? 120 : cells;
+}
+// Roofs on their way down (falling animation): their spans drop each frame
+// until they land; mass stays in the column the whole time.
+struct Faller {
+  int ix, iz;
+  float v;  // units/s, downward
+};
+constexpr int kMaxFallers = 512;
+Faller gFall[kMaxFallers];
+int gFallN = 0;
 bool lowestGap(const Column& c, int* g) {
   for (int k = 1; k < c.n; k++) {
     if (c.s[k].bot > c.s[k - 1].top + 0.01F) {
@@ -702,6 +746,69 @@ bool lowestGap(const Column& c, int* g) {
 }
 }  // namespace
 
+// A falling roof reaches the floor: its spans join the column top (whole
+// grams, exact) and are left disturbed for relax().
+void land(int ix, int iz) {
+  Column* c = editColumn(ix, iz);
+  if (!c) return;
+  int g;
+  if (!lowestGap(*c, &g)) return;
+  Span fall[kMaxSpans];
+  int nf = 0;
+  for (int k = g; k < c->n; k++) fall[nf++] = c->s[k];
+  c->n = static_cast<unsigned char>(g);
+  c->s[g - 1].flags |= 1;
+  for (int k = 0; k < nf; k++) {
+    int put = deposit(ix, iz, fall[k].mat, fall[k].massG);
+    if (put != fall[k].massG) gLostG += fall[k].massG - put;
+  }
+  markDirty(ix, iz);
+}
+
+int updateFalling(float dt) {
+  int landed = 0;
+  const float gU = 9.81F * kUnitsPerMetre;
+  for (int f = 0; f < gFallN;) {
+    Faller& fa = gFall[f];
+    Column* c = editColumn(fa.ix, fa.iz);
+    int g;
+    if (!c || !lowestGap(*c, &g)) {
+      gFall[f] = gFall[--gFallN];
+      continue;
+    }
+    fa.v += gU * dt;
+    float dy = fa.v * dt;
+    float room = c->s[g].bot - c->s[g - 1].top;
+    if (dy >= room - 0.005F) {
+      land(fa.ix, fa.iz);
+      landed++;
+      gFall[f] = gFall[--gFallN];
+      continue;
+    }
+    for (int k = g; k < c->n; k++) {
+      c->s[k].bot -= dy;
+      c->s[k].top -= dy;
+    }
+    markDirty(fa.ix, fa.iz);
+    f++;
+  }
+  return landed;
+}
+
+int fallingCount() { return gFallN; }
+
+int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags) {
+  Column* c = editColumn(ix, iz);
+  if (!c || c->n == 0) return 0;
+  Span& sp = c->s[c->n - 1];
+  if (sp.mat != MatSoil) return 0;
+  sp.dens = dens;
+  sp.flags = static_cast<unsigned char>(sp.flags | flags);
+  refreshTop(&sp);
+  markDirty(ix, iz);
+  return 1;
+}
+
 int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
   CollapseStats local = {};
   if (!st) st = &local;
@@ -711,6 +818,7 @@ int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
   const int w = ix1 - ix0 + 1, h = iz1 - iz0 + 1;
   if (w <= 0 || h <= 0) return 0;
   static signed char dist[kCollapseMax][kCollapseMax];  // -1 unknown, roofed
+  static unsigned char reach[kCollapseMax][kCollapseMax];  // roofReachCells
   static float roofBot[kCollapseMax][kCollapseMax];
   static unsigned short qx[kCollapseMax * kCollapseMax], qz[kCollapseMax * kCollapseMax];
   int qn = 0;
@@ -724,6 +832,7 @@ int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
       if (lowestGap(c, &g)) {
         dist[z][x] = -1;
         roofBot[z][x] = c.s[g].bot;
+        reach[z][x] = static_cast<unsigned char>(roofReachCells(c, g));
         st->roofCells++;
         any = true;
       } else {
@@ -752,7 +861,11 @@ int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
   }
   for (int q = 0; q < qn; q++) {
     int x = qx[q], z = qz[q];
-    if (dist[z][x] >= kMaxOverhangCells) continue;
+    if (dist[z][x] > reach[z][x]) {
+      dist[z][x] = -2;  // too far for its own strength: falls, carries nothing
+      continue;
+    }
+    if (dist[z][x] >= 120) continue;
     for (int k = 0; k < 4; k++) {
       int ax = x + nx[k], az = z + nz[k];
       if (ax < 0 || az < 0 || ax >= w || az >= h) continue;
@@ -765,23 +878,24 @@ int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
   // Drop every roof left unsupported.
   for (int z = 0; z < h; z++) {
     for (int x = 0; x < w; x++) {
-      if (dist[z][x] != -1) continue;
+      if (dist[z][x] != -1 && dist[z][x] != -2) continue;
       Column* c = editColumn(ix0 + x, iz0 + z);
       if (!c) continue;
       int g;
       if (!lowestGap(*c, &g)) continue;
-      Span fall[kMaxSpans];
-      int nf = 0;
-      for (int k = g; k < c->n; k++) fall[nf++] = c->s[k];
-      c->n = static_cast<unsigned char>(g);
-      c->s[g - 1].flags |= 1;
-      for (int k = 0; k < nf; k++) {
-        int put = deposit(ix0 + x, iz0 + z, fall[k].mat, fall[k].massG);
-        if (put != fall[k].massG) gLostG += fall[k].massG - put;
-        st->fellG += fall[k].massG;
-        if (fall[k].mat == MatSnow) st->fellSnowG += fall[k].massG;
+      bool already = false;
+      for (int f = 0; f < gFallN; f++) already |= gFall[f].ix == ix0 + x && gFall[f].iz == iz0 + z;
+      if (already) continue;
+      for (int k = g; k < c->n; k++) {
+        st->fellG += c->s[k].massG;
+        if (c->s[k].mat == MatSnow) st->fellSnowG += c->s[k].massG;
+        st->spans++;
       }
-      st->spans += nf;
+      if (gFallN < kMaxFallers) {
+        gFall[gFallN++] = Faller{ix0 + x, iz0 + z, 0.0F};
+      } else {
+        land(ix0 + x, iz0 + z);
+      }
       st->cells++;
       if (st->cells == 1 || ix0 + x < st->x0) st->x0 = ix0 + x;
       if (st->cells == 1 || ix0 + x > st->x1) st->x1 = ix0 + x;

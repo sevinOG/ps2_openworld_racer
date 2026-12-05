@@ -3970,6 +3970,7 @@ void RacerGame::loop() {
     const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
     TCOST(0);
     Terrain::service(f.x, f.z, 10.0F);
+    Terrain::updateFalling(1.0F / 60.0F);
     TCOST(2);
   }
   PROF_LAP(ProfUpdate);

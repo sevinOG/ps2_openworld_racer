@@ -295,6 +295,13 @@ class RacerGame : public Tyra::Game {
   long long testCaveRelaxG = 0;
   float testCaveRelaxT = 0.0F;
   float testCaveHold = 0.0F;
+  float testCaveFallT = 0.0F;
+  static constexpr int kBridgePitch = 12;
+  int testBridgeX0 = 0, testBridgeZ0 = 0, testBridgeStep = 0;
+  long long testBridgeMass0 = 0;
+  float testBridgeFallT = 0.0F;
+  void testBuildBridges();
+  long long testBridgeBoxMass();
   bool testLinesNoDepth = false;
   Tyra::Vec4 testCamPos, testCamLook;
   int testSiteX = 0, testSiteZ = 0;

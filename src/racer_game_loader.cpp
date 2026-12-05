@@ -745,6 +745,79 @@ void RacerGame::testBuildUndercut() {
          soilPlaced == soilCut + soilUnder ? "soil conserved" : "SOIL MISMATCH");
 }
 
+// M4 step 2 test: three dirt lintels side by side, each 30 cells (3 m)
+// between solid ends, 6 cells wide, 15 kg of soil per cell (1.0 m loose,
+// 0.79 m compacted), resting on the snow, which is then dug out from under
+// them (to the spoil row) and the ground beside them cut away so only the
+// ends carry them. Lintel soil is brought in for the test.
+void RacerGame::testBuildBridges() {
+  testBridgeX0 = testSiteX - 40;
+  testBridgeZ0 = testSiteZ + 20;
+  const int kSoilG = 15000;
+  long long snowOut = 0, sideOut = 0;
+  for (int b = 0; b < 3; b++) {
+    int z0 = testBridgeZ0 + b * kBridgePitch;
+    for (int dz = 0; dz < 6; dz++) {
+      for (int dx = 0; dx <= 31; dx++) {
+        int ix = testBridgeX0 + dx, iz = z0 + dz;
+        Terrain::deposit(ix, iz, Terrain::MatSoil, kSoilG);
+        if (b == 0) Terrain::setSoilTop(ix, iz, 1900, 2);
+        if (b == 2) Terrain::setSoilTop(ix, iz, 1900, 2 | 4);
+      }
+    }
+    for (int dz = 0; dz < 6; dz++) {
+      for (int dx = 1; dx <= 30; dx++) {
+        int ix = testBridgeX0 + dx, iz = z0 + dz;
+        const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+        if (!c || c->n < 2) continue;
+        const Terrain::Span& sn = c->s[c->n - 2];
+        if (sn.mat != Terrain::MatSnow) continue;
+        int g = Terrain::undercut(ix, iz, sn.bot + 0.002F, Terrain::MatSnow, 2000000);
+        snowOut += g;
+        Terrain::deposit(testSiteX - 70 + (dx & 3), iz, Terrain::MatSnow, g);
+      }
+    }
+    // Cut the ground beside the lintel below its underside.
+    for (int side = 0; side < 2; side++) {
+      int iz = side == 0 ? z0 - 1 : z0 + 6;
+      for (int dx = 1; dx <= 30; dx++) {
+        int ix = testBridgeX0 + dx;
+        float soilTop = Terrain::solidTopAt(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+        int g;
+        while ((g = Terrain::moveSnow(ix, iz, testSiteX - 70 + (dx & 3), iz, soilTop - 0.01F,
+                                      200000)) > 0) {
+          snowOut += g;
+        }
+        int cut = Terrain::carveAbove(ix, iz, soilTop - 0.3F, Terrain::MatSoil, 2000000);
+        sideOut += cut;
+        Terrain::deposit(testSiteX - 74 + (dx & 3), iz, Terrain::MatSoil, cut);
+      }
+    }
+  }
+  float bx = Terrain::cellCentre(testBridgeX0), bz = Terrain::cellCentre(testBridgeZ0);
+  float y = Terrain::heightAt(bx - 1.0F, bz + 1.5F);
+  testCamPos = Vec4(bx - 2.2F, y + 1.6F, bz - 1.4F);
+  testCamLook = Vec4(bx + 2.5F, y - 0.2F, bz + 1.4F);
+  testSkipNext = true;
+  printf("BRIDGES built at cell (%d,%d): 3 lintels 30x6 cells, %dg soil per cell; snow dug out %lldg, "
+         "side soil cut %lldg\n",
+         testBridgeX0, testBridgeZ0, kSoilG, snowOut, sideOut);
+}
+
+long long RacerGame::testBridgeBoxMass() {
+  long long m = 0;
+  for (int iz = testBridgeZ0 - 3; iz <= testBridgeZ0 + 2 * kBridgePitch + 9; iz++) {
+    for (int ix = testBridgeX0 - 2; ix <= testBridgeX0 + 33; ix++) {
+      const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+      if (!c) continue;
+      for (int k = 0; k < c->n; k++) {
+        if (c->s[k].mat != Terrain::MatRock) m += c->s[k].massG;
+      }
+    }
+  }
+  return m;
+}
+
 void RacerGame::testDumpScript(LoaderInput* in) {
   const WheelLoader& L = loader;
   float level = -L.tilt * 3.0F;
@@ -1032,6 +1105,8 @@ void RacerGame::testDumpScript(LoaderInput* in) {
                st.x0 - testSiteX, st.x1 - testSiteX, st.z0 - testSiteZ, st.z1 - testSiteZ,
                static_cast<float>(t1 - t0) / 294912.0F, testCaveSnow0, now, now - testCaveSnow0,
                Terrain::lostG());
+      } else if (testCaveStep == 2 && Terrain::fallingCount() > 0) {
+        testCaveFallT += 1.0F / 60.0F;  // the roof is still coming down
       } else if (testCaveStep == 2) {
         // Slump: two relax passes a frame over the debris and its rim.
         int m = Terrain::relax(testCaveBox[0] - 6, testCaveBox[1] - 6, testCaveBox[2] + 6,
@@ -1062,6 +1137,7 @@ void RacerGame::testDumpScript(LoaderInput* in) {
             }
           }
           long long now = Terrain::snowMassNowG() - Terrain::snowMassBaseG();
+          printf("FELL in %.2fs (falling animation)\n", testCaveFallT);
           printf("SETTLED after %.2fs, relax moved %lldg; debris tops %.3f..%.3fu, steepest step %.2f "
                  "(repose %.2f); snow held (ground - base) %lld -> %lldg (err %lldg), lost %dg\n",
                  testCaveRelaxT, testCaveRelaxG, lo, hi, worst,
@@ -1088,7 +1164,63 @@ void RacerGame::testDumpScript(LoaderInput* in) {
                0, 14.0F * Terrain::kCell * 32.0F, ground.lastOuterQuads(),
                28.0F * Terrain::kCell * 32.0F, ground.lastNearQuads());
         testScoopReport("lod");
-        testPhaseTo(20, "DONE");
+        testBuildBridges();
+        testPhaseTo(27, "DIRT BRIDGES");
+      }
+      break;
+    case 27:
+      // Three 3 m dirt lintels: compacted dry, loose dry, compacted wet.
+      if (testBridgeStep == 0 && testPhaseClock > 1.5F) {
+        testBridgeStep = 1;
+        testBridgeMass0 = testBridgeBoxMass();
+        Terrain::CollapseStats st;
+        Terrain::collapse(testBridgeX0 - 2, testBridgeZ0 - 3, testBridgeX0 + 33,
+                          testBridgeZ0 + 2 * kBridgePitch + 9, &st);
+        int fell[3] = {0, 0, 0};
+        for (int b = 0; b < 3; b++) {
+          for (int dz = 0; dz < 6; dz++) {
+            for (int dx = 1; dx <= 30; dx++) {
+              int ix = testBridgeX0 + dx, iz = testBridgeZ0 + b * kBridgePitch + dz;
+              if (ix >= st.x0 && ix <= st.x1 && iz >= st.z0 && iz <= st.z1) {
+                // falling right now?
+                const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+                (void)c;
+              }
+            }
+          }
+        }
+        (void)fell;
+        testSkipNext = true;
+        printf("BRIDGES collapse check: %d roofed cells, %d fell (%d spans, %lldg)\n", st.roofCells,
+               st.cells, st.spans, st.fellG);
+        testBridgeFallT = 0.0F;
+      } else if (testBridgeStep == 1) {
+        testBridgeFallT += 1.0F / 60.0F;
+        if (Terrain::fallingCount() == 0 && testBridgeFallT > 0.2F) {
+          testBridgeStep = 2;
+          const char* names[3] = {"compacted dry (200 kPa)", "loose dry (10 kPa)",
+                                  "compacted wet (50 kPa)"};
+          for (int b = 0; b < 3; b++) {
+            int gaps = 0;
+            for (int dz = 0; dz < 6; dz++) {
+              for (int dx = 1; dx <= 30; dx++) {
+                const Terrain::Column* c = Terrain::storedColumnAt(
+                    testBridgeX0 + dx, testBridgeZ0 + b * kBridgePitch + dz);
+                if (!c) continue;
+                for (int k = 1; k < c->n; k++) gaps += c->s[k].bot > c->s[k - 1].top + 0.01F;
+              }
+            }
+            printf("BRIDGE %d %s: %d of 180 cells still spanning -> %s\n", b, names[b], gaps,
+                   gaps == 180 ? "HOLDS" : (gaps == 0 ? "FAILED" : "PARTLY FAILED"));
+          }
+          long long m1 = testBridgeBoxMass();
+          printf("BRIDGES fell in %.2fs; box mass %lld -> %lldg (err %lldg), lost %dg\n",
+                 testBridgeFallT, testBridgeMass0, m1, m1 - testBridgeMass0, Terrain::lostG());
+          testScoopReport("bridges");
+        }
+      } else if (testBridgeStep == 2) {
+        testBridgeFallT += 1.0F / 60.0F;
+        if (testBridgeFallT > 3.0F) testPhaseTo(20, "DONE");
       }
       break;
     default:
