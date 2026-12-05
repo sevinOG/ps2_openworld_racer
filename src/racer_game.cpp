@@ -234,6 +234,7 @@ void RacerGame::init() {
   stapip.setRenderer(&engine->renderer.core);
   equipStockParts();
   Terrain::init();
+  ground.init();
   for (int iz = -kGridHalf; iz <= kGridHalf; iz++) {
     for (int ix = -kGridHalf; ix <= kGridHalf; ix++) {
       gGridHeight[(iz + kGridHalf) * kGridSide + (ix + kGridHalf)] =
@@ -3959,6 +3960,18 @@ void RacerGame::loop() {
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
   engine->renderer.renderer3D.usePipeline(stapip);
   PROF_LAP(ProfBegin);
+#ifndef RACER_NO_GROUND
+  {
+    // Filled ground first (z-buffered, VU1), crayon lines on top. The line
+    // path's wide near-clip margin would cut the ground at the camera, so
+    // the ground uses the first-person margin.
+    float margin = Tyra::PlanesClipAlgorithm::clipMargin;
+    Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
+    const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    ground.draw(&stapip, f.x, f.z);
+    Tyra::PlanesClipAlgorithm::clipMargin = margin;
+  }
+#endif
   drawWorld();
   drawTerrainEdits();
   PROF_LAP(ProfWorld);

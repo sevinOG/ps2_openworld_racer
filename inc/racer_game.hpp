@@ -2,6 +2,7 @@
 
 #include <tyra>
 
+#include "racer_ground.hpp"
 #include "racer_loader.hpp"
 
 // Scripted loader test builds share the loader test harness.
@@ -238,6 +239,7 @@ class RacerGame : public Tyra::Game {
   // Wheel loader (plan M1): parked near spawn, R3 on foot summons it,
   // Triangle at its cab door gets in and out.
   WheelLoader loader;
+  GroundRenderer ground;  // filled ground (plan M3 step 1)
   bool inLoader = false;
   Tyra::Vec4 loaderDoorPoint() const;
   bool nearLoader() const;

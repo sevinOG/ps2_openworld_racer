@@ -162,6 +162,12 @@ int arenaBytes();
 int evictions();
 int restores();
 int syncFills();  // edits that had to fill a chunk on the spot
+
+// Renderer hooks. Chunk coords are cell >> kChunkShift. chunkVersion is 0
+// when the chunk is not stored and changes on every edit inside it.
+unsigned int chunkVersion(int cx, int cz);
+int storedChunks(int* cxs, int* czs, int max);
+const Column* storedColumnAt(int ix, int iz);  // nullptr if not stored
 bool pendingChunk();
 
 }  // namespace Terrain

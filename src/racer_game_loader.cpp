@@ -485,7 +485,7 @@ void RacerGame::testScoopReport(const char* tag) {
   float cpuMs = testFrames > 0 ? testCpuMsSum / static_cast<float>(testFrames) : 0.0F;
   printf("MASS %s t=%.2f ground=%lldg bucket=%lldg base=%lldg err=%lldg "
          "(%.4f%% of moved, %.6f%% of base) cut=%lldg dumped=%lldg graded=%lldg lost=%dg fill=%.0f%% "
-         "lift=%.2f tilt=%.2f sink=%.3fu chunks=%d refused=%d sync=%d frame avg=%.2fms max=%.2fms "
+         "lift=%.2f tilt=%.2f sink=%.3fu tris=%d remesh=%d chunks=%d refused=%d sync=%d frame avg=%.2fms max=%.2fms "
          "(%.1f fps) cpu avg=%.2fms max=%.2fms over %d frames (+%d report frames "
          "not timed)\n",
          tag, scoopClock, now, bucket, base, err, errPctMoved, errPctBase,
@@ -493,7 +493,7 @@ void RacerGame::testScoopReport(const char* tag) {
          Terrain::lostG(), loader.fill() * 100.0F,
          loader.lift, loader.tilt,
          Terrain::generator(loader.rx, loader.rz) + loader.tireR - loader.rearAxle.y,
-         Terrain::chunksInUse(),
+         ground.lastTris(), ground.lastRemeshes(), Terrain::chunksInUse(),
          Terrain::refusedEdits(), Terrain::syncFills(), avgMs, testFrameMsMax,
          avgMs > 0.0F ? 1000.0F / avgMs : 0.0F, cpuMs, testCpuMsMax,
          testFrames, testSkippedFrames);

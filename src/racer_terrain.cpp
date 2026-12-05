@@ -17,6 +17,7 @@ namespace {
 struct Chunk {
   int cx, cz;
   bool live;
+  unsigned int ver;  // bumped on every edit (renderer re-meshes on change)
   long long baseSnowG;
   Column col[kChunkCells * kChunkCells];
 };
@@ -45,7 +46,8 @@ long long gEvBaseG = 0;
 long long gEvNowG = 0;
 int gEvictions = 0;
 int gRestores = 0;
-int gSyncFills = 0;  // chunks an edit had to wait for (a hitch each)
+int gSyncFills = 0;
+unsigned int gVerCounter = 1;  // chunks an edit had to wait for (a hitch each)
 
 // One chunk at a time is filled a slice per frame (no hitch); an edit that
 // needs it right now finishes it on the spot.
@@ -300,6 +302,7 @@ void stepPending(int budget) {
     ch.baseSnowG = chunkSnow(ch);
   }
   ch.live = true;
+  ch.ver = ++gVerCounter;
   gUsed++;
   gPend.active = false;
   rebuildHash();
@@ -328,6 +331,8 @@ inline Column* storedColumn(int ix, int iz) {
 }
 
 void markDirty(int ix, int iz) {
+  Chunk* ch = findChunk(chunkCoord(ix), chunkCoord(iz));
+  if (ch) ch->ver = ++gVerCounter;
   if (!gDirty) {
     gDx0 = gDx1 = ix;
     gDz0 = gDz1 = iz;
@@ -586,6 +591,7 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
           top.massG -= g;
           movedG += g;
           a->pad[0] |= 1;
+          markDirty(ix, iz);
           if (ix < bx0) bx0 = ix;
           if (ix > bx1) bx1 = ix;
           if (iz < bz0) bz0 = iz;
@@ -765,6 +771,24 @@ int arenaBytes() { return gArenaUsed; }
 int evictions() { return gEvictions; }
 int restores() { return gRestores; }
 int syncFills() { return gSyncFills; }
+
+unsigned int chunkVersion(int cx, int cz) {
+  Chunk* ch = findChunk(cx, cz);
+  return ch ? ch->ver : 0;
+}
+
+int storedChunks(int* cxs, int* czs, int max) {
+  int n = 0;
+  for (int i = 0; i < gSlots && n < max; i++) {
+    if (!gPool[i].live) continue;
+    cxs[n] = gPool[i].cx;
+    czs[n] = gPool[i].cz;
+    n++;
+  }
+  return n;
+}
+
+const Column* storedColumnAt(int ix, int iz) { return storedColumn(ix, iz); }
 bool pendingChunk() { return gPend.active; }
 
 int chunksInUse() { return gUsed; }
