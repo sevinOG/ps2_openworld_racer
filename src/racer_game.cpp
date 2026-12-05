@@ -1,9 +1,23 @@
 #include "racer_game.hpp"
+#include "bench_trace.hpp"
+#include "racer_profile.hpp"
+#include "racer_cooling.hpp"
+#include "racer_systems.hpp"
 
 #include <math.h>
+#if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP)
+#include <stdio.h>
+#endif
+#ifdef RACER_CAP_FIELDS
+#include <graph.h>
+#endif
 
 
 namespace Racer {
+
+#ifdef RACER_PROFILE
+Profiler gProf;
+#endif
 
 using Tyra::CameraInfo3D;
 using Tyra::Color;
@@ -18,17 +32,99 @@ constexpr float kCarAccel = 20.0F;
 constexpr float kCarBrake = 28.0F;
 constexpr float kCarReverse = 10.0F;
 constexpr float kCarDrag = 1.2F;
-constexpr float kSteer = 2.1F;
-constexpr float kEnterDist = 3.6F;
+// Left-stick turning in third person was too twitchy. Both turn rates are
+// now 0.65x what they were (car: kSteer 2.1 -> 1.37 rad/s at full lock; on
+// foot: the camera follow that swings the view around 16 -> 10.4), and
+// turnShape() eases small stick deflections on top of that.
+constexpr float kSteer = 1.37F;
+constexpr float kFootFollow = 10.4F;
+// First person: eye height above the feet (the penguin's eyes sit at ~1.6),
+// right-stick look speed at full deflection (rad/s), pitch limit (85 deg),
+// and the stick deadzone used for first-person move and look.
+constexpr float kFpEye = 1.6F;
+constexpr float kFpYawRate = 2.6F;
+constexpr float kFpPitchRate = 1.9F;
+constexpr float kFpPitchMax = 1.4835F;
+constexpr float kFpDeadzone = 0.12F;
+// Tyra's line clipper puts the near plane ~10 units out (clipMargin -10),
+// which would cut away everything around a first-person eye. While in first
+// person it is pulled in to ~0.5 units; third person keeps the stock value.
+constexpr float kFpClipMargin = -0.4F;
+constexpr float kTpClipMargin = -10.0F;
+constexpr float kEnterDist = 3.0F;  // from the car centre (cab)
 constexpr float kGravity = 15.0F;
 constexpr float kGroundFric = 5.5F;
 constexpr float kAirDrag = 0.4F;
-constexpr float kWheelRadius = 0.42F;
-constexpr float kStrut = 1.7F;  // ride height; shocks themselves are not drawn
+constexpr float kWheelRadius = 0.40F;
+// Car-local datum: v = 0 is the wheel-centre height at the design (static)
+// ride height, so carPos sits level with the hubs and the ground is
+// kWheelRadius below it. kStrut is the design wheel offset from carPos plus
+// the static sag the springs settle into (kDesignSag).
+constexpr float kStrut = 0.06F;
+constexpr float kDesignSag = 0.06F;
+// Scale: 1 m = ~1.22 units (set by the old 0.84 u, ~0.686 m G78-14 tyres).
+// The ute is an El Camino-style body on Mazda RX-8 (SE3P) dimensions:
+// wheelbase 2.70 m -> 3.294 u, length 4.43 m -> 5.404 u over the bumpers
+// (front overhang 0.86 m -> 1.049 u, rear 0.87 m -> 1.061 u; bumper tips at
+// z +2.519 / -2.885), width 1.77 m -> 2.16 u, roof 1.34 m -> 1.64 u, track
+// 1.50 m -> 1.83 u (the RX-8's rear track is 5 mm wider; both use the front
+// value), tyres 225/45R18 (0.66 m -> 0.80 u across). The axles are placed
+// around the unchanged cab, so carPos is 0.177 ahead of mid-wheelbase.
+constexpr float kHalfTrack = 0.915F;
+constexpr float kAxleFrontZ = 1.47F;
+constexpr float kAxleRearZ = -1.824F;
+constexpr float kWheelbase = kAxleFrontZ - kAxleRearZ;
+// Corners 0/1 rear, 2/3 front; even = -x side, odd = +x side.
+constexpr float kWheelX[4] = {-kHalfTrack, kHalfTrack, -kHalfTrack, kHalfTrack};
+constexpr float kWheelZ[4] = {kAxleRearZ, kAxleRearZ, kAxleFrontZ,
+                              kAxleFrontZ};
+// Driver seat (left-hand drive; the car's +right vector is the driver's
+// side), the seated driver's feet, the cockpit eye and the door point where
+// the penguin gets in and out.
+constexpr float kSeatX = 0.40F;
+constexpr float kSeatFeetZ = -0.41F;
+constexpr float kCockpitEyeY = 0.98F;
+constexpr float kCockpitEyeZ = -0.31F;
+constexpr float kDoorX = 1.84F;
+constexpr float kDoorZ = 0.00F;
+constexpr float kDoorReach = 2.2F;
 constexpr float kWaxDraw = 1.0F;
 constexpr float kWaxCopy = 2.0F;
 constexpr float kWaxWeld = 1.0F;
 constexpr float kBenchHalf = 2.0F;  // 4x4 table, larger than four wheel diameters
+// Per-frame smoothing constants and the glitch flicker used to be tuned in
+// frames; they are now time-based and match how they behaved at this rate.
+constexpr float kFeelHz = 30.0F;
+// EE clock (COP0 Count) and the NTSC field rate, for frame timing.
+constexpr float kEeHz = 294912000.0F;
+constexpr float kFieldHz = 59.94F;
+
+namespace {
+inline unsigned int eeCycles() {
+  unsigned int c;
+  asm volatile("mfc0 %0, $9" : "=r"(c));
+  return c;
+}
+#ifdef RACER_TEST_CAR
+// Test camera loop (testCarCamera): kTestCarViews views, kTestCarViewSecs
+// each: 0 orbit front 3/4, 1 front axle straight on, 2 side profile, 3 rear
+// 3/4 looking into the bed, 4 top-down, 5 high 3/4 body hidden, 6 side body
+// hidden, 7 rear 3/4 body hidden, 8 front corner straight on, 9 front
+// cooling stack body hidden, 10 side pods and their plumbing body hidden,
+// then body hidden: 11 accessory belt and hydraulic pump (rear 3/4), 12
+// front axle motor, 13 rear axle motor, 14 battery and wiring, 15 top-down,
+// then the anti-roll bars with the sides moving opposite (body hidden): 16
+// front bar connected, 17 front disconnected, 18 rear connected, 19 rear
+// disconnected.
+constexpr int kTestCarViews = 20;
+constexpr float kTestCarViewSecs = 8.0F;
+int testCarView(float clock) {
+  int k = static_cast<int>(
+      fmodf(clock, kTestCarViewSecs * kTestCarViews) / kTestCarViewSecs);
+  return k < kTestCarViews ? k : kTestCarViews - 1;
+}
+#endif
+}  // namespace
 
 void RacerGame::carBasis(Vec4* fwd, Vec4* right, Vec4* up) const {
   float cy = Math::cos(carYaw);
@@ -70,6 +166,27 @@ float terrainHeight(float x, float z) {
   h += 16.0F * expf(-(dx3 * dx3 + dz3 * dz3) / 2800.0F);
   return h;
 }
+
+// Heights of the snow grid's vertices, filled once in init(). The grid only
+// ever draws points on a 4-unit lattice (12-unit tiles split in 3), and the
+// focus is clamped to +-kWorld, so x and z stay within +-(kWorld + 5 tiles)
+// = +-240: lattice indices -60..60. Same terrainHeight() inputs as before,
+// so the drawn heights are bit-identical; drawWorld() just stops paying
+// ~1300 sin/cos/exp evaluations per frame.
+namespace {
+constexpr int kGridHalf = 60;
+constexpr int kGridSide = kGridHalf * 2 + 1;
+constexpr float kGridStep = 4.0F;
+float gGridHeight[kGridSide * kGridSide];
+
+inline float gridHeight(int ix, int iz) {
+  if (ix < -kGridHalf || ix > kGridHalf || iz < -kGridHalf || iz > kGridHalf) {
+    return terrainHeight(static_cast<float>(ix) * kGridStep,
+                         static_cast<float>(iz) * kGridStep);
+  }
+  return gGridHeight[(iz + kGridHalf) * kGridSide + (ix + kGridHalf)];
+}
+}  // namespace
 
 RacerGame::RacerGame(Engine* t_engine)
     : engine(t_engine),
@@ -127,12 +244,232 @@ void RacerGame::init() {
   // presents a frame after the Tyra splash.
   stapip.setRenderer(&engine->renderer.core);
   equipStockParts();
+  for (int iz = -kGridHalf; iz <= kGridHalf; iz++) {
+    for (int ix = -kGridHalf; ix <= kGridHalf; ix++) {
+      gGridHeight[(iz + kGridHalf) * kGridSide + (ix + kGridHalf)] =
+          terrainHeight(static_cast<float>(ix) * kGridStep,
+                        static_cast<float>(iz) * kGridStep);
+    }
+  }
   benchPos = Vec4(-8.0F, 0.0F, -18.0F);
   benchPos.y = terrainHeight(benchPos.x, benchPos.z);
-  carPos.y = terrainHeight(carPos.x, carPos.z) + kWheelRadius + kStrut - 0.12F;
+  carPos.y = terrainHeight(carPos.x, carPos.z) + kWheelRadius + kStrut -
+             kDesignSag;
   playerPos.y = terrainHeight(playerPos.x, playerPos.z);
   initCubes();
+#ifdef RACER_PROFILE
+  gProf.attach(&engine->renderer.renderer3D.utility);
+#endif
+#ifdef RACER_TEST_DRIVE
+  // Test-only build: already seated in the ute; updateInCar() drives a
+  // lap around the map on its own (see autoDrive()).
+  playerPos = Vec4(-12.0F, 0.0F, 30.0F);
+  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  inCar = true;
+  camYaw = carYaw;
+#endif
+#if defined(RACER_TEST_BENCH) || defined(RACER_TEST_TRACE)
+  // Test-only build: start seated at the wax bench, exactly as if the player
+  // had walked up to it and pressed Triangle.
+  enterBench();
+#endif
+#if defined(RACER_TEST_CAR) || defined(RACER_TEST_FPCAR)
+  testCarSetup();
+#endif
+#ifdef RACER_TEST_FPCAR
+  toggleView();
+#endif
+#ifdef RACER_TEST_FP
+  // Test-only build: on foot a little behind the ute, looking at it, in
+  // first person. testFpScript() then drives the pad (see there).
+  playerPos = Vec4(2.0F, 0.0F, -9.0F);
+  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  camYaw = 0.0F;
+  toggleView();
+#endif
 }
+
+#ifdef RACER_TEST_FP
+// Test-only build: scripted pad. Walks, strafes and looks around in first
+// person, flips to third person and back with "Select", gets in the ute
+// (cockpit view), drives, looks around, flips to the chase camera and back,
+// and gets out. Each phase start is printf'd to the EE console.
+void RacerGame::testFpScript(float dt) {
+  struct Phase {
+    float start;
+    float lx, ly, rx, ry;
+    bool gas;
+    int event;  // 1 Select, 2 Triangle, 3 at the driver door + Triangle
+    const char* name;
+  };
+  static const Phase phases[] = {
+      {0.0F, 0, 0, 0, 0, false, 0, "fp idle"},
+      {3.0F, 0, -1, 0, 0, false, 0, "fp forward"},
+      {5.5F, 1, 0, 0, 0, false, 0, "fp strafe right"},
+      {8.0F, 0, 0, 0.6F, -0.6F, false, 0, "fp look right+up"},
+      {10.5F, 0, 0, -0.8F, 1, false, 0, "fp look left+down (clamp)"},
+      {13.0F, 0, 0, 0, -1, false, 0, "fp look back up"},
+      {13.8F, -0.7F, -0.7F, 0, 0, false, 0, "fp forward+strafe left"},
+      {15.0F, 0, 0, 0, 0, false, 1, "select -> tp"},
+      {17.5F, 1, 0, 0, 0, false, 0, "tp stick right (turn)"},
+      {18.5F, 0.4F, -1, 0, 0, false, 0, "tp stick fwd+0.4 right"},
+      {19.5F, 0, 0, 0, 0, false, 0, "tp idle"},
+      {20.5F, 0, 0, 0, 0, false, 1, "select -> fp"},
+      {22.0F, 0, 0, 0, 0, false, 3, "enter car (cockpit)"},
+      {23.5F, 0.4F, 0, 0, 0, true, 0, "cockpit gas+steer 0.4"},
+      {26.0F, 1, 0, 0, 0, true, 0, "cockpit gas+full steer"},
+      {27.0F, 0, 0, -1, 0, true, 0, "cockpit look left"},
+      {28.0F, 0, 0, 0, 0, true, 0, "cockpit look released"},
+      {29.5F, 0, 0, 0, 0, true, 1, "select -> chase cam"},
+      {32.0F, 0, 0, 0, 0, false, 1, "select -> cockpit"},
+      {33.5F, 0, 0, 0, 0, false, 2, "exit car (fp on foot)"},
+      {35.0F, 0, 0, 0, 0, false, 0, "done"},
+  };
+  const int count = static_cast<int>(sizeof(phases) / sizeof(phases[0]));
+  testClock += dt;
+  int phase = 0;
+  while (phase + 1 < count && testClock >= phases[phase + 1].start) phase++;
+  const Phase& p = phases[phase];
+  tin.lx = p.lx;
+  tin.ly = p.ly;
+  tin.rx = p.rx;
+  tin.ry = p.ry;
+  tin.gas = p.gas;
+  tin.select = false;
+  tin.triangle = false;
+  if (phase == testPhase) return;
+  // Log where the previous phase left things, then fire this one's event.
+  printf("FPTEST t=%dms phase %d '%s' | fp=%d car=%d pos=%d,%d,%d "
+         "fpYaw=%d fpPitch=%d camYaw=%d carYaw=%d (milli)\n",
+         static_cast<int>(testClock * 1000.0F), phase, p.name,
+         firstPerson ? 1 : 0, inCar ? 1 : 0,
+         static_cast<int>(playerPos.x * 100.0F),
+         static_cast<int>(playerPos.y * 100.0F),
+         static_cast<int>(playerPos.z * 100.0F),
+         static_cast<int>(fpYaw * 1000.0F),
+         static_cast<int>(fpPitch * 1000.0F),
+         static_cast<int>(camYaw * 1000.0F),
+         static_cast<int>(carYaw * 1000.0F));
+  testPhase = phase;
+  if (p.event == 1) tin.select = true;
+  if (p.event == 2) tin.triangle = true;
+  if (p.event == 3) {
+    playerPos = carDoorPoint();
+    tin.triangle = true;
+  }
+}
+#endif
+
+#if defined(RACER_TEST_CAR) || defined(RACER_TEST_FPCAR)
+// Test-only build: the ute starts fully assembled (both welded wax arms on
+// every corner; hubs, shocks and wheels are stock) and the suspension and
+// steering animate on their own so the linkage can be checked on screen.
+void RacerGame::testCarSetup() {
+  mountCount = 0;
+  for (int socket = 0; socket < kSocketCount; socket++) {
+    mounts[mountCount].part.kind = socket >= 4 ? PartUpperArm : PartLowerArm;
+    mounts[mountCount].part.tweak = 1.0F;
+    mounts[mountCount].socket = socket;
+    mounts[mountCount].welded = true;
+    mountCount++;
+  }
+  // Park the penguin behind the camera so it stays out of the shots.
+  playerPos = Vec4(-12.0F, 0.0F, 30.0F);
+  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+}
+#endif
+
+#ifdef RACER_TEST_FPCAR
+// Test-only build: the parked ute, fully assembled, seen in first person on
+// foot from five spots in turn (4 s each): off the front-left corner, beside
+// the driver's door looking forward along the cab and hood, straight in
+// front, off the rear corner looking into the bed at the engine, and
+// broadside.
+void RacerGame::testFpCarView(float dt) {
+  struct Spot {
+    float px, pz, tx, tz, ty;
+  };
+  static const Spot spots[] = {
+      {-3.2F, 5.0F, 0.0F, 1.0F, 0.4F},
+      {2.6F, -0.85F, 0.0F, 1.25F, 0.5F},
+      {0.0F, 8.0F, 0.0F, 1.8F, 0.3F},
+      {-2.4F, -5.8F, 0.0F, -1.9F, 0.45F},
+      {-6.5F, -0.3F, 0.0F, -0.3F, 0.3F},
+  };
+  testClock += dt;
+  int k = static_cast<int>(fmodf(testClock, 20.0F) / 4.0F);
+  if (k > 4) k = 4;
+  const Spot& sp = spots[k];
+  float px = carPos.x + sp.px;
+  float pz = carPos.z + sp.pz;
+  playerPos = Vec4(px, 0.0F, pz);
+  playerPos.y = terrainHeight(px, pz);
+  playerVelY = 0.0F;
+  float dx = carPos.x + sp.tx - px;
+  float dz = carPos.z + sp.tz - pz;
+  float dy = (carPos.y + sp.ty) - (playerPos.y + kFpEye);
+  fpYaw = atan2f(dx, dz);
+  fpPitch = atan2f(dy, sqrtf(dx * dx + dz * dz));
+}
+#endif
+
+#ifdef RACER_TEST_CAR
+void RacerGame::testCarCamera(float dt) {
+  // dt is the real frame time (see loop()), so no FPS fallback is needed.
+  testClock += dt;
+  steerAngle = 0.5F * sinf(testClock * 0.9F);
+  wheelSpin += 2.5F * dt;
+  // Tyra drops debug lines nearer than ~10 units, so the straight-on views
+  // stand far back and zoom with a narrow FOV, which also flattens
+  // perspective. ang is measured from the car's nose toward -right.
+  struct View {
+    float tx, ty, tz;  // target, car-local (right, up, fwd)
+    float dist, fov, ang0, ang1, elev;
+    bool hide;
+  };
+  static const View views[kTestCarViews] = {
+      {0.0F, 0.35F, -0.3F, 17.0F, 19.0F, 0.30F, 1.10F, 0.22F, false},  // orbit
+      {0.0F, 0.20F, 1.5F, 40.0F, 5.4F, 0.0F, 0.0F, 0.03F, false},  // front axle
+      {0.0F, 0.42F, -0.18F, 40.0F, 8.0F, 1.5708F, 1.5708F, 0.02F, false},  // side
+      {0.0F, 0.50F, -1.6F, 16.0F, 21.0F, 2.55F, 2.25F, 0.50F, false},  // bed
+      {0.0F, 0.30F, -0.18F, 40.0F, 8.2F, 1.5708F, 1.5708F, 1.45F, false},  // top
+      {0.0F, 0.20F, -0.4F, 18.0F, 17.0F, 0.60F, 1.00F, 0.70F, true},  // chassis
+      {0.0F, 0.20F, -0.18F, 40.0F, 8.0F, 1.5708F, 1.5708F, 0.03F, true},  // side
+      {0.0F, 0.35F, -1.9F, 15.0F, 12.0F, 2.60F, 2.30F, 0.50F, true},  // rear
+      {-0.72F, 0.15F, 1.5F, 40.0F, 3.3F, 0.0F, 0.0F, 0.03F, false},  // corner
+      {0.0F, 0.30F, 1.92F, 22.0F, 5.4F, 0.95F, 1.25F, 0.42F, true},  // stack
+      {0.0F, 0.15F, -1.0F, 24.0F, 9.0F, 2.70F, 3.00F, 0.70F, true},  // pods
+      {0.0F, 0.45F, -1.75F, 28.0F, 5.0F, 3.10F, 2.50F, 0.32F, true},  // belt/pump
+      {0.0F, 0.10F, 1.30F, 22.0F, 5.0F, 0.55F, 0.85F, 0.50F, true},  // front motor
+      {0.0F, 0.08F, -1.55F, 26.0F, 5.0F, 2.00F, 1.80F, 0.12F, true},  // rear motor
+      {0.40F, 0.20F, -1.40F, 22.0F, 7.5F, -2.05F, -2.35F, 0.60F, true},  // 12 V
+      {0.0F, 0.30F, -0.18F, 40.0F, 8.2F, 1.5708F, 1.5708F, 1.45F, true},  // top
+      {0.0F, 0.0F, 1.70F, 26.0F, 3.8F, 0.40F, 0.55F, -0.40F, true},  // front bar
+      {0.0F, 0.0F, 1.70F, 26.0F, 3.8F, 0.40F, 0.55F, -0.40F, true},  // free
+      {0.0F, 0.0F, -2.06F, 26.0F, 3.8F, 2.74F, 2.59F, -0.40F, true},  // rear bar
+      {0.0F, 0.0F, -2.06F, 26.0F, 3.8F, 2.74F, 2.59F, -0.40F, true},  // free
+  };
+  int k = testCarView(testClock);
+  const View& v = views[k];
+  float u = fmodf(testClock, kTestCarViewSecs) / kTestCarViewSecs;
+  Vec4 fwd, right, up;
+  carBasis(&fwd, &right, &up);
+  hideBody = v.hide;
+  // Sway bar views: 17 and 19 show the disconnects open, all others locked.
+  swayConnected[0] = k != 17;
+  swayConnected[1] = k != 19;
+  Vec4 target = carPos + right * v.tx + up * v.ty + fwd * v.tz;
+  float ang = v.ang0 + (v.ang1 - v.ang0) * u;
+  Vec4 dir = fwd * Math::cos(ang) - right * Math::sin(ang);
+  dir.y = 0.0F;
+  dir.normalize();
+  camLook = Vec4(target.x, target.y, target.z);
+  camPos = Vec4(target.x + dir.x * v.dist * Math::cos(v.elev),
+                target.y + v.dist * Math::sin(v.elev),
+                target.z + dir.z * v.dist * Math::cos(v.elev));
+  engine->renderer.core.renderer3D.setFov(v.fov);
+}
+#endif
 
 
 
@@ -142,12 +479,83 @@ float RacerGame::analog(unsigned char raw) const {
   return a;
 }
 
+// First-person stick axis: small deadzone, rescaled so the output starts at
+// 0 at the deadzone edge and reaches 1 at full deflection.
+float RacerGame::fpAxis(unsigned char raw) const {
+  float a = (static_cast<float>(raw) - 127.0F) / 127.0F;
+  float m = fabsf(a);
+  if (m <= kFpDeadzone) return 0.0F;
+  m = (m - kFpDeadzone) / (1.0F - kFpDeadzone);
+  if (m > 1.0F) m = 1.0F;
+  return a < 0.0F ? -m : m;
+}
+
+// Response curve for third-person left-stick turning: full deflection is
+// unchanged, half stick gives ~0.4, a light touch (0.2) gives ~0.14.
+float RacerGame::turnShape(float a) const {
+  if (a > 1.0F) a = 1.0F;
+  if (a < -1.0F) a = -1.0F;
+  return a * (0.6F + 0.4F * fabsf(a));
+}
+
+void RacerGame::toggleView() {
+  firstPerson = !firstPerson;
+  if (firstPerson) {
+    // Look the way the third-person camera was looking; in the car, start
+    // straight down the nose.
+    fpYaw = inCar ? 0.0F : camYaw;
+    fpPitch = 0.0F;
+    if (!inCar) playerYaw = fpYaw;
+  } else {
+    // Back to the chase camera, swung in behind the body. camPos glides out
+    // from the eye on its own (updateCamera's smoothing).
+    camYaw = inCar ? carYaw : playerYaw;
+    camPitch = 0.42F;
+    lookHeld = false;
+    lookWasHeld = false;
+    lookReturning = false;
+  }
+}
+
+void RacerGame::updateFirstPersonLook(float dt) {
+  const auto& r = engine->pad.getRightJoyPad();
+  float rx = fpAxis(r.h);
+  float ry = fpAxis(r.v);
+#ifdef RACER_TEST_FP
+  rx = tin.rx;
+  ry = tin.ry;
+#endif
+  // Gentle near the center for aiming, full speed at the rim.
+  rx *= 0.5F + 0.5F * fabsf(rx);
+  ry *= 0.5F + 0.5F * fabsf(ry);
+  // Same signs as updateLook(): stick right turns right (yaw decreases),
+  // stick up looks up.
+  fpYaw -= rx * kFpYawRate * dt;
+  fpPitch -= ry * kFpPitchRate * dt;
+  if (fpPitch > kFpPitchMax) fpPitch = kFpPitchMax;
+  if (fpPitch < -kFpPitchMax) fpPitch = -kFpPitchMax;
+  if (inCar) {
+    // Driver's seat: look around while the stick is held, settle back to
+    // the road when it is let go.
+    if (fpYaw > 2.0F) fpYaw = 2.0F;
+    if (fpYaw < -2.0F) fpYaw = -2.0F;
+    if (rx == 0.0F && ry == 0.0F) {
+      float keep = expf(-4.0F * dt);
+      fpYaw *= keep;
+      fpPitch *= keep;
+    }
+  } else {
+    while (fpYaw > Math::PI) fpYaw -= Math::PI * 2.0F;
+    while (fpYaw < -Math::PI) fpYaw += Math::PI * 2.0F;
+  }
+}
+
 void RacerGame::equipStockParts() {
   // Front: softer spring, soft knobby. Rear: stiffer spring, medium compound.
-  ShockSpec frontShock{54.0F, 34.0F, 62.0F, 0.62F};
-  ShockSpec rearShock{72.0F, 40.0F, 72.0F, 0.55F};
-  TireSpec frontTire{0.42F, 16.0F, 18.0F, 1.18F, 420.0F, TireSoft};
-  TireSpec rearTire{0.42F, 18.0F, 18.0F, 1.02F, 460.0F, TireMedium};
+  ShockSpec frontShock{54.0F, 34.0F, 62.0F, 0.31F};
+  ShockSpec rearShock{72.0F, 40.0F, 72.0F, 0.275F};
+  TireSpec frontTire{0.40F, 16.0F, 18.0F, 1.18F, 420.0F, TireSoft};
+  TireSpec rearTire{0.40F, 18.0F, 18.0F, 1.02F, 460.0F, TireMedium};
   corners[0] = {rearShock, rearTire};
   corners[1] = {rearShock, rearTire};
   corners[2] = {frontShock, frontTire};
@@ -186,6 +594,7 @@ Tyra::Vec4 RacerGame::rotateYaw(const Vec4& local, float yaw,
 }
 
 void RacerGame::line(const Vec4& a, const Vec4& b, const Color& c) {
+  PROF_LINE();
   engine->renderer.renderer3D.utility.pushLine(a, b, c);
 }
 
@@ -227,22 +636,73 @@ void RacerGame::drawBoxYaw(const Vec4& center, float yaw, float hx, float hy,
   L(3, 7);
 }
 
+void RacerGame::enterBench() {
+  atBench = true;
+  helpVisible = true;
+  helpHold = 0.0F;
+  cursorX = 0.0F;
+  cursorZ = 0.0F;
+  benchYaw = 0.0F;
+  benchPitch = 1.05F;
+  traceBits = 0;
+  traceLatched = false;
+  playerPos = Vec4(benchPos.x, 0.0F, benchPos.z - 2.65F);
+  playerPos.y = terrainHeight(playerPos.x, playerPos.z);
+  playerVelY = 0.0F;
+  playerYaw = 0.0F;
+  lookHeld = false;
+  lookWasHeld = false;
+  lookReturning = false;
+  engine->renderer.core.renderer3D.setFov(36.0F);
+}
+
+// Ground point just outside the driver's door (yaw only, like the exit).
+Vec4 RacerGame::carDoorPoint() const {
+  float c = Math::cos(carYaw);
+  float s = Math::sin(carYaw);
+  Vec4 p(carPos.x + c * kDoorX + s * kDoorZ, 0.0F,
+         carPos.z - s * kDoorX + c * kDoorZ);
+  p.y = terrainHeight(p.x, p.z);
+  return p;
+}
+
+// Close enough to get in: near the driver's door, or anywhere close to the
+// cab (the truck is long, so the old centre radius alone missed the door).
+bool RacerGame::nearCarDoor() const {
+  Vec4 d = carDoorPoint();
+  float dx = playerPos.x - d.x;
+  float dz = playerPos.z - d.z;
+  if (dx * dx + dz * dz < kDoorReach * kDoorReach) return true;
+  dx = playerPos.x - carPos.x;
+  dz = playerPos.z - carPos.z;
+  return dx * dx + dz * dz < kEnterDist * kEnterDist;
+}
+
 void RacerGame::tryEnterExit() {
+#ifdef RACER_TEST_FP
+  if (!tin.triangle) return;
+#else
   if (!engine->pad.getClicked().Triangle) return;
+#endif
 
   if (inCar) {
-    float c = Math::cos(carYaw);
-    float s = Math::sin(carYaw);
-    playerPos = Vec4(carPos.x - c * 2.4F, 0.0F, carPos.z + s * 2.4F);
+    // Out of the driver's door, onto the ground beside it.
+    playerPos = carDoorPoint();
     playerPos.y = terrainHeight(playerPos.x, playerPos.z);
     playerVelY = 0.0F;
     playerYaw = carYaw;
     camYaw = playerYaw;
     camPitch = 0.42F;
+    fpYaw = playerYaw;
+    fpPitch = 0.0F;
     lookHeld = false;
     lookWasHeld = false;
     lookReturning = false;
     inCar = false;
+    // The parked car kept its last speed, and pushCubesFromCircle() kept
+    // kicking cubes with it.
+    carSpeed = 0.0F;
+    yawRate = 0.0F;
     return;
   }
 
@@ -251,6 +711,8 @@ void RacerGame::tryEnterExit() {
     helpHold = 0.0F;
     camYaw = playerYaw;
     camPitch = 0.42F;
+    fpYaw = playerYaw;
+    fpPitch = 0.0F;
     lookHeld = false;
     lookWasHeld = false;
     lookReturning = false;
@@ -259,34 +721,18 @@ void RacerGame::tryEnterExit() {
   }
 
   if (nearBench()) {
-    atBench = true;
-    helpVisible = true;
-    helpHold = 0.0F;
-    cursorX = 0.0F;
-    cursorZ = 0.0F;
-    benchYaw = 0.0F;
-    benchPitch = 1.05F;
-    traceBits = 0;
-    traceLatched = false;
-    playerPos = Vec4(benchPos.x, 0.0F, benchPos.z - 2.65F);
-    playerPos.y = terrainHeight(playerPos.x, playerPos.z);
-    playerVelY = 0.0F;
-    playerYaw = 0.0F;
-    lookHeld = false;
-    lookWasHeld = false;
-    lookReturning = false;
-    engine->renderer.core.renderer3D.setFov(36.0F);
+    enterBench();
     return;
   }
 
-  float dx = playerPos.x - carPos.x;
-  float dz = playerPos.z - carPos.z;
-  if (dx * dx + dz * dz < kEnterDist * kEnterDist) {
+  if (nearCarDoor()) {
     inCar = true;
     carSpeed = 0.0F;
     yawRate = 0.0F;
     camYaw = carYaw;
     camPitch = 0.42F;
+    fpYaw = 0.0F;
+    fpPitch = 0.0F;
     lookHeld = false;
     lookWasHeld = false;
     lookReturning = false;
@@ -313,14 +759,28 @@ void RacerGame::updateLook(float dt) {
 
 void RacerGame::updateOnFoot(float dt) {
   const auto& l = engine->pad.getLeftJoyPad();
-  float lx = analog(l.h);
-  float ly = analog(l.v);
+  // First person: FPS controls, forward/back and strafe relative to the view.
+  float lx = firstPerson ? fpAxis(l.h) : analog(l.h);
+  float ly = firstPerson ? fpAxis(l.v) : analog(l.v);
+#ifdef RACER_TEST_FP
+  lx = tin.lx;
+  ly = tin.ly;
+#endif
+  // Third person: the sideways stick is what turns the walker (the camera
+  // swings in behind the new facing), so it gets the softer curve.
+  if (!firstPerson) lx = turnShape(lx);
 
-  float c = Math::cos(camYaw);
-  float s = Math::sin(camYaw);
+  float yaw = firstPerson ? fpYaw : camYaw;
+  float c = Math::cos(yaw);
+  float s = Math::sin(yaw);
   Vec4 fwd(s, 0.0F, c);
   Vec4 right(c, 0.0F, -s);
   Vec4 move = fwd * (-ly) + right * (-lx);
+  if (firstPerson) {
+    // No faster diagonal strafing.
+    float m2 = move.x * move.x + move.z * move.z;
+    if (m2 > 1.0F) move = move * (1.0F / sqrtf(m2));
+  }
   playerPos += move * kWalk * dt;
   clampToWorld(&playerPos);
 
@@ -342,7 +802,9 @@ void RacerGame::updateOnFoot(float dt) {
     }
   }
 
-  if (lx != 0.0F || ly != 0.0F) {
+  if (firstPerson) {
+    playerYaw = fpYaw;
+  } else if (lx != 0.0F || ly != 0.0F) {
     playerYaw = Math::atan2(move.x, move.z);
   }
 }
@@ -350,7 +812,46 @@ void RacerGame::updateOnFoot(float dt) {
 void RacerGame::updateInCar(float dt) {
   const auto& l = engine->pad.getLeftJoyPad();
   const auto& held = engine->pad.getPressed();
+  // Circle: electric anti-roll bar disconnects, both axles together (drawn
+  // only; the handling does not model the bars yet). The message shows in
+  // the top bar for a moment.
+  if (helpHold > 0.0F) {
+    helpHold -= dt;
+    if (helpHold < 0.0F) helpHold = 0.0F;
+  }
+  if (engine->pad.getClicked().Circle) {
+    bool c = !swayConnected[0];
+    swayConnected[0] = c;
+    swayConnected[1] = c;
+    say(c ? "SWAY BARS LOCKED" : "SWAY BARS FREE");
+  }
   float lx = analog(l.h);
+  bool gas = held.R2;
+  bool brake = held.L2;
+#ifdef RACER_TEST_FP
+  lx = tin.lx;
+  gas = tin.gas;
+  brake = false;
+#endif
+  // Softer response near center; full lock is still full stick.
+  lx = turnShape(lx);
+#ifdef RACER_TEST_DRIVE
+  // Auto-driver: chase a point a little ahead on a 70-unit circle around the
+  // middle of the map, flat out. Crosses plenty of tiles and hills.
+  {
+    float ang = atan2f(carPos.z, carPos.x) + 0.30F;
+    float tx = 70.0F * cosf(ang) - carPos.x;
+    float tz = 70.0F * sinf(ang) - carPos.z;
+    float err = atan2f(tx, tz) - carYaw;
+    while (err > Math::PI) err -= Math::PI * 2.0F;
+    while (err < -Math::PI) err += Math::PI * 2.0F;
+    lx = -2.0F * err;
+    if (lx > 1.0F) lx = 1.0F;
+    if (lx < -1.0F) lx = -1.0F;
+    gas = true;
+    brake = false;
+  }
+#endif
 
   float frontG =
       0.5F * (tireGrip(corners[2].tire) + tireGrip(corners[3].tire));
@@ -358,10 +859,10 @@ void RacerGame::updateInCar(float dt) {
       0.5F * (tireGrip(corners[0].tire) + tireGrip(corners[1].tire));
   float mu = 0.5F * (frontG + rearG);
   float driveScale = 0.72F + 0.28F * mu;
-  if (held.R2) {
+  if (gas) {
     carSpeed += kCarAccel * driveScale * dt;
   }
-  if (held.L2) {
+  if (brake) {
     if (carSpeed > 0.4F) {
       carSpeed -= kCarBrake * driveScale * dt;
     } else {
@@ -391,7 +892,8 @@ void RacerGame::updateInCar(float dt) {
   yawRate -= yawRate * (0.65F * rearG) * dt;
   carYaw += yawRate * dt;
   float wantSteer = -lx * 0.55F;
-  steerAngle += (wantSteer - steerAngle) * 0.35F;
+  // Was 0.35 per frame; time-based now, same as before at 30 FPS.
+  steerAngle += (wantSteer - steerAngle) * (1.0F - powf(0.65F, dt * kFeelHz));
   float spinR = corners[2].tire.radius;
   if (spinR < 0.05F) spinR = 0.05F;
   wheelSpin += carSpeed / spinR * dt;
@@ -405,8 +907,8 @@ void RacerGame::updateInCar(float dt) {
   carPos.z += c * carSpeed * dt;
   clampToWorld(&carPos);
 
-  const float wx[4] = {-1.2F, 1.2F, -1.2F, 1.2F};
-  const float wz[4] = {-1.55F, -1.55F, 1.55F, 1.55F};
+  const float* wx = kWheelX;
+  const float* wz = kWheelZ;
   // Shock travel is a few tenths. A mountainside is not. Plant the chassis
   // on the plane through the four contact patches so the body climbs and
   // tilts with the tires instead of letting the wheels walk up through it.
@@ -418,17 +920,20 @@ void RacerGame::updateInCar(float dt) {
     groundY[i] = terrainHeight(x, z);
     kSum += cornerSpring(corners[i]);
   }
-  float sag = 0.12F;
-  if (kSum > 1.0F) sag = 26.0F / kSum;
-  if (sag < 0.04F) sag = 0.04F;
-  if (sag > 0.35F) sag = 0.35F;
+  // Static sag. The ute's suspension is half the size of the old buggy's
+  // (same geometry, scaled), so this is half the old 26 / kSum rule: the
+  // stock springs settle into kDesignSag.
+  float sag = kDesignSag;
+  if (kSum > 1.0F) sag = 13.0F / kSum;
+  if (sag < 0.02F) sag = 0.02F;
+  if (sag > 0.175F) sag = 0.175F;
 
   float hFront = 0.5F * (groundY[2] + groundY[3]);
   float hRear = 0.5F * (groundY[0] + groundY[1]);
   float hLeft = 0.5F * (groundY[0] + groundY[2]);
   float hRight = 0.5F * (groundY[1] + groundY[3]);
-  float targetPitch = atan2f(hFront - hRear, 3.1F);
-  float targetRoll = atan2f(hLeft - hRight, 2.4F);
+  float targetPitch = atan2f(hFront - hRear, kWheelbase);
+  float targetRoll = atan2f(hLeft - hRight, 2.0F * kHalfTrack);
   if (targetPitch > 1.05F) targetPitch = 1.05F;
   if (targetPitch < -1.05F) targetPitch = -1.05F;
   if (targetRoll > 1.05F) targetRoll = 1.05F;
@@ -462,6 +967,37 @@ void RacerGame::updateCamera(float dt) {
     return;
   }
 
+  if (firstPerson) {
+    Vec4 eye;
+    float yaw;
+    float pitch;
+    if (inCar) {
+      // Driver's eye: in the left seat of the cab, a hand under the roof,
+      // rides with the chassis.
+      Vec4 fwd, right, up;
+      carBasis(&fwd, &right, &up);
+      eye = Vec4(carPos.x, carPos.y, carPos.z) + right * kSeatX +
+            up * kCockpitEyeY + fwd * kCockpitEyeZ;
+      yaw = carYaw + fpYaw;
+      // Looking a touch down the road, so the top of the steering wheel and
+      // the dash sit at the bottom of the view.
+      pitch = carPitch + fpPitch - 0.10F;
+      if (pitch > kFpPitchMax) pitch = kFpPitchMax;
+      if (pitch < -kFpPitchMax) pitch = -kFpPitchMax;
+    } else {
+      eye = Vec4(playerPos.x, playerPos.y + kFpEye, playerPos.z);
+      yaw = fpYaw;
+      pitch = fpPitch;
+    }
+    float cp = Math::cos(pitch);
+    camPos = Vec4(eye.x, eye.y, eye.z);
+    camLook = Vec4(eye.x + Math::sin(yaw) * cp * 4.0F,
+                   eye.y + Math::sin(pitch) * 4.0F,
+                   eye.z + Math::cos(yaw) * cp * 4.0F);
+    camYaw = yaw;
+    return;
+  }
+
   if (!lookHeld) {
     float facing = inCar ? carYaw : playerYaw;
     float d = facing - camYaw;
@@ -469,7 +1005,7 @@ void RacerGame::updateCamera(float dt) {
     while (d < -Math::PI) d += Math::PI * 2.0F;
     // Glued behind the body while driving. After a right-stick look, swing
     // back slowly until the view is centered again.
-    float rate = lookReturning ? 1.35F : 16.0F;
+    float rate = lookReturning ? 1.35F : (inCar ? 16.0F : kFootFollow);
     float blend = 1.0F - expf(-rate * dt);
     camYaw += d * blend;
     if (lookReturning) {
@@ -483,20 +1019,25 @@ void RacerGame::updateCamera(float dt) {
   }
 
   Vec4 target = inCar ? carPos : playerPos;
-  float dist = inCar ? 22.0F : 16.0F;
-  float lookY = inCar ? 1.15F : 1.2F;
+  // In the car carPos is at hub height, so the chase camera looks at the
+  // cab and rides lower and closer for the long, low ute (the tailgate stays
+  // beyond the ~10 unit line clip distance).
+  float dist = inCar ? 13.5F : 16.0F;
+  float lookY = inCar ? 0.6F : 1.2F;
   float cp = Math::cos(camPitch);
   float sp = Math::sin(camPitch);
   float cy = Math::cos(camYaw);
   float sy = Math::sin(camYaw);
 
-  float height = target.y + 4.5F + sp * dist * 0.35F;
+  float height = target.y + (inCar ? 2.2F : 4.5F) + sp * dist * 0.35F;
   if (height < target.y + 1.6F) height = target.y + 1.6F;
 
   Vec4 desired(target.x - sy * cp * dist, height,
                target.z - cy * cp * dist);
 
-  camPos += (desired - camPos) * 0.22F;
+  // Was 0.22 per frame, so the lag depended on the frame rate. Same feel as
+  // that at 30 FPS, now in time units.
+  camPos += (desired - camPos) * (1.0F - powf(0.78F, dt * kFeelHz));
   camLook = Vec4(target.x, target.y + lookY, target.z);
 }
 
@@ -645,7 +1186,7 @@ void RacerGame::updateCubes(float dt) {
 
   float c = Math::cos(carYaw);
   float s = Math::sin(carYaw);
-  pushCubesFromCircle(carPos.x, carPos.z, 2.4F, s * carSpeed, c * carSpeed,
+  pushCubesFromCircle(carPos.x, carPos.z, 2.6F, s * carSpeed, c * carSpeed,
                       1.15F);
   if (!inCar) {
     float pc = Math::cos(playerYaw);
@@ -667,16 +1208,23 @@ void RacerGame::drawWorld() {
   Color shade(186.0F, 170.0F, 214.0F);
   float x0 = floorf(focus.x / tile) * tile;
   float z0 = floorf(focus.z / tile) * tile;
+  // Lattice index of (x0, z0); heights come from the init-time table.
+  int gx0 = static_cast<int>(x0 / kGridStep);
+  int gz0 = static_cast<int>(z0 / kGridStep);
   for (int i = -n; i <= n; i++) {
     for (int j = -n; j < n; j++) {
       float x = x0 + static_cast<float>(i) * tile;
       float z = z0 + static_cast<float>(j) * tile;
+      int gx = gx0 + i * sub;
+      int gz = gz0 + j * sub;
       const Color& col = ((i + j) & 1) ? snow : shade;
+      float hA = gridHeight(gx, gz);
       for (int s = 0; s < sub; s++) {
         float zA = z + seg * static_cast<float>(s);
         float zB = zA + seg;
-        line(Vec4(x, terrainHeight(x, zA) + 0.04F, zA),
-             Vec4(x, terrainHeight(x, zB) + 0.04F, zB), col);
+        float hB = gridHeight(gx, gz + s + 1);
+        line(Vec4(x, hA + 0.04F, zA), Vec4(x, hB + 0.04F, zB), col);
+        hA = hB;
       }
     }
   }
@@ -684,12 +1232,16 @@ void RacerGame::drawWorld() {
     for (int i = -n; i < n; i++) {
       float z = z0 + static_cast<float>(j) * tile;
       float x = x0 + static_cast<float>(i) * tile;
+      int gx = gx0 + i * sub;
+      int gz = gz0 + j * sub;
       const Color& col = ((i + j) & 1) ? snow : shade;
+      float hA = gridHeight(gx, gz);
       for (int s = 0; s < sub; s++) {
         float xA = x + seg * static_cast<float>(s);
         float xB = xA + seg;
-        line(Vec4(xA, terrainHeight(xA, z) + 0.04F, z),
-             Vec4(xB, terrainHeight(xB, z) + 0.04F, z), col);
+        float hB = gridHeight(gx + s + 1, gz);
+        line(Vec4(xA, hA + 0.04F, z), Vec4(xB, hB + 0.04F, z), col);
+        hA = hB;
       }
     }
   }
@@ -709,35 +1261,6 @@ void RacerGame::drawCubes() {
   }
 }
 
-void RacerGame::drawBoxLocal(const Vec4& origin, const Vec4& right,
-                             const Vec4& up, const Vec4& fwd, float hx,
-                             float hy, float hz, const Color& color) {
-  Vec4 cnr[8];
-  int n = 0;
-  for (int y = 0; y < 2; y++) {
-    float yy = (y == 0) ? 0.0F : hy * 2.0F;
-    for (int z = -1; z <= 1; z += 2) {
-      for (int x = -1; x <= 1; x += 2) {
-        cnr[n++] = origin + right * (hx * static_cast<float>(x)) + up * yy +
-                   fwd * (hz * static_cast<float>(z));
-      }
-    }
-  }
-  auto L = [&](int a, int b) { line(cnr[a], cnr[b], color); };
-  L(0, 1);
-  L(1, 3);
-  L(3, 2);
-  L(2, 0);
-  L(4, 5);
-  L(5, 7);
-  L(7, 6);
-  L(6, 4);
-  L(0, 4);
-  L(1, 5);
-  L(2, 6);
-  L(3, 7);
-}
-
 void RacerGame::drawWheel(const Vec4& center, const Vec4& axleIn, float spin,
                           float radius, const Color& rubber, const Color& hub) {
   Vec4 axle = axleIn;
@@ -749,7 +1272,7 @@ void RacerGame::drawWheel(const Vec4& center, const Vec4& axleIn, float spin,
   Vec4 v = axle.cross(u);
   v.normalize();
   const int N = 14;
-  const float halfW = 0.16F;
+  const float halfW = 0.137F;  // 225 mm tread
   for (int side = -1; side <= 1; side += 2) {
     Vec4 c = center + axle * (halfW * static_cast<float>(side));
     Vec4 prev;
@@ -849,13 +1372,17 @@ void RacerGame::drawWaxPips(const Vec4& head, const Vec4& right, const Vec4& up)
 }
 
 void RacerGame::drawPlayer() {
+  // First person: the camera is inside the penguin's head (or the driver's).
+  if (firstPerson && !atBench) return;
   if (inCar) {
     Vec4 fwd, right, up;
     carBasis(&fwd, &right, &up);
-    Vec4 seat(carPos.x, carPos.y + 0.2F, carPos.z);
-    seat = seat + up * 0.05F - fwd * 0.15F;
-    drawPenguin(seat, fwd, right, up);
-    drawWaxPips(seat + up * 1.7F, right, up);
+    // Seated in the left of the cab: feet on the floor pan, and the figure
+    // squashed into a sitting pose so the head stays under the roof.
+    Vec4 seat = Vec4(carPos.x, carPos.y, carPos.z) + right * kSeatX +
+                up * 0.02F + fwd * kSeatFeetZ;
+    drawPenguin(seat, fwd * 0.8F, right * 0.8F, up * 0.62F);
+    drawWaxPips(seat + up * 1.0F, right, up);
     return;
   }
   float cy = Math::cos(playerYaw);
@@ -867,84 +1394,1527 @@ void RacerGame::drawPlayer() {
   drawWaxPips(playerPos + up * 1.85F, right, up);
 }
 
-void RacerGame::drawCar() {
-  Color body(240.0F, 112.0F, 146.0F);
-  Color hood(255.0F, 214.0F, 186.0F);
-  Color cabin(168.0F, 176.0F, 232.0F);
+// ---------------------------------------------------------------------------
+// Double-wishbone corners.
+//
+// Each corner is solved in its own lateral plane: s = distance outward from
+// the car's centerline, v = height above carPos (the design wheel-centre
+// height), both along the body's right/up axes. The chassis owns two inner
+// pivots per corner, on a compact subframe at each axle, and a small shock
+// hoop on the subframe inboard of the arms. The upright (hub/knuckle) is a
+// rigid piece carrying the lower ball joint, the upper ball joint and the
+// spindle. Arm lengths and the upright length are constant: given the wheel
+// height the suspension travel asks for, the lower arm angle is found by
+// bisection, the upper ball joint by intersecting the upper arm circle with
+// the upright circle, and the spindle/wheel follow the upright. Front
+// uprights then turn by steerAngle about the kingpin axis (the line through
+// both ball joints), so the ball joints, and the arms attached to them, never
+// move with steering.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct P2 {
+  float s;
+  float v;
+};
+
+// Ute rework: the whole linkage is the previous (liked) buggy geometry scaled
+// by 0.5 about its design wheel centre and placed under the ute (wheel centre
+// at s 0.95, v 0), so every angle, the camber curve and the shock lean are
+// kept while the sizes become real-car sizes (lower arm 0.34 u = 0.28 m,
+// upper 0.26 u = 0.21 m, upright 0.43 u = 0.35 m). All chassis and upright
+// points then moved 0.07 inboard (a longer spindle) so the upright and the
+// upper ball joint sit inboard of the tyre's inner sidewall (s 0.79).
+//
+// Chassis inner pivots (fixed to the body), carried by a compact subframe at
+// each axle: a side plate per side holding the lower pivot rail and the upper
+// pivot bushings, tied across underneath. The front one carries the front
+// axle motor and diff, the rear one the rear motor / diff and the engine
+// mounts.
+// All 0.035 inboard of the El Camino set-up for the RX-8's narrower track,
+// so the arm lengths and the camber curve are unchanged.
+constexpr P2 kPivotLower{0.445F, 0.09F};
+constexpr P2 kPivotUpper{0.485F, 0.49F};
+// Design pose (wheel centre at -kStrut + kDesignSag = 0, the static sag)
+// that defines the arm lengths and the upright's shape.
+constexpr P2 kJointLower0{0.735F, -0.09F};
+constexpr P2 kJointUpper0{0.695F, 0.34F};
+constexpr P2 kWheel0{kHalfTrack, 0.0F};
+constexpr float kRailHalf = 0.25F;    // lower rail half length (legs reach 0.24)
+// The upper pivot bushings sit on two short rail stubs, kUpperGap..kUpperRail
+// fore/aft of the axle line (upper arm legs pivot at 0.077..0.154 across the
+// bench width range). The coilover passes up through the gap between them.
+constexpr float kUpperRailHalf = 0.17F;
+constexpr float kUpperGap = 0.075F;
+// Shock top: a small hoop on the subframe's upper bushing stubs, inboard of
+// the arms, so the coilover leans in at the top 12..19 deg from vertical
+// through its travel. The front hoop tops out under the hood. Checked through
+// full travel: it clears the engine (rear), both diffs, the CV shafts, the
+// upper bushing stubs and the upper arm legs at every bench width.
+constexpr float kShockTopS = 0.455F;
+constexpr float kShockTopV = 0.60F;
+// The coilover sits just inboard (toward the car's middle) of the axle line,
+// so the CV half-shaft, which runs along the axle line, passes in front of
+// (or behind) it instead of through it, and inside the upper arm's legs.
+constexpr float kShockFwd = 0.04F;
+constexpr float kShockArmT = 0.5F;    // lower mount: this far along the lower arm
+constexpr float kShockTab = 0.035F;   // bracket height above the arm axis
+constexpr float kShockBody = 0.31F;   // drawn length of the shock body
+
+struct Linkage {
+  float lowerLen, upperLen, uprightLen;
+  float wheelK, wheelN;      // wheel center in upright coords (along k, n)
+  float axleK, axleN;        // axle direction in upright coords
+  float spindleLen;          // wheel center back to the upright line
+};
+
+const Linkage& linkage() {
+  static Linkage L;
+  static bool ready = false;
+  if (ready) return L;
+  auto dist = [](P2 a, P2 b) {
+    float ds = a.s - b.s;
+    float dv = a.v - b.v;
+    return sqrtf(ds * ds + dv * dv);
+  };
+  L.lowerLen = dist(kPivotLower, kJointLower0);
+  L.upperLen = dist(kPivotUpper, kJointUpper0);
+  L.uprightLen = dist(kJointLower0, kJointUpper0);
+  // k runs up the kingpin, n is k turned 90 degrees outward.
+  float ks = (kJointUpper0.s - kJointLower0.s) / L.uprightLen;
+  float kv = (kJointUpper0.v - kJointLower0.v) / L.uprightLen;
+  float ns = kv;
+  float nv = -ks;
+  float ws = kWheel0.s - kJointLower0.s;
+  float wv = kWheel0.v - kJointLower0.v;
+  L.wheelK = ws * ks + wv * kv;
+  L.wheelN = ws * ns + wv * nv;
+  // Zero camber in the design pose: the axle is the pure lateral direction.
+  L.axleK = ks;
+  L.axleN = ns;
+  L.spindleLen = L.wheelN / L.axleN;
+  ready = true;
+  return L;
+}
+
+struct Pose2 {
+  P2 lower, upper, wheel;
+  float ks, kv;  // kingpin direction
+};
+
+// Pose for a given height of the lower ball joint above the lower pivot.
+Pose2 poseFromLowerRise(float dv) {
+  const Linkage& L = linkage();
+  Pose2 p;
+  float run = L.lowerLen * L.lowerLen - dv * dv;
+  if (run < 0.0F) run = 0.0F;
+  p.lower.s = kPivotLower.s + sqrtf(run);
+  p.lower.v = kPivotLower.v + dv;
+  // Upper joint: on the upper-arm circle and the upright circle.
+  float dx = p.lower.s - kPivotUpper.s;
+  float dy = p.lower.v - kPivotUpper.v;
+  float d = sqrtf(dx * dx + dy * dy);
+  if (d < 1.0e-4F) d = 1.0e-4F;
+  float a = (L.upperLen * L.upperLen - L.uprightLen * L.uprightLen + d * d) /
+            (2.0F * d);
+  float h2 = L.upperLen * L.upperLen - a * a;
+  float h = h2 > 0.0F ? sqrtf(h2) : 0.0F;
+  float mx = kPivotUpper.s + dx * (a / d);
+  float my = kPivotUpper.v + dy * (a / d);
+  P2 c1{mx - dy * (h / d), my + dx * (h / d)};
+  P2 c2{mx + dy * (h / d), my - dx * (h / d)};
+  p.upper = c1.v > c2.v ? c1 : c2;
+  p.ks = (p.upper.s - p.lower.s) / L.uprightLen;
+  p.kv = (p.upper.v - p.lower.v) / L.uprightLen;
+  float ns = p.kv;
+  float nv = -p.ks;
+  p.wheel.s = p.lower.s + p.ks * L.wheelK + ns * L.wheelN;
+  p.wheel.v = p.lower.v + p.kv * L.wheelK + nv * L.wheelN;
+  return p;
+}
+
+// Wheel height is monotonic in the lower arm rise over this range
+// (covers wheel heights of about -0.064 .. 0.62; travel needs -0.06 .. 0.25).
+Pose2 solveCornerPose(float wheelV) {
+  float lo = -0.25F;
+  float hi = 0.31F;
+  for (int it = 0; it < 14; it++) {
+    float mid = 0.5F * (lo + hi);
+    if (poseFromLowerRise(mid).wheel.v < wheelV) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return poseFromLowerRise(0.5F * (lo + hi));
+}
+
+Vec4 asPoint(const Vec4& p) {
+  Vec4 r(p.x, p.y, p.z, 1.0F);
+  return r;
+}
+
+// Rodrigues rotation of a direction about a unit axis.
+Vec4 rotateAbout(const Vec4& v, const Vec4& axis, float c, float s) {
+  Vec4 kxv = axis.cross(v);
+  float kd = axis.dot3(v);
+  return Vec4(v.x * c + kxv.x * s + axis.x * kd * (1.0F - c),
+              v.y * c + kxv.y * s + axis.y * kd * (1.0F - c),
+              v.z * c + kxv.z * s + axis.z * kd * (1.0F - c), 0.0F);
+}
+
+}  // namespace
+
+float RacerGame::cornerCompression(int i, const Vec4& origin, const Vec4& right,
+                                   const Vec4& up, const Vec4& fwd) const {
+  const float* wx = kWheelX;
+  const float* wz = kWheelZ;
+  float travel = corners[i].shock.travel;
+#ifdef RACER_TEST_CAR
+  // Test build: every corner sweeps its full travel, each a quarter cycle
+  // apart, so a screenshot catches droop, mid and bump at once.
+  (void)origin;
+  (void)right;
+  (void)up;
+  (void)fwd;
+  (void)wx;
+  (void)wz;
+  // Straight-on front views and the sway bar views (see testCarCamera): each
+  // rear corner moves with the front corner on its side (so it hides behind
+  // it), and the two sides run opposite each other, which twists the bars. Side view: left and right move together so the far
+  // side hides behind the near one, and the axles run opposite each other.
+  float phase = static_cast<float>(i) * 1.5707963F;
+  int view = testCarView(testClock);
+  if (view == 1 || view == 8 || view >= 16) {
+    phase = (i & 1) != 0 ? 3.1415927F : 0.0F;
+  } else if (view == 2 || view == 6) {
+    phase = i >= 2 ? 0.0F : 3.1415927F;
+  }
+  return travel * (0.5F + 0.5F * sinf(testClock * 1.3F + phase));
+#else
+  // Same rule the old wheel drawing used: at full droop the wheel centre
+  // hangs kStrut below carPos, and the tire is kept on the ground by
+  // compressing it, up to the shock's travel.
+  float x = carPos.x + Math::cos(carYaw) * wx[i] + Math::sin(carYaw) * wz[i];
+  float z = carPos.z - Math::sin(carYaw) * wx[i] + Math::cos(carYaw) * wz[i];
+  Vec4 mount = origin + right * wx[i] + fwd * wz[i];
+  float rest = mount.y - kStrut;
+  float planted = terrainHeight(x, z) + corners[i].tire.radius;
+  float uy = up.y > 0.5F ? up.y : 0.5F;
+  float c = (planted - rest) / uy;
+  if (c < 0.0F) c = 0.0F;
+  if (c > travel) c = travel;
+  return c;
+#endif
+}
+
+void RacerGame::poseCorners(const Vec4& origin, const Vec4& right,
+                            const Vec4& up, const Vec4& fwd) {
+  const Linkage& L = linkage();
+  const float* wx = kWheelX;
+  const float* wz = kWheelZ;
+  float cs = Math::cos(steerAngle);
+  float ss = Math::sin(steerAngle);
+  for (int i = 0; i < 4; i++) {
+    HubPose& h = hubs[i];
+    float sx = wx[i] > 0.0F ? 1.0F : -1.0F;
+    float inboard = wz[i] > 0.0F ? -1.0F : 1.0F;  // toward the car's middle
+    Vec4 out = right * sx;
+    Vec4 station = origin + fwd * wz[i];
+    auto at = [&](P2 p, float f) {
+      return asPoint(station + out * p.s + up * p.v + fwd * f);
+    };
+    h.compression = cornerCompression(i, origin, right, up, fwd);
+    Pose2 p = solveCornerPose(-kStrut + h.compression);
+
+    h.lowerPivot = at(kPivotLower, 0.0F);
+    h.upperPivot = at(kPivotUpper, 0.0F);
+    h.lowerJoint = at(p.lower, 0.0F);
+    h.upperJoint = at(p.upper, 0.0F);
+    h.shockTop = at(P2{kShockTopS, kShockTopV}, inboard * kShockFwd);
+
+    // Upright frame in 3D before steering.
+    Vec4 k = out * p.ks + up * p.kv;
+    Vec4 n = out * p.kv - up * p.ks;
+    Vec4 axleOut = k * L.axleK + n * L.axleN;
+    Vec4 wheelOff = k * L.wheelK + n * L.wheelN;
+    Vec4 hubF = fwd;
+    if (wz[i] > 0.0F) {
+      // Steering turns the whole upright about the kingpin. Same sign as the
+      // old drawWheel axle (positive swings the nose toward +right).
+      Vec4 kp = h.upperJoint - h.lowerJoint;
+      kp.normalize();
+      axleOut = rotateAbout(axleOut, kp, cs, ss);
+      wheelOff = rotateAbout(wheelOff, kp, cs, ss);
+      hubF = rotateAbout(hubF, kp, cs, ss);
+    }
+    axleOut.normalize();
+    hubF.normalize();
+    h.hubFwd = hubF;
+    h.wheel = asPoint(h.lowerJoint + wheelOff);
+    h.spindleRoot = asPoint(h.wheel - axleOut * L.spindleLen);
+    h.axle = axleOut * sx;
+    // Coilover lower mount: a bracket at the middle of the lower arm. It is
+    // solved with the arm, so it exists (and follows travel) whether or not a
+    // lower arm part is fitted, and steering never moves it.
+    {
+      float ds = p.lower.s - kPivotLower.s;
+      float dv = p.lower.v - kPivotLower.v;
+      float len = sqrtf(ds * ds + dv * dv);
+      Vec4 nrm = out * (-dv / len) + up * (ds / len);  // arm's up, in-plane
+      h.armNormal = nrm;
+      h.shockMount =
+          asPoint(h.lowerPivot + (h.lowerJoint - h.lowerPivot) * kShockArmT +
+                  fwd * (inboard * kShockFwd));
+      h.shockEye = asPoint(h.shockMount + nrm * kShockTab);
+    }
+  }
+}
+
+void RacerGame::drawShock(const Vec4& top, const Vec4& eye, const Vec4& side) {
+  Color can(120.0F, 84.0F, 150.0F);
+  Color shaft(236.0F, 226.0F, 240.0F);
+  Color coil(110.0F, 210.0F, 200.0F);
+  Vec4 axis = eye - top;
+  float len = axis.length();
+  if (len < 0.05F) return;
+  axis = axis / len;
+  Vec4 a = side.cross(axis);
+  a.normalize();
+  Vec4 b = axis.cross(a);
+  b.normalize();
+  float bodyLen = kShockBody < len - 0.04F ? kShockBody : len - 0.04F;
+  Vec4 bodyEnd = asPoint(top + axis * bodyLen);
+  const float r = 0.022F;
+  line(asPoint(top + a * r), asPoint(bodyEnd + a * r), can);
+  line(asPoint(top - a * r), asPoint(bodyEnd - a * r), can);
+  line(asPoint(top + b * r), asPoint(bodyEnd + b * r), can);
+  line(asPoint(top - b * r), asPoint(bodyEnd - b * r), can);
+  line(asPoint(bodyEnd - a * r), asPoint(bodyEnd + a * r), can);
+  line(top, asPoint(bodyEnd), shaft);
+  line(asPoint(bodyEnd), eye, shaft);
+  // Spring between the upper seat and the eye; it squeezes with travel.
+  Vec4 s0 = asPoint(top + axis * 0.05F);
+  Vec4 s1 = asPoint(eye - axis * 0.05F);
+  const int turns = 6;
+  const int steps = turns * 4;
+  const float cr = 0.026F;
+  Vec4 prev = asPoint(s0 + a * cr);
+  for (int i = 1; i <= steps; i++) {
+    float t = static_cast<float>(i) / static_cast<float>(steps);
+    float ang = t * static_cast<float>(turns) * Math::PI * 2.0F;
+    Vec4 c = s0 + (s1 - s0) * t;
+    Vec4 p = asPoint(c + a * (Math::cos(ang) * cr) + b * (Math::sin(ang) * cr));
+    line(prev, p, coil);
+    prev = p;
+  }
+  // Eyes.
+  line(asPoint(top - side * 0.03F), asPoint(top + side * 0.03F), shaft);
+  line(asPoint(eye - side * 0.03F), asPoint(eye + side * 0.03F), shaft);
+}
+
+void RacerGame::drawCorner(int i, const Vec4& origin, const Vec4& right,
+                           const Vec4& up, const Vec4& fwd) {
+  const float* wx = kWheelX;
+  const float* wz = kWheelZ;
+  Color frame(78.0F, 48.0F, 104.0F);
+  Color upright(255.0F, 228.0F, 196.0F);
+  Color joint(255.0F, 255.0F, 255.0F);
   Color rubber(48.0F, 32.0F, 64.0F);
-  Color hubc(255.0F, 228.0F, 196.0F);
-  Color bar(78.0F, 48.0F, 104.0F);
+  const HubPose& h = hubs[i];
+  float sx = wx[i] > 0.0F ? 1.0F : -1.0F;
+  Vec4 out = right * sx;
+  Vec4 station = origin + fwd * wz[i];
+  auto at = [&](float s, float v, float f) {
+    return asPoint(station + out * s + up * v + fwd * f);
+  };
+
+  // Subframe, this side: the lower pivot rail, the two upper bushing stubs
+  // (the coilover goes up between them) and the plate edges joining them.
+  // The +x side also draws the cross-ties. Underneath, the tie at the end
+  // the axle motor and its hoses pass (front subframe: back end; rear
+  // subframe: front end) dips into a U under them. Across the top only the front subframe is
+  // tied; the rear one has the engine's crankcase between its stubs and is
+  // tied by the engine mounts instead (drawDrivetrain).
+  bool front = wz[i] > 0.0F;
+  for (int e = -1; e <= 1; e += 2) {
+    float fe = static_cast<float>(e);
+    float fu = kUpperRailHalf * fe;
+    float fl = kRailHalf * fe;
+    Vec4 upperEnd = at(kPivotUpper.s, kPivotUpper.v, fu);
+    line(at(kPivotUpper.s, kPivotUpper.v, kUpperGap * fe), upperEnd, frame);
+    line(upperEnd, at(kPivotLower.s, kPivotLower.v, fl), frame);
+    if (sx > 0.0F) {
+      bool shaftEnd = front ? e < 0 : e > 0;
+      if (shaftEnd) {
+        const float us = 0.30F;
+        const float uv = -0.08F;
+        line(at(kPivotLower.s, kPivotLower.v, fl), at(us, uv, fl), frame);
+        line(at(us, uv, fl), at(-us, uv, fl), frame);
+        line(at(-us, uv, fl), at(-kPivotLower.s, kPivotLower.v, fl), frame);
+      } else {
+        line(at(kPivotLower.s, kPivotLower.v, fl),
+             at(-kPivotLower.s, kPivotLower.v, fl), frame);
+      }
+      if (front) line(upperEnd, at(-kPivotUpper.s, kPivotUpper.v, fu), frame);
+    }
+  }
+  line(at(kPivotLower.s, kPivotLower.v, -kRailHalf),
+       at(kPivotLower.s, kPivotLower.v, kRailHalf), frame);
+  // Shock hoop: a small cap over the coilover top on four legs down to the
+  // outer ends of the upper bushing stubs.
+  {
+    float towerF = (front ? -1.0F : 1.0F) * kShockFwd;
+    const float cap = 0.04F;
+    Vec4 c[4];
+    for (int k = 0; k < 4; k++) {
+      float ds = (k == 0 || k == 3) ? -1.0F : 1.0F;
+      float df = (k < 2) ? -1.0F : 1.0F;
+      c[k] = at(kShockTopS + ds * cap, kShockTopV, towerF + df * cap);
+    }
+    for (int k = 0; k < 4; k++) {
+      float df = (k < 2) ? -1.0F : 1.0F;
+      line(c[k], c[(k + 1) & 3], frame);
+      line(c[k], at(kPivotUpper.s, kPivotUpper.v, df * kUpperRailHalf), frame);
+    }
+  }
+
+  // Upright: a narrow plate between the ball joints, turned with steering.
+  Vec4 hf = h.hubFwd * 0.035F;
+  line(asPoint(h.lowerJoint + hf), asPoint(h.upperJoint + hf), upright);
+  line(asPoint(h.lowerJoint - hf), asPoint(h.upperJoint - hf), upright);
+  line(asPoint(h.lowerJoint - hf), asPoint(h.lowerJoint + hf), upright);
+  line(asPoint(h.upperJoint - hf), asPoint(h.upperJoint + hf), upright);
+  line(h.lowerJoint, h.upperJoint, upright);
+  // Ball joints: small stars that the arms end on.
+  const float j = 0.045F;
+  const Vec4* joints[2] = {&h.lowerJoint, &h.upperJoint};
+  for (int b = 0; b < 2; b++) {
+    const Vec4& p = *joints[b];
+    line(asPoint(p - up * j), asPoint(p + up * j), joint);
+    line(asPoint(p - out * j), asPoint(p + out * j), joint);
+    line(asPoint(p - fwd * j), asPoint(p + fwd * j), joint);
+  }
+  // Spindle from the upright out to the wheel center, with a hub flange.
+  Vec4 ax = h.axle * sx;  // outward
+  line(h.spindleRoot, h.wheel, upright);
+  {
+    Vec4 u = h.hubFwd;
+    Vec4 w = ax.cross(u);
+    w.normalize();
+    Vec4 fc = h.spindleRoot + ax * 0.03F;
+    Vec4 prev;
+    for (int s = 0; s <= 6; s++) {
+      float a = static_cast<float>(s % 6) * (Math::PI / 3.0F);
+      Vec4 p = asPoint(fc + u * (Math::cos(a) * 0.08F) + w * (Math::sin(a) * 0.08F));
+      if (s > 0) line(prev, p, upright);
+      prev = p;
+    }
+  }
+  // Coilover bracket on the middle of the lower arm: a cross-tube between the
+  // A-arm legs with two ears up to the shock eye. Without a fitted lower arm
+  // the shock still hangs on the bracket, and a dashed guide shows where the
+  // arm goes, so the bare chassis reads as "arm missing" rather than broken.
+  {
+    Color tab(255.0F, 236.0F, 214.0F);
+    int fitted = -1;
+    for (int m = 0; m < mountCount; m++) {
+      if (mounts[m].socket == i) fitted = m;
+    }
+    float tweak = fitted >= 0 ? mounts[fitted].part.tweak : 1.0F;
+    if (tweak < 0.5F) tweak = 1.0F;
+    // Half-way along, the legs are half as far apart as at the pivots.
+    float legHalf = 0.17F * tweak * (1.0F - kShockArmT);
+    const float ear = 0.03F;
+    // The cross-tube spans the legs at the arm's middle; the shock eye sits
+    // on it, a little inboard of the axle line.
+    Vec4 armMid = h.shockMount - fwd * ((wz[i] > 0.0F ? -1.0F : 1.0F) * kShockFwd);
+    line(asPoint(armMid - fwd * legHalf), asPoint(armMid + fwd * legHalf), tab);
+    line(asPoint(h.shockMount - fwd * ear), asPoint(h.shockEye - fwd * ear), tab);
+    line(asPoint(h.shockMount + fwd * ear), asPoint(h.shockEye + fwd * ear), tab);
+    line(asPoint(h.shockEye - fwd * ear), asPoint(h.shockEye + fwd * ear), tab);
+    if (fitted < 0) {
+      for (int d = 0; d < 8; d += 2) {
+        Vec4 a = h.lowerPivot + (h.lowerJoint - h.lowerPivot) * (d / 8.0F);
+        Vec4 b = h.lowerPivot + (h.lowerJoint - h.lowerPivot) * ((d + 1) / 8.0F);
+        line(asPoint(a), asPoint(b), frame);
+      }
+    }
+  }
+  // Steering arm on the front uprights.
+  Vec4 kp = h.upperJoint - h.lowerJoint;
+  if (wz[i] > 0.0F) {
+    Vec4 armRoot = asPoint(h.lowerJoint + kp * 0.4F);
+    line(armRoot, asPoint(armRoot + h.hubFwd * 0.15F - ax * 0.05F), upright);
+  }
+  drawShock(h.shockTop, h.shockEye, fwd);
+
+  drawWheel(h.wheel, h.axle, wheelSpin, corners[i].tire.radius, rubber,
+            upright);
+}
+
+// ---------------------------------------------------------------------------
+// Drivetrain mock-up, all fixed to the chassis. Car-local coordinates:
+// x = right, y = up from carPos (the design wheel-centre height), z = forward
+// (front axle at kAxleFrontZ = +1.47, rear axle at kAxleRearZ = -1.824).
+//
+// Reverse-mounted V8 in the bed: the engine is turned 180 deg, so its pulley
+// end faces the tailgate and its flywheel end faces forward, with a firewall
+// gap behind the cab's back wall. Most of the block sits ahead of the rear
+// axle, its rear quarter over it (mid / rear layout, like a reversed
+// Countach-style installation). It is dry-sumped: a shallow pan lets the
+// crank sit 0.08 lower than the old wet-sump installation while still
+// clearing the rear diff, a belt-driven multi-stage pump hangs on the right
+// side of the block and a tall remote oil tank stands behind the cab wall.
+// The radiator, engine oil cooler and hydraulic loop cooler sit in a
+// laid-back stack under the hood; the hydraulic case drain coolers in side
+// pods ahead of the rear wheels (racer_cooling.hpp).
+//
+// Hydrostatic drive (racer_systems.hpp): no clutch, gearbox, transfer case
+// or driveshafts. An SAE adapter on the block face carries a variable-
+// displacement axial-piston pump on the crank axis; its A/B ports feed both
+// axle motors in parallel through high-pressure hoses run down the old
+// driveshaft tunnel. Each axle motor is bolted to the pinion of a compact
+// open diff in the old diff housing (the front one on the front subframe,
+// the rear one on the rear subframe), whose outputs drive the CV half-shafts
+// to each hub's axle stub, which sits on the kingpin axis, so they follow
+// travel and steering without stretching more than a plunging CV would. A
+// reservoir sits above the pump behind the cab wall, the electric charge
+// pump and filter under it. The pulley end carries a serpentine belt to the
+// generator and the dry-sump pump; the coolant pump is electric. The battery
+// and distribution box live under the rear of the bench seat.
+// ---------------------------------------------------------------------------
+namespace {
+// Engine placement. The V8 is drawn in its own frame (the old front-engine
+// drawing's coordinates: crank at y -0.45, block face at z 0.50, pulleys at
+// z ~1.38) and mapped into the car turned 180 deg about the vertical.
+constexpr float kEngOldCrankY = -0.45F;
+// Dry sump: the shallow pan (0.06 deep instead of the 0.18 wet sump) lets
+// the crank drop from 0.60 to 0.52 (6.6 cm lower CG for the engine) with the
+// pan still 0.10 above the rear diff (the wet sump cleared it by 0.06).
+constexpr float kCrankY = 0.52F;       // crank centreline height
+// The cab sits 0.35 further forward than the El Camino layout and the
+// powertrain 0.29, leaving room between the cab back wall and the block face
+// for the pump adapter, the hydraulic pump and its reservoir, and putting
+// most of the block ahead of the rear axle.
+constexpr float kEngFace = -1.19F;     // block / adapter face (car z)
+constexpr float kFrontAxleZ = kAxleFrontZ;
+constexpr float kRearAxleZ = kAxleRearZ;
+constexpr float kFrontMountZ = -1.27F;  // front engine mounts (frame rail)
+
+// Remote oil tank: a tall cylinder behind the cab's back wall, right of the
+// hydraulic pump and ahead of the right cylinder head, cradled on the frame
+// rail.
+constexpr float kOilTankX = 0.40F;
+constexpr float kOilTankZ = -0.95F;
+constexpr float kOilTankR = 0.10F;
+constexpr float kOilTankY0 = 0.30F;
+constexpr float kOilTankY1 = 0.92F;
+
+// Every fluid circuit (engine oil, coolant, hydraulic loop, charge, case
+// drains), its cooler and its pipes live in racer_cooling.hpp, the pumps,
+// motors, belt, battery and wiring in racer_systems.hpp; the engine-side
+// ends there assume this crank height.
+static_assert(kCrankY == Cooling::kLayoutCrankY,
+              "re-route the racer_cooling.hpp engine pipe ends");
+}  // namespace
+
+void RacerGame::drawDrivetrain(const Vec4& origin, const Vec4& right,
+                               const Vec4& up, const Vec4& fwd) {
+  Color iron(150.0F, 120.0F, 190.0F);
+  Color alloy(236.0F, 214.0F, 236.0F);
+  Color cover(255.0F, 120.0F, 150.0F);
+  Color pipe(214.0F, 150.0F, 120.0F);
+  Color drive(120.0F, 96.0F, 160.0F);
+  Color joint(255.0F, 255.0F, 255.0F);
+  Color frame(78.0F, 48.0F, 104.0F);
+  Color water(130.0F, 200.0F, 230.0F);
+  auto P = [&](float x, float y, float z) {
+    return asPoint(origin + right * x + up * y + fwd * z);
+  };
+  // Engine frame -> car: turned 180 deg (x and z flip), lifted to kCrankY,
+  // block face moved to kEngFace.
+  auto E = [&](float x, float y, float z) {
+    return P(-x, y - kEngOldCrankY + kCrankY, kEngFace - (z - 0.50F));
+  };
+  Vec4 eR = right * -1.0F;  // engine-frame right / forward in car space
+  Vec4 eF = fwd * -1.0F;
+  // Box spanned by a center and three local half-axes, in car or engine
+  // coordinates.
+  auto obox = [&](bool eng, float cx, float cy, float cz, float ax, float ay,
+                  float bx, float by, float hz, const Color& c) {
+    Vec4 q[8];
+    int n = 0;
+    for (int zz = -1; zz <= 1; zz += 2) {
+      for (int bb = -1; bb <= 1; bb += 2) {
+        for (int aa = -1; aa <= 1; aa += 2) {
+          float x = cx + ax * aa + bx * bb;
+          float y = cy + ay * aa + by * bb;
+          float z = cz + hz * zz;
+          q[n++] = eng ? E(x, y, z) : P(x, y, z);
+        }
+      }
+    }
+    const int e[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7},
+                          {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (int k = 0; k < 12; k++) line(q[e[k][0]], q[e[k][1]], c);
+  };
+  auto boxAny = [&](bool eng, float x0, float x1, float y0, float y1,
+                    float z0, float z1, const Color& c) {
+    obox(eng, 0.5F * (x0 + x1), 0.5F * (y0 + y1), 0.5F * (z0 + z1),
+         0.5F * (x1 - x0), 0.0F, 0.0F, 0.5F * (y1 - y0), 0.5F * (z1 - z0), c);
+  };
+  auto box = [&](float x0, float x1, float y0, float y1, float z0, float z1,
+                 const Color& c) { boxAny(false, x0, x1, y0, y1, z0, z1, c); };
+  // Box from a centre and three half-axis vectors (any orientation).
+  auto gbox = [&](const Vec4& c, const Vec4& a, const Vec4& b, const Vec4& d,
+                  const Color& col) {
+    Vec4 q[8];
+    for (int k = 0; k < 8; k++) {
+      q[k] = asPoint(c + a * ((k & 1) ? 1.0F : -1.0F) +
+                     b * ((k & 2) ? 1.0F : -1.0F) +
+                     d * ((k & 4) ? 1.0F : -1.0F));
+    }
+    const int e[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7},
+                          {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (int k = 0; k < 12; k++) line(q[e[k][0]], q[e[k][1]], col);
+  };
+  // Ring around a center in the plane of two car-local unit directions.
+  auto ring = [&](const Vec4& c, const Vec4& u, const Vec4& v, float r, int n,
+                  const Color& col) {
+    Vec4 prev;
+    for (int k = 0; k <= n; k++) {
+      float a = static_cast<float>(k % n) * (Math::PI * 2.0F / n);
+      Vec4 p = asPoint(c + u * (Math::cos(a) * r) + v * (Math::sin(a) * r));
+      if (k > 0) line(prev, p, col);
+      prev = p;
+    }
+  };
+  // Shaft with a joint cross at each end (drawn across the shaft) and a tick
+  // that turns with the shaft.
+  auto shaft = [&](const Vec4& a, const Vec4& b, float spin, float jr) {
+    line(a, b, drive);
+    Vec4 d = b - a;
+    d.normalize();
+    Vec4 t = d.cross(fwd);
+    if (t.length() < 0.2F) t = d.cross(up);
+    t.normalize();
+    Vec4 w = d.cross(t);
+    w.normalize();
+    for (int e = 0; e < 2; e++) {
+      const Vec4& p = e == 0 ? a : b;
+      line(asPoint(p - t * jr), asPoint(p + t * jr), joint);
+      line(asPoint(p - w * jr), asPoint(p + w * jr), joint);
+    }
+    Vec4 m = a + (b - a) * 0.5F;
+    Vec4 tick = t * (Math::cos(spin) * 0.07F) + w * (Math::sin(spin) * 0.07F);
+    line(asPoint(m - tick), asPoint(m + tick), alloy);
+  };
+  // Cylinder between two car-local table points: rings along it and four
+  // lines down its length.
+  auto cyl = [&](const float* a, const float* b, float r, int n, int rings,
+                 const Color& col) {
+    Vec4 ax = right * (b[0] - a[0]) + up * (b[1] - a[1]) + fwd * (b[2] - a[2]);
+    Vec4 d = ax;
+    d.normalize();
+    Vec4 u = d.cross(up);
+    if (u.length() < 0.2F) u = d.cross(right);
+    u.normalize();
+    Vec4 v = d.cross(u);
+    v.normalize();
+    Vec4 c0 = P(a[0], a[1], a[2]);
+    for (int k = 0; k < rings; k++) {
+      float t = static_cast<float>(k) / static_cast<float>(rings - 1);
+      ring(asPoint(c0 + ax * t), u, v, r, n, col);
+    }
+    for (int k = 0; k < 4; k++) {
+      float ang = static_cast<float>(k) * (Math::PI * 0.5F) + 0.39F;
+      Vec4 o = u * (Math::cos(ang) * r) + v * (Math::sin(ang) * r);
+      line(asPoint(c0 + o), asPoint(c0 + ax + o), col);
+    }
+  };
+  // Box from table lo / hi corners.
+  auto boxT = [&](const float* lo, const float* hi, const Color& c) {
+    box(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], c);
+  };
+  // Systems colours: hydraulic pump / motor cases, electrics.
+  Color hydCase(190.0F, 160.0F, 255.0F);
+  Color elec(120.0F, 255.0F, 170.0F);
+  Color ground(170.0F, 170.0F, 170.0F);
+  Color battC(240.0F, 240.0F, 130.0F);
+
+  // --- V8 engine (engine frame): block z 0.50..1.32, crank on its
+  // centreline. In the car: block z -1.19..-2.01, crank at y 0.52.
+  boxAny(true, -0.24F, 0.24F, -0.62F, -0.30F, 0.50F, 1.32F, iron);  // crankcase
+  // Shallow dry-sump pan (0.06 deep, three scavenge pickups on its right).
+  boxAny(true, -0.20F, 0.20F, -0.68F, -0.62F, 0.60F, 1.25F, iron);
+  const float c45 = 0.7071F;
+  for (int side = -1; side <= 1; side += 2) {
+    float sx = static_cast<float>(side);
+    float dx = sx * c45, dy = c45;        // bank axis (up and out at 45 deg)
+    float ex = c45, ey = -sx * c45;       // across the bank
+    if (side < 0) {
+      ex = c45;
+      ey = c45;
+    }
+    float rx = sx * 0.08F, ry = -0.30F;   // bank root on the block deck
+    // Cylinder bank + head: 0.32 along the bank axis, 0.20 across.
+    obox(true, rx + dx * 0.16F, ry + dy * 0.16F, 0.91F, dx * 0.16F,
+         dy * 0.16F, ex * 0.10F, ey * 0.10F, 0.39F, iron);
+    // Valve cover on top of the head.
+    obox(true, rx + dx * 0.35F, ry + dy * 0.35F, 0.91F, dx * 0.03F,
+         dy * 0.03F, ex * 0.085F, ey * 0.085F, 0.36F, cover);
+    // Four bores per bank (one bank staggered like a real V8), with a plug
+    // lead out of the head's outer face.
+    float stagger = side > 0 ? 0.05F : 0.0F;
+    Vec4 axisU = eR * ex + up * ey;
+    float ox = side > 0 ? ex : -ex;       // outward-across direction
+    float oy = side > 0 ? ey : -ey;
+    // Collector just behind the pulley (rear) end of each bank, low and
+    // inboard of the rear subframe's bushing stubs and coilover hoop.
+    Vec4 coll = P(-sx * 0.27F, 0.48F, -2.10F);
+    for (int c = 0; c < 4; c++) {
+      float z = 0.60F + stagger + 0.18F * static_cast<float>(c);
+      ring(E(rx + dx * 0.16F, ry + dy * 0.16F, z), axisU, eF, 0.07F, 4, alloy);
+      Vec4 plug =
+          E(rx + dx * 0.28F + ox * 0.10F, ry + dy * 0.28F + oy * 0.10F, z);
+      line(plug, asPoint(plug + eR * (sx * 0.06F) + up * 0.02F), cover);
+      // Header primary from the exhaust port back to the collector.
+      line(E(rx + dx * 0.24F + ox * 0.10F, ry + dy * 0.24F + oy * 0.10F, z),
+           coll, pipe);
+    }
+    // Downpipe behind the rear subframe, then under the bed floor (outboard
+    // of the frame rail) to a tailpipe under the rear bumper.
+    Vec4 bend = P(-sx * 0.52F, 0.22F, -2.20F);  // over the frame rail
+    Vec4 dn = P(-sx * 0.60F, -0.10F, -2.40F);
+    line(coll, bend, pipe);
+    line(bend, dn, pipe);
+    line(dn, P(-sx * 0.60F, -0.10F, -2.92F), pipe);
+    // Engine mounts, both well ahead of the coilover: crankcase side out to
+    // a post standing on the frame rail, one at the rear subframe's front
+    // corner and one near the bellhousing face. Each has a rubber pad.
+    for (int m = 0; m < 2; m++) {
+      float mz = m == 0 ? kRearAxleZ + kRailHalf : kFrontMountZ;
+      Vec4 mBlock = P(sx * 0.24F, kCrankY - 0.10F, mz);
+      Vec4 mRail = P(sx * kPivotLower.s, kCrankY - 0.10F, mz);
+      line(mBlock, mRail, frame);
+      line(mRail, P(sx * kPivotLower.s, kPivotLower.v, mz), frame);  // post
+      Vec4 pad = mBlock + (mRail - mBlock) * 0.5F;
+      line(asPoint(pad - up * 0.04F), asPoint(pad + up * 0.04F), alloy);
+    }
+  }
+  // Intake manifold in the valley, carb and air cleaner on top (its lid sits
+  // just under the cab roof line).
+  boxAny(true, -0.11F, 0.11F, -0.22F, 0.02F, 0.56F, 1.26F, alloy);
+  ring(E(0.0F, 0.10F, 0.91F), right, fwd, 0.15F, 8, cover);
+  line(E(0.0F, 0.02F, 0.91F), E(0.0F, 0.10F, 0.91F), cover);  // stud
+  // --- Accessory drive on the pulley end (facing the tailgate), from the
+  // Systems tables: one serpentine belt, crank -> tensioner (on the belt's
+  // back) -> generator -> idler -> dry-sump pump. The coolant pump is
+  // electric, so there is no water pump pulley.
+  {
+    const float bz = Systems::kBeltPlaneZ;
+    const Systems::Pulley* pu = Systems::kPulleys;
+    for (int k = 0; k < Systems::kPulleyCount; k++) {
+      ring(P(pu[k].x, pu[k].y, bz), right, up, pu[k].radius,
+           pu[k].radius > 0.05F ? 8 : 6, alloy);
+    }
+    Color belt(30.0F, 30.0F, 40.0F);  // black rubber
+    Vec4 prev = P(Systems::kBeltPath[0][0], Systems::kBeltPath[0][1], bz);
+    for (int k = 1; k < Systems::kBeltPathCount; k++) {
+      Vec4 q = P(Systems::kBeltPath[k][0], Systems::kBeltPath[k][1], bz);
+      line(prev, q, belt);
+      prev = q;
+    }
+    // Crank snout, tensioner arm and idler bracket back to the block's end
+    // face (z -2.01, crankcase bottom y 0.35).
+    const Systems::Pulley& cr = pu[Systems::kPulleyCrank];
+    line(P(cr.x, cr.y, -2.01F), P(cr.x, cr.y, bz), drive);
+    const Systems::Pulley& tn = pu[Systems::kPulleyTensioner];
+    line(P(tn.x, tn.y, bz), P(-0.13F, 0.33F, bz), frame);
+    line(P(-0.13F, 0.33F, bz), P(-0.13F, 0.36F, -2.01F), frame);
+    const Systems::Pulley& id = pu[Systems::kPulleyIdler];
+    line(P(id.x, id.y, bz), P(id.x, 0.36F, -2.01F), frame);
+    // Generator behind the belt plane, hung off the block's end face.
+    const Systems::Generator& g = Systems::kGenerator;
+    cyl(g.p0, g.p1, g.radius, 8, 3, alloy);
+    line(P(g.p0[0], g.p0[1], g.p0[2]), P(g.p0[0], g.p0[1], bz), drive);
+    line(P(g.p0[0], g.p0[1] + g.radius, g.p0[2]), P(-0.20F, 0.36F, -2.01F),
+         frame);
+    line(P(g.p1[0], g.p1[1] + g.radius, g.p1[2]), P(-0.20F, 0.36F, -2.01F),
+         frame);
+  }
+  // --- Dry sump. Pump body on the right of the block under the crankcase
+  // rail: pressure stage at the front, three scavenge stages behind it,
+  // driven by the serpentine belt.
+  {
+    const Systems::Pump& dsp = Systems::kPumps[Systems::kPumpDrySump];
+    const float px = dsp.p0[0], py = dsp.p0[1], pr = dsp.radius;
+    const float pz0 = dsp.p0[2], pz1 = dsp.p1[2];
+    Color stage(255.0F, 200.0F, 80.0F);
+    const float zs[5] = {pz0, -1.50F, -1.67F, -1.84F, pz1};
+    for (int k = 0; k < 5; k++) {
+      ring(P(px, py, zs[k]), right, up, pr, 6, k <= 1 ? stage : alloy);
+    }
+    for (int k = 0; k < 4; k++) {
+      float a = static_cast<float>(k) * (Math::PI * 0.5F) + 0.4F;
+      float ox = Math::cos(a) * pr, oy = Math::sin(a) * pr;
+      line(P(px + ox, py + oy, pz0), P(px + ox, py + oy, pz1), alloy);
+    }
+    // Brackets up to the crankcase rail.
+    for (int k = 0; k < 2; k++) {
+      float z = k == 0 ? -1.45F : -1.90F;
+      line(P(0.30F, py + 0.05F, z), P(0.24F, kCrankY - 0.15F, z), frame);
+    }
+    // Drive shaft back to its pulley on the serpentine belt.
+    line(P(px, py, pz1), P(px, py, Systems::kBeltPlaneZ), drive);
+  }
+  // Fluid colours: return (toward the cooler / tank) darker, supply (back
+  // to the component) brighter, vents grey.
+  Color oilRet(220.0F, 130.0F, 40.0F);
+  Color oilSup(255.0F, 210.0F, 70.0F);
+  Color coolRet(240.0F, 150.0F, 150.0F);
+  Color hydSup(255.0F, 100.0F, 70.0F);   // HP side / charge feed
+  Color hydRet(200.0F, 120.0F, 255.0F);  // LP side / drains / cooler loop
+  Color vent(190.0F, 190.0F, 190.0F);
+
+  // --- Remote tanks behind the cab wall, each strapped to it: the engine oil
+  // tank (right) and the coolant expansion tank (left, the cooling system's
+  // high point). Filler caps on top.
+  auto tank = [&](float x, float z, float r, float y0, float y1, int rings,
+                  const Color& col) {
+    for (int k = 0; k < rings; k++) {
+      float y = y0 + (y1 - y0) * static_cast<float>(k) /
+                         static_cast<float>(rings - 1);
+      ring(P(x, y, z), right, fwd, r, 8, col);
+    }
+    for (int k = 0; k < 4; k++) {
+      float a = static_cast<float>(k) * (Math::PI * 0.5F) + 0.39F;
+      float ox = Math::cos(a) * r, oz = Math::sin(a) * r;
+      line(P(x + ox, y0, z + oz), P(x + ox, y1, z + oz), col);
+    }
+    ring(P(x, y1 + 0.03F, z), right, fwd, 0.035F, 4, cover);
+    // Straps forward to the cab back wall (z -0.75).
+    float face = z + sqrtf(r * r - 0.05F * 0.05F);
+    for (int k = 0; k < 2; k++) {
+      float y = k == 0 ? 0.50F : 0.72F;
+      line(P(x - 0.05F, y, face), P(x - 0.05F, y, -0.75F), frame);
+      line(P(x + 0.05F, y, face), P(x + 0.05F, y, -0.75F), frame);
+    }
+  };
+  tank(kOilTankX, kOilTankZ, kOilTankR, kOilTankY0, kOilTankY1, 3, alloy);
+  tank(Cooling::kExpTankX, Cooling::kExpTankZ, Cooling::kExpTankR,
+       Cooling::kExpTankY0, Cooling::kExpTankY1, 2, water);
+
+  // --- Front cooling stack under the hood, laid back to follow it: the
+  // radiator (with end tanks), the engine oil cooler and hydraulic cooler
+  // on its upstream face, two puller fans in a shroud underneath. The grille
+  // is ducted to the stack and sealed to the hood behind it, so air goes down
+  // through the cores and out under them to the hood extractor vent.
+  {
+    using Cooling::kStackDirY;
+    using Cooling::kStackDirZ;
+    using Cooling::kStackNrmY;
+    using Cooling::kStackNrmZ;
+    using Cooling::kStackLen;
+    Vec4 sDir = up * kStackDirY + fwd * kStackDirZ;
+    Vec4 sNrm = up * kStackNrmY + fwd * kStackNrmZ;
+    auto S = [&](float x, float s, float n) {
+      return P(x, Cooling::kStackY0 + kStackDirY * s + kStackNrmY * n,
+               Cooling::kStackZ0 + kStackDirZ * s + kStackNrmZ * n);
+    };
+    const float hl = kStackLen * 0.5F;
+    const float rw = Cooling::kRadHalfW;
+    const float tx = Cooling::kRadTankX;
+    gbox(S(0.0F, hl, 0.0F), right * rw, sDir * hl,
+         sNrm * (Cooling::kRadDepth * 0.5F), water);
+    for (int side = -1; side <= 1; side += 2) {
+      float sx = static_cast<float>(side);
+      gbox(S(sx * 0.5F * (rw + tx), hl, 0.0F), right * (0.5F * (tx - rw)),
+           sDir * hl, sNrm * (Cooling::kRadDepth * 0.6F), water);
+    }
+    for (int k = -2; k <= 2; k++) {
+      if (k == 0) continue;
+      float x = 0.14F * static_cast<float>(k);
+      line(S(x, 0.0F, 0.0F), S(x, kStackLen, 0.0F), water);  // fins
+    }
+    auto core = [&](const float* c, const Color& col) {
+      float cx = 0.5F * (c[0] + c[1]);
+      gbox(S(cx, 0.5F * (c[2] + c[3]), c[4]), right * (0.5F * (c[1] - c[0])),
+           sDir * (0.5F * (c[3] - c[2])), sNrm * (0.5F * c[5]), col);
+      line(S(cx, c[2], c[4]), S(cx, c[3], c[4]), col);
+    };
+    core(Cooling::kOilCoolerCore, oilSup);
+    core(Cooling::kHydCoolerCore, hydRet);
+    // Puller fans and their shroud under the radiator.
+    const float fr = Cooling::kStackFanR;
+    for (int side = -1; side <= 1; side += 2) {
+      float sx = static_cast<float>(side);
+      Vec4 fc = S(sx * Cooling::kStackFanX, Cooling::kStackFanS,
+                  Cooling::kStackFanN);
+      ring(fc, right, sDir, fr, 8, alloy);
+      float a = wheelSpin * 1.7F;
+      Vec4 b0 = right * (Math::cos(a) * fr) + sDir * (Math::sin(a) * fr);
+      Vec4 b1 = right * (-Math::sin(a) * fr) + sDir * (Math::cos(a) * fr);
+      line(asPoint(fc - b0), asPoint(fc + b0), alloy);
+      line(asPoint(fc - b1), asPoint(fc + b1), alloy);
+    }
+    {
+      const float sn = -0.05F;
+      Vec4 c0 = S(-rw, 0.02F, sn), c1 = S(rw, 0.02F, sn);
+      Vec4 c2 = S(rw, kStackLen - 0.02F, sn);
+      Vec4 c3 = S(-rw, kStackLen - 0.02F, sn);
+      line(c0, c1, frame);
+      line(c1, c2, frame);
+      line(c2, c3, frame);
+      line(c3, c0, frame);
+    }
+    // Grille duct: floor to the stack's front edge, side walls up to the
+    // seal between the stack's rear edge and the hood.
+    const float sealY = 0.67F;
+    Vec4 seal[2];
+    for (int side = -1; side <= 1; side += 2) {
+      float sx = static_cast<float>(side);
+      Vec4 rear = S(sx * tx, kStackLen, Cooling::kRadDepth * 0.5F);
+      Vec4 sealTop = P(sx * tx, sealY,
+                       Cooling::kStackZ0 + kStackDirZ * kStackLen +
+                           kStackNrmZ * Cooling::kRadDepth * 0.5F);
+      seal[side > 0 ? 1 : 0] = sealTop;
+      line(rear, sealTop, frame);
+      line(P(sx * 0.46F, 0.20F, 2.41F),
+           S(sx * tx, 0.0F, Cooling::kRadDepth * 0.5F), frame);
+      line(P(sx * 0.46F, 0.54F, 2.41F), sealTop, frame);
+    }
+    line(seal[0], seal[1], frame);
+  }
+
+  // --- Side pods ahead of the rear wheels: upright cores angled to face
+  // their scoop, each with a fan behind it. Right pod: front motor case
+  // drain cooler over the pump case drain cooler; left pod: rear motor case
+  // drain cooler.
+  for (const Cooling::PodCore& pc : Cooling::kPodCores) {
+    float sx = pc.side;
+    Vec4 dir = right * (sx * Cooling::kPodDirX) + fwd * Cooling::kPodDirZ;
+    Vec4 nrm = right * (sx * Cooling::kPodNrmX) + fwd * Cooling::kPodNrmZ;
+    float hl = Cooling::kPodLen * 0.5F;
+    float hy = 0.5F * (pc.y1 - pc.y0);
+    Vec4 c = P(sx * (Cooling::kPodInX + Cooling::kPodDirX * hl),
+               0.5F * (pc.y0 + pc.y1),
+               Cooling::kPodInZ + Cooling::kPodDirZ * hl);
+    gbox(c, dir * hl, up * hy, nrm * (Cooling::kPodDepth * 0.5F), hydRet);
+    line(asPoint(c - dir * (hl * 0.5F) - up * hy),
+         asPoint(c - dir * (hl * 0.5F) + up * hy), hydRet);
+    line(asPoint(c + dir * (hl * 0.5F) - up * hy),
+         asPoint(c + dir * (hl * 0.5F) + up * hy), hydRet);
+    if (Cooling::kCoolers[pc.cooler].fans > 0) {
+      Vec4 fc = asPoint(c - nrm * Cooling::kPodFanBack);
+      ring(fc, dir, up, pc.fanR, 8, alloy);
+      float a = wheelSpin * 2.3F;
+      Vec4 b0 = dir * (Math::cos(a) * pc.fanR) + up * (Math::sin(a) * pc.fanR);
+      line(asPoint(fc - b0), asPoint(fc + b0), alloy);
+    }
+  }
+
+  // --- Every pipe from the fluid-circuit table, with an arrow on its middle
+  // segment showing the flow direction.
+  for (int i = 0; i < Cooling::kFluidLineCount; i++) {
+    const Cooling::FluidLine& fl = Cooling::kFluidLines[i];
+    bool sup = fl.role == Cooling::Role::Supply;
+    const Color* c = &vent;
+    if (fl.role != Cooling::Role::Vent) {
+      switch (Cooling::kCircuits[fl.circuit].fluid) {
+        case Cooling::Fluid::EngineOil:
+          c = sup ? &oilSup : &oilRet;
+          break;
+        case Cooling::Fluid::Coolant:
+          c = sup ? &water : &coolRet;
+          break;
+        case Cooling::Fluid::Hydraulic:
+          c = sup ? &hydSup : &hydRet;
+          break;
+      }
+    }
+    Vec4 prev = P(fl.p[0][0], fl.p[0][1], fl.p[0][2]);
+    for (int k = 1; k < fl.n; k++) {
+      Vec4 q = P(fl.p[k][0], fl.p[k][1], fl.p[k][2]);
+      line(prev, q, *c);
+      if (k == (fl.n + 1) / 2 && fl.role != Cooling::Role::Vent) {
+        Vec4 dir = q - prev;
+        dir.normalize();
+        Vec4 sd = dir.cross(up);
+        if (sd.length() < 0.2F) sd = dir.cross(right);
+        sd.normalize();
+        Vec4 m = prev + (q - prev) * 0.5F;
+        Vec4 tip = asPoint(m + dir * 0.04F);
+        line(tip, asPoint(m - dir * 0.03F + sd * 0.03F), *c);
+        line(tip, asPoint(m - dir * 0.03F - sd * 0.03F), *c);
+      }
+      prev = q;
+    }
+  }
+
+  // --- Hydrostatic drive, from the Systems tables. SAE adapter cone off
+  // the block face (a flexplate coupling inside, no clutch), then the
+  // variable-displacement pump on the crank axis with its A/B port manifold
+  // underneath and the swashplate servo on its left.
+  {
+    Vec4 b0 = P(0.0F, kCrankY, Systems::kAdapterZ0);
+    Vec4 b1 = P(0.0F, kCrankY, Systems::kAdapterZ1);
+    ring(b0, right, up, Systems::kAdapterR0, 6, iron);
+    ring(b1, right, up, Systems::kAdapterR1, 6, iron);
+    for (int k = 0; k < 6; k += 2) {
+      float a = static_cast<float>(k) * (Math::PI * 2.0F / 6.0F);
+      Vec4 r = right * Math::cos(a) + up * Math::sin(a);
+      line(asPoint(b0 + r * Systems::kAdapterR0),
+           asPoint(b1 + r * Systems::kAdapterR1), iron);
+    }
+    const Systems::Pump* pm = Systems::kPumps;
+    const Systems::Pump& hp = pm[Systems::kPumpHydraulicMain];
+    cyl(hp.p0, hp.p1, hp.radius, 8, 3, hydCase);
+    boxT(Systems::kPumpManifold[0], Systems::kPumpManifold[1], hydCase);
+    boxT(Systems::kPumpControl[0], Systems::kPumpControl[1], alloy);
+    // Electric pumps: body in the fluid's colour, motor end ring in the
+    // electrics colour.
+    const Systems::Pump& ecp = pm[Systems::kPumpCoolant];
+    cyl(ecp.p0, ecp.p1, ecp.radius, 6, 2, water);
+    ring(P(ecp.p1[0], ecp.p1[1], ecp.p1[2]), right, up, ecp.radius * 0.7F, 6,
+         elec);
+    const Systems::Pump& chg = pm[Systems::kPumpCharge];
+    cyl(chg.p0, chg.p1, chg.radius, 6, 2, hydSup);
+    ring(P(chg.p1[0], chg.p1[1], chg.p1[2]), right, up, chg.radius * 0.7F, 6,
+         elec);
+    // Charge filter, and the reservoir above the pump, strapped to the cab
+    // back wall, filler cap on top.
+    const Systems::Filter& fi = Systems::kChargeFilter;
+    cyl(fi.p0, fi.p1, fi.radius, 6, 3, hydSup);
+    const Systems::Reservoir& rs = Systems::kReservoir;
+    boxT(rs.lo, rs.hi, hydCase);
+    ring(P(0.5F * (rs.lo[0] + rs.hi[0]), rs.hi[1] + 0.02F,
+           0.5F * (rs.lo[2] + rs.hi[2])),
+         right, fwd, 0.035F, 4, cover);
+    for (int k = 0; k < 2; k++) {
+      float x = k == 0 ? rs.lo[0] + 0.04F : rs.hi[0] - 0.04F;
+      line(P(x, rs.hi[1] - 0.04F, rs.hi[2]), P(x, rs.hi[1] - 0.04F, -0.75F),
+           frame);
+    }
+  }
+  // --- Axle motors: each bolted to the pinion of a compact open diff in
+  // the old diff housing, which is bolted down to its subframe's lower
+  // rails. A tick on the end cap turns with the motor.
+  for (int m = 0; m < 2; m++) {
+    const Systems::HydraulicMotor& mo = Systems::kMotors[m];
+    cyl(mo.p0, mo.p1, mo.radius, 8, 3, hydCase);
+    boxT(mo.diffLo, mo.diffHi, iron);
+    bool front = mo.axle == Systems::Axle::Front;
+    float az = front ? kFrontAxleZ : kRearAxleZ;
+    float yc = 0.5F * (mo.diffLo[1] + mo.diffHi[1]);
+    ring(P(0.0F, yc, front ? mo.diffHi[2] : mo.diffLo[2]), right, up,
+         front ? 0.10F : 0.11F, 6, alloy);  // cover
+    float a = wheelSpin * mo.diffRatio * (front ? 1.0F : -1.0F);
+    Vec4 ec = P(mo.p0[0], mo.p0[1], mo.p0[2]);
+    Vec4 tk = right * (Math::cos(a) * mo.radius) +
+              up * (Math::sin(a) * mo.radius);
+    line(asPoint(ec - tk), asPoint(ec + tk), alloy);
+    for (int side = -1; side <= 1; side += 2) {
+      float sx = static_cast<float>(side);
+      line(P(sx * mo.diffHi[0], mo.diffLo[1], az),
+           P(sx * kPivotLower.s, kPivotLower.v, az), frame);
+    }
+  }
+  // --- Anti-roll bars (Systems::kSwayBars): a U-bar on each subframe in
+  // two rubber bushings, its arms reaching out to vertical end links that
+  // drop to tabs on the lower control arms. The centre section is split by
+  // an electric dog-clutch coupler. Each arm angle is solved from its own
+  // corner (the link keeps its length). Connected, the centre section twists
+  // as one piece from one arm angle to the other (the stripe spirals);
+  // disconnected, each half just turns with its own arm (straight stripes)
+  // and the coupler's ring turns red. Drawing only: handling ignores it.
+  {
+    Color barC(20.0F, 70.0F, 255.0F);
+    Color couplerC(30.0F, 40.0F, 150.0F);
+    Color linkC(60.0F, 60.0F, 70.0F);
+    Color lockC(40.0F, 190.0F, 80.0F);
+    Color freeC(255.0F, 60.0F, 60.0F);
+    for (int k = 0; k < Systems::kSwayBarCount; k++) {
+      const Systems::SwayBar& sb = Systems::kSwayBars[k];
+      bool front = sb.axle == Systems::Axle::Front;
+      bool locked = swayConnected[front ? 0 : 1];
+      float ang[2] = {sb.armAngle0, sb.armAngle0};  // right, left
+      for (int s = 0; s < 2; s++) {
+        float sx = s == 0 ? 1.0F : -1.0F;
+        int hi = 0;
+        for (int i = 0; i < 4; i++) {
+          if ((i >= 2) == front && (kWheelX[i] > 0.0F) == (s == 0)) hi = i;
+        }
+        const HubPose& h = hubs[hi];
+        Vec4 armDir = h.lowerJoint - h.lowerPivot;
+        Vec4 A = asPoint(h.lowerPivot + armDir * sb.linkT +
+                         h.armNormal * sb.linkTab + fwd * sb.linkFwd);
+        Vec4 d = A - origin;
+        float ax = d.dot3(right) * sx;  // mirrored to the right side
+        float ay = d.dot3(up);
+        float az = d.dot3(fwd);
+        // Eye on the circle of radius R about the bar axis, a link length
+        // from A: the higher of the two solutions.
+        float dx = ax - sb.armEndX;
+        float dv = ay - sb.axisY;
+        float dz = az - sb.axisZ;
+        float R = sb.armRadius;
+        float rho = sqrtf(dv * dv + dz * dz);
+        float alpha = atan2f(dv, dz);
+        float q = (dx * dx + dv * dv + dz * dz + R * R -
+                   sb.linkLength * sb.linkLength) /
+                  (2.0F * R * (rho > 1e-4F ? rho : 1e-4F));
+        if (q > 1.0F) q = 1.0F;
+        if (q < -1.0F) q = -1.0F;
+        float w = acosf(q);
+        float p1 = alpha + w, p2 = alpha - w;
+        float phi = sinf(p1) > sinf(p2) ? p1 : p2;
+        // Keep it next to the design angle (alpha +- w can wrap past pi),
+        // so the twist between the two sides never goes the long way round.
+        while (phi - sb.armAngle0 > Math::PI) phi -= Math::PI * 2.0F;
+        while (phi - sb.armAngle0 < -Math::PI) phi += Math::PI * 2.0F;
+        ang[s] = phi;
+        Vec4 eye = P(sx * sb.armEndX, sb.axisY + R * sinf(phi),
+                     sb.axisZ + R * cosf(phi));
+        line(P(sx * sb.bendX, sb.axisY, sb.axisZ), eye, barC);  // arm
+        line(eye, A, linkC);                                    // end link
+        line(asPoint(eye - right * 0.025F), asPoint(eye + right * 0.025F),
+             joint);
+        line(asPoint(A - right * 0.025F), asPoint(A + right * 0.025F), joint);
+        // Tab: from the lower arm's leg on the bar side out to the link.
+        float legF = (sb.linkFwd > 0.0F ? 0.17F : -0.17F) * (1.0F - sb.linkT);
+        line(asPoint(h.lowerPivot + armDir * sb.linkT + fwd * legF), A, linkC);
+        // Bushing and its bracket up to the subframe cross member.
+        Vec4 bc = P(sx * sb.bushingPos[0][0], sb.axisY, sb.axisZ);
+        ring(asPoint(bc - right * 0.025F), up, fwd, 0.027F, 6, frame);
+        ring(asPoint(bc + right * 0.025F), up, fwd, 0.027F, 6, frame);
+        float tieZ = front ? kFrontAxleZ + kRailHalf : kRearAxleZ - kRailHalf;
+        line(P(sx * sb.bushingPos[0][0], sb.axisY + 0.027F, sb.axisZ),
+             P(sx * sb.bushingPos[0][0], 0.09F, tieZ), frame);
+      }
+      swayTwist[front ? 0 : 1] = ang[0] - ang[1];
+      // Centre section: axis line plus a stripe along the bar's surface that
+      // shows the twist (exaggerated radius so it reads on screen).
+      const float rv = 0.035F;
+      auto stripe = [&](float x, float a) {
+        return P(x, sb.axisY + rv * sinf(a), sb.axisZ + rv * cosf(a));
+      };
+      for (int s = 0; s < 2; s++) {
+        float sx = s == 0 ? 1.0F : -1.0F;
+        float x0 = sx * sb.couplerHalfX, x1 = sx * sb.bendX;
+        line(P(x0, sb.axisY, sb.axisZ), P(x1, sb.axisY, sb.axisZ), barC);
+        const int seg = 4;
+        Vec4 prev;
+        for (int j = 0; j <= seg; j++) {
+          float x = x0 + (x1 - x0) * (static_cast<float>(j) / seg);
+          float a = ang[s];
+          if (locked) {  // linear twist from the left arm to the right arm
+            float t = (x + sb.bendX) / (2.0F * sb.bendX);
+            a = ang[1] + (ang[0] - ang[1]) * t;
+          }
+          Vec4 p = stripe(x, a);
+          if (j > 0) line(prev, p, barC);
+          prev = p;
+        }
+      }
+      // Coupler (iron sleeve), its state ring and the actuator on top.
+      float c0[3] = {-sb.couplerHalfX, sb.axisY, sb.axisZ};
+      float c1[3] = {sb.couplerHalfX, sb.axisY, sb.axisZ};
+      cyl(c0, c1, sb.couplerRadius, 8, 3, couplerC);
+      ring(P(0.0F, sb.axisY, sb.axisZ), up, fwd, sb.couplerRadius + 0.01F, 8,
+           locked ? lockC : freeC);
+      boxT(sb.actuatorLo, sb.actuatorHi, elec);
+    }
+  }
+  // --- 12 V system: battery and distribution box under the rear of the
+  // bench seat, and every cable from the wiring table.
+  {
+    const Systems::Battery& bt = Systems::kBattery;
+    boxT(bt.lo, bt.hi, battC);
+    Color plus(255.0F, 80.0F, 80.0F);
+    line(P(bt.terminalPos[0], bt.hi[1], bt.terminalPos[2]),
+         P(bt.terminalPos[0], bt.terminalPos[1] + 0.02F, bt.terminalPos[2]),
+         plus);
+    line(P(bt.terminalNeg[0], bt.hi[1], bt.terminalNeg[2]),
+         P(bt.terminalNeg[0], bt.terminalNeg[1] + 0.02F, bt.terminalNeg[2]),
+         ground);
+    const Systems::DistributionBox& fb = Systems::kFuseBox;
+    boxT(fb.lo, fb.hi, elec);
+    for (int i = 0; i < Systems::kWireCount; i++) {
+      const Systems::Wire& wi = Systems::kWires[i];
+      const Color& c = wi.to == Systems::ElecNode::Chassis ? ground : elec;
+      Vec4 prev = P(wi.p[0][0], wi.p[0][1], wi.p[0][2]);
+      for (int k = 1; k < wi.n; k++) {
+        Vec4 q = P(wi.p[k][0], wi.p[k][1], wi.p[k][2]);
+        line(prev, q, c);
+        prev = q;
+      }
+    }
+  }
+
+  // --- CV half-shafts: diff output to the hub's axle stub (inner joints
+  // unchanged from the old diffs).
+  const float* wx = kWheelX;
+  for (int i = 0; i < 4; i++) {
+    float sx = wx[i] > 0.0F ? 1.0F : -1.0F;
+    bool front = i >= 2;
+    const Systems::HydraulicMotor& mo = Systems::kMotors[front ? 0 : 1];
+    Vec4 inner =
+        P(sx * mo.cvInnerX, mo.p0[1], front ? kFrontAxleZ : kRearAxleZ);
+    shaft(inner, hubs[i].spindleRoot, wheelSpin * sx, 0.045F);
+  }
+
+  // --- Frame rails: tie the two subframes together along the lower pivot
+  // line and carry on out to the bumpers. The cab and bed sit on them.
+  for (int side = -1; side <= 1; side += 2) {
+    float x = static_cast<float>(side) * kPivotLower.s;
+    float y = kPivotLower.v;
+    line(P(x, y, kFrontAxleZ - kRailHalf), P(x, y, kRearAxleZ + kRailHalf),
+         frame);
+    line(P(x, y, kFrontAxleZ + kRailHalf), P(x, 0.02F, 2.44F), frame);
+    line(P(x, y, kRearAxleZ - kRailHalf), P(x, 0.02F, -2.80F), frame);
+  }
+  // Fuel tank under the bed floor, behind the rear subframe and the engine,
+  // between the tailpipes.
+  box(-0.36F, 0.36F, 0.02F, 0.28F, -2.74F, -2.40F, frame);
+}
+
+void RacerGame::drawCar() {
   Color hint = deny > 0.0F ? Color(255.0F, 120.0F, 168.0F)
                             : Color(255.0F, 210.0F, 140.0F);
-  Color ghost((glitchPhase & 32) != 0 ? 255.0F : 130.0F,
-              (glitchPhase & 32) != 0 ? 160.0F : 230.0F,
-              (glitchPhase & 32) != 0 ? 214.0F : 255.0F);
 
   Vec4 fwd, right, up;
   carBasis(&fwd, &right, &up);
   Vec4 origin(carPos.x, carPos.y, carPos.z);
 
-  drawBoxLocal(origin, right, up, fwd, 1.05F, 0.48F, 2.05F, body);
-  float go = ((glitchPhase & 16) != 0) ? 0.06F : -0.04F;
-  drawBoxLocal(origin + right * go, right, up, fwd, 1.05F, 0.48F, 2.05F, ghost);
-  drawBoxLocal(origin + fwd * 1.15F + up * 0.15F, right, up, fwd, 0.85F, 0.28F,
-               0.7F, hood);
-  drawBoxLocal(origin - fwd * 1.15F + up * 0.05F, right, up, fwd, 0.9F, 0.32F,
-               0.55F, body);
-  drawBoxLocal(origin + up * 0.95F - fwd * 0.15F, right, up, fwd, 0.82F, 0.38F,
-               0.75F, cabin);
+  if (!hideBody) drawUteBody(origin, right, up, fwd);
 
-  Vec4 cageL = origin + up * 0.95F - right * 0.7F - fwd * 0.15F;
-  Vec4 cageR = origin + up * 0.95F + right * 0.7F - fwd * 0.15F;
-  Vec4 cageT = origin + up * 1.85F - fwd * 0.15F;
-  line(cageL, cageT - right * 0.15F, bar);
-  line(cageR, cageT + right * 0.15F, bar);
-  line(cageT - right * 0.55F, cageT + right * 0.55F, bar);
-  line(cageT - fwd * 0.45F, cageT + fwd * 0.35F, bar);
+  // Hubs, arms, shocks and wheels all come from one solved pose per corner.
+  poseCorners(origin, right, up, fwd);
+  for (int i = 0; i < 4; i++) drawCorner(i, origin, right, up, fwd);
+  drawMountedArms(fwd);
+  PROF_LAP(ProfCar);
+  drawDrivetrain(origin, right, up, fwd);
+  PROF_LAP(ProfDrive);
 
-  const float wx[4] = {-1.2F, 1.2F, -1.2F, 1.2F};
-  const float wz[4] = {-1.55F, -1.55F, 1.55F, 1.55F};
-  float cs = Math::cos(steerAngle);
-  float ss = Math::sin(steerAngle);
-  for (int i = 0; i < 4; i++) {
-    float x = carPos.x + Math::cos(carYaw) * wx[i] + Math::sin(carYaw) * wz[i];
-    float z = carPos.z - Math::sin(carYaw) * wx[i] + Math::cos(carYaw) * wz[i];
-    float gy = terrainHeight(x, z);
-    float radius = corners[i].tire.radius;
-    Vec4 mount = origin + right * wx[i] + fwd * wz[i];
-    float travel = corners[i].shock.travel;
-    float hubY = mount.y - kStrut;
-    float planted = gy + radius;
-    float maxHub = mount.y - (kStrut - travel);
-    if (hubY < planted) hubY = planted;
-    if (hubY > maxHub) hubY = maxHub;
-    Vec4 hub(x, hubY, z);
-    Vec4 axle = right;
-    if (wz[i] > 0.0F) {
-      // steerAngle uses the same sign as carYaw. The axle is the wheel's
-      // right, so a positive angle swings the nose toward +right.
-      axle = right * cs - fwd * ss;
-      axle.normalize();
+  if (!inCar && nearCarDoor()) {
+    // Get-in marker: a ring on the ground at the driver's door.
+    Vec4 d = carDoorPoint();
+    const float r = 0.9F;
+    for (int i = 0; i < 16; i++) {
+      float a0 = (static_cast<float>(i) / 16.0F) * Math::PI * 2.0F;
+      float a1 = (static_cast<float>(i + 1) / 16.0F) * Math::PI * 2.0F;
+      line(Vec4(d.x + Math::cos(a0) * r, d.y + 0.08F, d.z + Math::sin(a0) * r),
+           Vec4(d.x + Math::cos(a1) * r, d.y + 0.08F, d.z + Math::sin(a1) * r),
+           hint);
     }
-    drawWheel(hub, axle, wheelSpin, radius, rubber, hubc);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ute body (El Camino styling on Mazda RX-8 dimensions, ~1.22 units per
+// metre). Car-local s = sideways (mirrored for both sides), v = up from carPos
+// (wheel-centre height; the ground is 0.40 below), z = forward. Overall 5.404
+// long (bumpers z +2.519 .. -2.885 incl.), 2.16 wide, roof at v 1.24 (1.64
+// above the ground). Hood to the cowl at z 0.97, two-seat cab to z -0.75 with
+// a raked windshield, A/B pillars, a near-vertical rear glass, then an open
+// bed to the tailgate at z -2.795. The front of the bed is an open well
+// round the engine and the rear coilovers; the rear half has a floor.
+// ---------------------------------------------------------------------------
+void RacerGame::drawUteBody(const Vec4& origin, const Vec4& right,
+                            const Vec4& up, const Vec4& fwd) {
+  Color body(240.0F, 112.0F, 146.0F);
+  Color hood(255.0F, 214.0F, 186.0F);
+  Color glass(168.0F, 176.0F, 232.0F);
+  Color trim(78.0F, 48.0F, 104.0F);
+  Color chrome(236.0F, 226.0F, 240.0F);
+  Color lamp(255.0F, 250.0F, 200.0F);
+  Color tail(255.0F, 70.0F, 110.0F);
+  auto B = [&](float s, float v, float z) {
+    return asPoint(origin + right * s + up * v + fwd * z);
+  };
+  auto ring = [&](const Vec4& c, const Vec4& u, const Vec4& w, float r, int n,
+                  const Color& col) {
+    Vec4 prev;
+    for (int k = 0; k <= n; k++) {
+      float a = static_cast<float>(k % n) * (Math::PI * 2.0F / n);
+      Vec4 p = asPoint(c + u * (Math::cos(a) * r) + w * (Math::sin(a) * r));
+      if (k > 0) line(prev, p, col);
+      prev = p;
+    }
+  };
+  auto boxL = [&](float s0, float s1, float v0, float v1, float z0, float z1,
+                  const Color& c) {
+    Vec4 q[8];
+    for (int k = 0; k < 8; k++) {
+      q[k] = B((k & 1) ? s1 : s0, (k & 2) ? v1 : v0, (k & 4) ? z1 : z0);
+    }
+    const int e[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7},
+                          {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (int k = 0; k < 12; k++) line(q[e[k][0]], q[e[k][1]], c);
+  };
+
+  const float kSide = 1.08F;      // front fender half width (2.16 u = 1.77 m)
+  const float kWaist = 0.98F;     // door / cab sides (1.96 u = 1.61 m)
+  const float kPod = 1.14F;       // side pods + rear fenders (2.28 u = 1.87 m)
+  const float kSill = -0.14F;     // rocker bottom (0.26 u above the ground)
+  const float kValance = -0.10F;  // front/rear panel bottom
+  const float kBelt = 0.76F;      // beltline / bed rail
+  const float kNoseTop = 0.64F;   // hood/fender height at the nose (raised
+                                  // 0.04 for the cooling stack's duct)
+  const float kNose = 2.429F;     // front panel (bumper tip +2.519)
+  const float kCowl = 0.97F;      // windshield base
+  const float kRoof = 1.24F;      // roof (1.64 u = 1.34 m above the ground)
+  const float kRoofHalf = 0.75F;  // roof half width (tumblehome)
+  const float kGlassHalf = 0.91F; // greenhouse half width at the beltline
+  const float kRoofFront = 0.13F;
+  const float kRoofRear = -0.63F;
+  const float kCabBack = -0.75F;
+  const float kDoorFront = 0.78F;  // door front cut, behind the front arch
+  const float kDoorRear = -0.45F;  // door rear cut / B pillar foot
+  const float kTailgate = -2.795F;  // tailgate (bumper tip -2.885)
+  const float kBedHalf = 0.82F;   // inner bed half width (1.34 m)
+  const float kBedFloor = 0.39F;  // load floor (0.79 u = 0.65 m above ground)
+  const float kWellRear = -2.16F; // engine well: cab back .. here
+  const float kTubIn = 0.70F;     // wheel tub inner face
+  const float kArchR = 0.62F;
+  const float kArchV = 0.04F;  // (tyre top at full bump + lock stays inside)
+  // Arch ends where the arc meets the sill.
+  const float a0 = asinf((kSill - kArchV) / kArchR);  // ~ -17 deg
+  // Plan-view half width along the body (Coke bottle): front fenders to
+  // z 0.85, in to the narrow waist at the doors, then out again from the
+  // door's rear cut through the side-pod flare (scoop mouths) to the wider
+  // pods and rear fenders.
+  const float kWaistFront = 0.55F;
+  const float kPodFull = -0.72F;  // flare ends just ahead of the rear arch
+  auto halfW = [&](float z) {
+    if (z >= 0.85F) return kSide;
+    if (z >= kWaistFront) {
+      return kWaist + (kSide - kWaist) * (z - kWaistFront) / (0.85F - kWaistFront);
+    }
+    if (z >= kDoorRear) return kWaist;
+    if (z >= kPodFull) {
+      return kWaist + (kPod - kWaist) * (kDoorRear - z) / (kDoorRear - kPodFull);
+    }
+    return kPod;
+  };
+  // A line along the side at height v from z0 back to z1 (z0 > z1), bent at
+  // the width profile's knots.
+  const float knots[4] = {0.85F, kWaistFront, kDoorRear, kPodFull};
+  auto alongSide = [&](float sx, float v, float z0, float z1, const Color& c,
+                       bool inked) {
+    float za = z0;
+    for (int k = 0; k <= 4; k++) {
+      float zb = k < 4 ? knots[k] : z1;
+      if (k < 4 && (zb >= za || zb <= z1)) continue;
+      Vec4 pa = B(sx * halfW(za), v, za);
+      Vec4 pb = B(sx * halfW(zb), v, zb);
+      if (inked) {
+        ink(pa, pb, c);
+      } else {
+        line(pa, pb, c);
+      }
+      za = zb;
+    }
+  };
+  auto hoodY = [&](float z) {
+    return kNoseTop + (kBelt - kNoseTop) * (kNose - z) / (kNose - kCowl);
+  };
+
+  for (int side = -1; side <= 1; side += 2) {
+    float sx = static_cast<float>(side);
+    float s = sx * kSide;
+    float sp = sx * kPod;
+    // Lower edge: front valance, front arch, rocker (following the waist and
+    // the pod flare), rear arch, rear valance.
+    for (int axle = 0; axle < 2; axle++) {
+      float az = axle == 0 ? kAxleFrontZ : kAxleRearZ;
+      float ax = axle == 0 ? s : sp;
+      Vec4 prev = axle == 0 ? B(s, kValance, kNose) : Vec4();
+      const int n = 8;
+      for (int k = 0; k <= n; k++) {
+        float a = a0 + (Math::PI - 2.0F * a0) * (static_cast<float>(k) / n);
+        Vec4 p = B(ax, kArchV + kArchR * Math::sin(a), az + kArchR * Math::cos(a));
+        if (axle == 0 || k > 0) line(prev, p, body);
+        prev = p;
+      }
+      if (axle == 1) line(prev, B(sp, kValance, kTailgate), body);
+    }
+    const float archEnd = kArchR * Math::cos(a0);
+    alongSide(sx, kSill, kAxleFrontZ - archEnd, kAxleRearZ + archEnd, body,
+              false);
+    // Beltline: fender top rising from the nose to the cowl, then level along
+    // the door, the pod and the bed rail. Inked for the glitch shimmer.
+    ink(B(s, kNoseTop, kNose), B(s, kBelt, kCowl), body);
+    alongSide(sx, kBelt, kCowl, kTailgate, body, true);
+    // Body corners and the door shut lines.
+    line(B(s, kValance, kNose), B(s, kNoseTop, kNose), body);
+    line(B(sp, kValance, kTailgate), B(sp, kBelt, kTailgate), body);
+    line(B(sx * halfW(kDoorFront), kSill, kDoorFront),
+         B(sx * halfW(kDoorFront), kBelt, kDoorFront), body);
+    line(B(sx * kWaist, kSill, kDoorRear), B(sx * kWaist, kBelt, kDoorRear),
+         body);
+    // Side crease along the body, broken by the scoop mouth.
+    alongSide(sx, 0.38F, kNose, kDoorRear, trim, false);
+    alongSide(sx, 0.38F, kPodFull, kTailgate, trim, false);
+    // Side intake scoop: its mouth fills the pod flare's forward-facing face;
+    // the duct runs back beside the cab, then turns in under the bed floor
+    // behind the cab wall to the pod coolers (drawDrivetrain).
+    {
+      const float m0 = kDoorRear - 0.02F;
+      const float m1 = kPodFull + 0.01F;
+      const float y0 = 0.02F;
+      const float y1 = 0.58F;
+      float x0 = sx * (halfW(m0) - 0.005F);
+      float x1 = sx * (halfW(m1) - 0.005F);
+      line(B(x0, y0, m0), B(x1, y0, m1), chrome);
+      line(B(x0, y1, m0), B(x1, y1, m1), chrome);
+      line(B(x0, y0, m0), B(x0, y1, m0), chrome);
+      line(B(x1, y0, m1), B(x1, y1, m1), chrome);
+      float di = sx * (kWaist - 0.01F);
+      line(B(di, y0, m0), B(di, y0, -0.80F), trim);
+      line(B(di, y1, m0), B(di, y1, -0.80F), trim);
+      line(B(di, y0, -0.80F), B(sx * 0.62F, -0.03F, -0.90F), trim);
+      line(B(di, y1, -0.80F), B(sx * 0.90F, 0.38F, -0.86F), trim);
+      line(B(sx * 0.90F, 0.38F, -0.86F), B(sx * 0.62F, 0.35F, -0.90F), trim);
+    }
+
+    // Greenhouse: A pillar, roof rail, B pillar, C pillar (rear glass edge).
+    float g = sx * kGlassHalf;
+    float r = sx * kRoofHalf;
+    line(B(g, kBelt, kCowl), B(r, kRoof, kRoofFront), glass);
+    line(B(r, kRoof, kRoofFront), B(r, kRoof, kRoofRear), body);
+    line(B(sx * 0.95F, kBelt, kDoorRear), B(r, kRoof, kDoorRear + 0.06F), glass);
+    line(B(r, kRoof, kRoofRear), B(g, kBelt, kCabBack), glass);
+
+    // Hood edge (cut line just in from the fender tops).
+    float h = sx * 0.91F;
+    line(B(h, kNoseTop, kNose - 0.02F), B(h, kBelt, kCowl + 0.02F), hood);
+
+    // Bed: inner wall top edge, its end corners down to the floor level, the
+    // narrow ledge beside the engine well, and the wheel tub over the tyre.
+    float bi = sx * kBedHalf;
+    line(B(bi, kBelt, kCabBack - 0.02F), B(bi, kBelt, kTailgate + 0.02F), body);
+    line(B(bi, kBelt, kCabBack - 0.02F), B(bi, kBedFloor, kCabBack - 0.02F),
+         body);
+    line(B(bi, kBelt, kTailgate + 0.02F), B(bi, kBedFloor, kTailgate + 0.02F),
+         body);
+    line(B(sx * kTubIn, kBedFloor, kCabBack - 0.02F),
+         B(sx * kTubIn, kBedFloor, kWellRear), body);
+    {
+      const int n = 6;
+      Vec4 tp = B(sx * kTubIn, kBedFloor, kAxleRearZ + 0.56F);
+      for (int k = 1; k <= n; k++) {
+        float a = Math::PI * (static_cast<float>(k) / n);
+        Vec4 p = B(sx * kTubIn, kBedFloor + 0.31F * Math::sin(a),
+                   kAxleRearZ + 0.56F * Math::cos(a));
+        line(tp, p, body);
+        tp = p;
+      }
+      line(B(sx * kTubIn, 0.70F, kAxleRearZ), B(bi, 0.70F, kAxleRearZ), body);
+    }
+
+    // Lights. Quad round headlamps either side of the grille, tail lamps in
+    // the rear panel.
+    for (int k = 0; k < 2; k++) {
+      float ls = sx * (k == 0 ? 0.60F : 0.84F);
+      ring(B(ls, 0.36F, kNose + 0.01F), right, up, 0.085F, 6, lamp);
+    }
+    float t0 = sx * 0.80F;
+    float t1 = sx * 1.06F;
+    line(B(t0, 0.36F, kTailgate - 0.01F), B(t1, 0.36F, kTailgate - 0.01F), tail);
+    line(B(t0, 0.56F, kTailgate - 0.01F), B(t1, 0.56F, kTailgate - 0.01F), tail);
+    line(B(t0, 0.36F, kTailgate - 0.01F), B(t0, 0.56F, kTailgate - 0.01F), tail);
+    line(B(t1, 0.36F, kTailgate - 0.01F), B(t1, 0.56F, kTailgate - 0.01F), tail);
   }
 
-  drawMountedArms(origin, right, up, fwd);
-
-  if (!inCar) {
-    float dx = playerPos.x - carPos.x;
-    float dz = playerPos.z - carPos.z;
-    if (dx * dx + dz * dz < kEnterDist * kEnterDist) {
-      for (int i = 0; i < 16; i++) {
-        float a0 = (static_cast<float>(i) / 16.0F) * Math::PI * 2.0F;
-        float a1 = (static_cast<float>(i + 1) / 16.0F) * Math::PI * 2.0F;
-        line(Vec4(carPos.x + Math::cos(a0) * 2.6F, carPos.y + 0.08F,
-                  carPos.z + Math::sin(a0) * 2.6F),
-             Vec4(carPos.x + Math::cos(a1) * 2.6F, carPos.y + 0.08F,
-                  carPos.z + Math::sin(a1) * 2.6F),
-             hint);
-      }
+  // Front panel and hood: nose top edge, valance, hood front/rear edges and
+  // its centre bulge.
+  line(B(-kSide, kNoseTop, kNose), B(kSide, kNoseTop, kNose), body);
+  line(B(-kSide, kValance, kNose), B(kSide, kValance, kNose), body);
+  line(B(-0.91F, kBelt, kCowl + 0.02F), B(0.91F, kBelt, kCowl + 0.02F), hood);
+  line(B(0.0F, kNoseTop + 0.03F, kNose - 0.02F),
+       B(0.0F, kBelt + 0.04F, kCowl + 0.02F), hood);
+  // Grille between the headlamps (the cooling stack's ducted inlet), two
+  // bars.
+  line(B(-0.46F, 0.20F, kNose + 0.01F), B(0.46F, 0.20F, kNose + 0.01F), chrome);
+  line(B(-0.46F, 0.54F, kNose + 0.01F), B(0.46F, 0.54F, kNose + 0.01F), chrome);
+  line(B(-0.46F, 0.20F, kNose + 0.01F), B(-0.46F, 0.54F, kNose + 0.01F), chrome);
+  line(B(0.46F, 0.20F, kNose + 0.01F), B(0.46F, 0.54F, kNose + 0.01F), chrome);
+  line(B(-0.46F, 0.37F, kNose + 0.01F), B(0.46F, 0.37F, kNose + 0.01F), trim);
+  // Hood extractor vent behind the cooling stack: outline and louvres.
+  {
+    const float vz0 = 1.50F;
+    const float vz1 = 1.80F;
+    const float vx = 0.30F;
+    line(B(-vx, hoodY(vz0) + 0.01F, vz0), B(vx, hoodY(vz0) + 0.01F, vz0), trim);
+    line(B(-vx, hoodY(vz1) + 0.01F, vz1), B(vx, hoodY(vz1) + 0.01F, vz1), trim);
+    line(B(-vx, hoodY(vz0) + 0.01F, vz0), B(-vx, hoodY(vz1) + 0.01F, vz1), trim);
+    line(B(vx, hoodY(vz0) + 0.01F, vz0), B(vx, hoodY(vz1) + 0.01F, vz1), trim);
+    for (int k = 1; k <= 3; k++) {
+      float z = vz0 + (vz1 - vz0) * 0.25F * static_cast<float>(k);
+      line(B(-vx, hoodY(z) + 0.02F, z), B(vx, hoodY(z) + 0.02F, z), hood);
     }
+  }
+  // Bumpers (the rear one as wide as the rear fenders).
+  boxL(-1.10F, 1.10F, -0.04F, 0.16F, kNose, kNose + 0.09F, chrome);
+  boxL(-1.16F, 1.16F, -0.06F, 0.12F, kTailgate - 0.09F, kTailgate, chrome);
+
+  // Greenhouse cross members: windshield base, header, roof rear, rear glass
+  // sill (which is also the cab back / bed front rail).
+  line(B(-kGlassHalf, kBelt, kCowl), B(kGlassHalf, kBelt, kCowl), glass);
+  line(B(-kRoofHalf, kRoof, kRoofFront), B(kRoofHalf, kRoof, kRoofFront), body);
+  line(B(-kRoofHalf, kRoof, kRoofRear), B(kRoofHalf, kRoof, kRoofRear), body);
+  line(B(-halfW(kCabBack), kBelt, kCabBack), B(halfW(kCabBack), kBelt, kCabBack),
+       body);
+
+  // Tailgate: top edge and hinge line; rear valance edge.
+  line(B(-kPod, kBelt, kTailgate), B(kPod, kBelt, kTailgate), body);
+  line(B(-kPod, 0.12F, kTailgate), B(kPod, 0.12F, kTailgate), trim);
+  line(B(-kPod, kValance, kTailgate), B(kPod, kValance, kTailgate), body);
+
+  // Bed floor behind the engine well, with three ribs, and its front edge
+  // (the back of the well).
+  line(B(-kBedHalf, kBedFloor, kWellRear), B(kBedHalf, kBedFloor, kWellRear),
+       body);
+  line(B(-kBedHalf, kBedFloor, kTailgate + 0.02F),
+       B(kBedHalf, kBedFloor, kTailgate + 0.02F), body);
+  for (int k = -1; k <= 1; k++) {
+    float x = 0.40F * static_cast<float>(k);
+    line(B(x, kBedFloor, kWellRear), B(x, kBedFloor, kTailgate + 0.02F), trim);
+  }
+  for (int side = -1; side <= 1; side += 2) {
+    float sx = static_cast<float>(side);
+    line(B(sx * kBedHalf, kBedFloor, kWellRear),
+         B(sx * kBedHalf, kBedFloor, kTailgate + 0.02F), body);
+  }
+
+  // Interior: dash, hydraulic hose tunnel, bench seat, and the
+  // steering wheel in front of the driver (left seat, +right side).
+  line(B(-0.87F, 0.72F, 0.77F), B(0.87F, 0.72F, 0.77F), trim);
+  line(B(-0.34F, 0.30F, 0.85F), B(-0.34F, 0.30F, kCabBack), trim);
+  line(B(0.34F, 0.30F, 0.85F), B(0.34F, 0.30F, kCabBack), trim);
+  line(B(-0.34F, 0.30F, 0.85F), B(0.34F, 0.30F, 0.85F), trim);
+  line(B(-0.84F, 0.36F, -0.20F), B(0.84F, 0.36F, -0.20F), trim);
+  line(B(-0.84F, 0.36F, -0.65F), B(0.84F, 0.36F, -0.65F), trim);
+  line(B(-0.84F, 0.98F, -0.71F), B(0.84F, 0.98F, -0.71F), trim);
+  for (int side = -1; side <= 1; side += 2) {
+    float sx = static_cast<float>(side) * 0.84F;
+    line(B(sx, 0.36F, -0.20F), B(sx, 0.36F, -0.65F), trim);
+    line(B(sx, 0.36F, -0.65F), B(sx, 0.98F, -0.71F), trim);
+  }
+  {
+    // Wheel square to the column, which rises ~25 deg toward the driver
+    // (top of the rim leaning forward), ~0.7 in front of the cockpit eye.
+    Vec4 wc = B(kSeatX, 0.68F, 0.27F);
+    Vec4 tiltUp = up * 0.91F + fwd * 0.42F;
+    ring(wc, right, tiltUp, 0.21F, 8, trim);
+    line(wc, B(kSeatX, 0.46F, 0.75F), trim);  // column
+    // The spoke turns with steering (2.5x the road-wheel angle).
+    float sw = steerAngle * 2.5F;
+    Vec4 spoke = right * Math::cos(sw) + tiltUp * Math::sin(sw);
+    line(asPoint(wc - spoke * 0.21F), asPoint(wc + spoke * 0.21F), trim);
   }
 }
 
@@ -957,7 +2927,7 @@ bool RacerGame::nearBench() const {
 bool RacerGame::nearCarCraft() const {
   float dx = playerPos.x - carPos.x;
   float dz = playerPos.z - carPos.z;
-  return dx * dx + dz * dz < 4.2F * 4.2F;
+  return dx * dx + dz * dz < 4.0F * 4.0F;  // the ute is 5.4 long
 }
 
 bool RacerGame::socketTaken(int socket) const {
@@ -985,10 +2955,10 @@ void RacerGame::drawArmShape(const Vec4& origin, const Vec4& right,
   }
 }
 
-void RacerGame::drawMountedArms(const Vec4& origin, const Vec4& right,
-                                const Vec4& up, const Vec4& fwd) {
-  const float wx[4] = {-1.2F, 1.2F, -1.2F, 1.2F};
-  const float wz[4] = {-1.55F, -1.55F, 1.55F, 1.55F};
+void RacerGame::drawMountedArms(const Vec4& fwd) {
+  // A mounted arm is an A-arm: its two inner legs pivot on the chassis rail
+  // (spread fore/aft by the bench width tweak) and its tip is the upright's
+  // ball joint, so it follows the hub through travel and steering.
   Color waxc(255.0F, 196.0F, 96.0F);
   Color test(186.0F, 160.0F, 255.0F);
   Color blob(255.0F, 232.0F, 170.0F);
@@ -997,23 +2967,22 @@ void RacerGame::drawMountedArms(const Vec4& origin, const Vec4& right,
     bool upper = mounts[i].socket >= 4;
     float tweak = mounts[i].part.tweak;
     if (tweak < 0.5F) tweak = 1.0F;
-    float sx = wx[corner] > 0.0F ? 1.0F : -1.0F;
-    Vec4 outward = right * sx;
-    Vec4 at = origin + fwd * wz[corner];
-    float spread = (upper ? 0.22F : 0.34F) * tweak;
-    float x0 = upper ? 0.40F : 0.48F;
-    float x1 = fabsf(wx[corner]) * (upper ? 0.86F : 0.98F);
-    float y0 = upper ? 0.62F : 0.08F;
-    float y1 = upper ? -0.75F : -(kStrut - 0.22F);
+    float spread = (upper ? 0.11F : 0.17F) * tweak;
+    const HubPose& h = hubs[corner];
+    const Vec4& pivot = upper ? h.upperPivot : h.lowerPivot;
+    Vec4 a = asPoint(pivot - fwd * spread);
+    Vec4 b = asPoint(pivot + fwd * spread);
+    Vec4 o = upper ? h.upperJoint : h.lowerJoint;
     const Color& col = mounts[i].welded ? waxc : test;
-    drawArmShape(at, outward, up, fwd, x0, x1, y0, y1, spread, col, true);
+    ink(a, o, col);
+    ink(b, o, col);
+    ink(a, b, col);
     if (!mounts[i].welded) continue;
-    Vec4 a = at + outward * x0 + up * y0 + fwd * (-spread);
-    Vec4 b = at + outward * x0 + up * y0 + fwd * spread;
-    Vec4 o = at + outward * x1 + up * y1;
-    line(a, a + up * 0.08F, blob);
-    line(b, b + up * 0.08F, blob);
-    line(o, o + up * 0.08F, blob);
+    Vec4 up = h.upperJoint - h.lowerJoint;
+    up.normalize();
+    line(a, asPoint(a + up * 0.05F), blob);
+    line(b, asPoint(b + up * 0.05F), blob);
+    line(o, asPoint(o + up * 0.05F), blob);
   }
 }
 
@@ -1062,7 +3031,7 @@ void RacerGame::drawBench() {
     const Vec4* ends[3][2] = {{&ga, &gt}, {&gb, &gt}, {&ga, &gb}};
     Color guide(186.0F, 166.0F, 214.0F);
     Color inked(255.0F, 196.0F, 96.0F);
-    const int samples = 6;
+    const int samples = BenchTrace::kSamples;
     for (int e = 0; e < 3; e++) {
       line(*ends[e][0], *ends[e][1], guide);
       for (int s = 0; s < samples; s++) {
@@ -1078,8 +3047,11 @@ void RacerGame::drawBench() {
     }
     float cy = top + 0.12F;
     Vec4 cur(benchPos.x + cursorX, cy, benchPos.z + cursorZ);
-    Color mark = engine->pad.getPressed().Square ? Color(255.0F, 120.0F, 168.0F)
-                                                 : Color(255.0F, 236.0F, 214.0F);
+    // Pink while it inks. After a part pops out it stays cream until Square
+    // is let go, since a held stroke no longer carries on.
+    bool inking = engine->pad.getPressed().Square && !traceLatched;
+    Color mark = inking ? Color(255.0F, 120.0F, 168.0F)
+                        : Color(255.0F, 236.0F, 214.0F);
     float m = 0.28F;
     line(cur + Vec4(-m, 0.0F, 0.0F), cur + Vec4(m, 0.0F, 0.0F), mark);
     line(cur + Vec4(0.0F, 0.0F, -m), cur + Vec4(0.0F, 0.0F, m), mark);
@@ -1148,6 +3120,90 @@ void RacerGame::say(const char* text) {
   helpHold = 2.2F;
 }
 
+#ifdef RACER_TEST_TRACE
+// Test-only build: seated at the bench, a scripted "player" holds Square and
+// traces the guide triangle once (the part pops out), KEEPS holding Square
+// and traces it a second time, releases, taps Square without moving, then
+// releases and traces it a third time. Each step and every completed part
+// (seen as a wax drop) is printf'd to the EE console.
+void RacerGame::testTraceInput(float dt, float* lx, float* ly, float* rx,
+                               float* ry, bool* square) {
+  *rx = 0.0F;
+  *ry = 0.0F;
+  testClock += dt;
+  testStateClock += dt;
+  if (testState == 0 && testStateClock < 0.05F) testWax = wax;
+  if (wax < testWax - 0.5F) {
+    testDone++;
+    printf("TRACE t=%dms state=%d PART POPPED #%d (wax %d)\n",
+           static_cast<int>(testClock * 1000.0F), testState, testDone,
+           static_cast<int>(wax + 0.01F));
+  }
+  testWax = wax;
+  Vec4 ga, gb, gt;
+  armGuide(&ga, &gb, &gt);
+  // Path: a -> tip -> b -> a, relative to the bench like cursorX/Z.
+  const float wx[4] = {ga.x - benchPos.x, gt.x - benchPos.x, gb.x - benchPos.x,
+                       ga.x - benchPos.x};
+  const float wz[4] = {ga.z - benchPos.z, gt.z - benchPos.z, gb.z - benchPos.z,
+                       ga.z - benchPos.z};
+  // Steer the cursor toward waypoint w at half stick. benchYaw stays 0, so
+  // cursorX += -lx * speed * dt and cursorZ += -ly * speed * dt.
+  auto steer = [&](int w) {
+    float dx = wx[w] - cursorX;
+    float dz = wz[w] - cursorZ;
+    float d = sqrtf(dx * dx + dz * dz);
+    float step = BenchTrace::kCursorSpeed * dt;
+    if (d < 0.002F) return true;
+    float mag = 0.5F;
+    if (d < step * mag) mag = d / step;
+    *lx = -dx / d * mag;
+    *ly = -dz / d * mag;
+    return false;
+  };
+  auto next = [&](int state) {
+    printf("TRACE t=%dms state %d -> %d bits=%06x latched=%d table=%d "
+           "parts=%d\n",
+           static_cast<int>(testClock * 1000.0F), testState, state, traceBits,
+           traceLatched ? 1 : 0, tableHas ? 1 : 0, testDone);
+    testState = state;
+    testStateClock = 0.0F;
+    testWaypoint = 1;
+  };
+  *lx = 0.0F;
+  *ly = 0.0F;
+  *square = false;
+  switch (testState) {
+    case 0:  // settle, then move to corner a with Square up
+      if (testStateClock > 2.0F && steer(0)) next(1);
+      break;
+    case 1:  // hold Square, trace the triangle once
+    case 2:  // keep holding, trace it again
+    case 6:  // after release + tap: trace it again
+      *square = true;
+      if (steer(testWaypoint)) {
+        testWaypoint++;
+        if (testWaypoint > 3) next(testState == 6 ? 7 : testState + 1);
+      }
+      break;
+    case 3:  // release
+    case 5:
+      if (testStateClock > 1.0F) next(testState + 1);
+      break;
+    case 4:  // tap Square without moving
+      *square = true;
+      if (testStateClock > 0.4F) next(5);
+      break;
+    default:
+      if (testState == 7 && testStateClock > 1.0F) {
+        printf("TRACE DONE parts=%d bits=%06x\n", testDone, traceBits);
+        testState = 8;
+      }
+      break;
+  }
+}
+#endif
+
 void RacerGame::updateCraft(float dt) {
   if (deny > 0.0F) deny -= dt;
   if (helpHold > 0.0F) {
@@ -1163,10 +3219,18 @@ void RacerGame::updateCraft(float dt) {
     float ly = analog(move.v);
     float rx = analog(look.h);
     float ry = analog(look.v);
+#ifdef RACER_TEST_TRACE
+    bool testSquare = false;
+    testTraceInput(dt, &lx, &ly, &rx, &ry, &testSquare);
+#endif
+    // dt is the real frame time (see loop()).
+    float cdt = dt;
     float sy = Math::sin(benchYaw);
     float cy = Math::cos(benchYaw);
-    cursorX += (sy * (-ly) + cy * (-lx)) * 3.2F * dt;
-    cursorZ += (cy * (-ly) - sy * (-lx)) * 3.2F * dt;
+    float prevX = cursorX;
+    float prevZ = cursorZ;
+    cursorX += (sy * (-ly) + cy * (-lx)) * BenchTrace::kCursorSpeed * cdt;
+    cursorZ += (cy * (-ly) - sy * (-lx)) * BenchTrace::kCursorSpeed * cdt;
     if (cursorX < -1.9F) cursorX = -1.9F;
     if (cursorX > 1.9F) cursorX = 1.9F;
     if (cursorZ < -1.9F) cursorZ = -1.9F;
@@ -1178,24 +3242,41 @@ void RacerGame::updateCraft(float dt) {
     if (benchPitch < 0.42F) benchPitch = 0.42F;
     if (benchPitch > 1.22F) benchPitch = 1.22F;
 
-    if (click.Select) helpVisible = !helpVisible;
-    if (click.DpadUp || click.DpadDown) {
+    // Start closes the help sheet and opens it again. (Select is the
+    // first/third-person view toggle, which does nothing at the bench.)
+    if (click.Start) helpVisible = !helpVisible;
+    bool drawing = engine->pad.getPressed().Square != 0;
+#ifdef RACER_TEST_TRACE
+    drawing = testSquare;
+#endif
+    // The D-pad changes the guide shape, which has to wipe the trace. Ignore
+    // it mid-stroke so a stray tap (arrow keys are the D-pad in PCSX2's
+    // default keyboard map) cannot erase a half-drawn triangle.
+    if (!drawing && (click.DpadUp || click.DpadDown)) {
       recipe = 1 - recipe;
       traceBits = 0;
       traceLatched = false;
       say(recipe == 0 ? "LOWER ARM" : "UPPER ARM");
     }
-    if (click.DpadLeft || click.DpadRight) {
+    if (!drawing && (click.DpadLeft || click.DpadRight)) {
+      float before = draftTweak;
       draftTweak += click.DpadRight ? 0.08F : -0.08F;
       if (draftTweak < 0.7F) draftTweak = 0.7F;
       if (draftTweak > 1.4F) draftTweak = 1.4F;
       if (tableHas) tablePart.tweak = draftTweak;
-      traceBits = 0;
-      traceLatched = false;
-      say(click.DpadRight ? "WIDER" : "NARROWER");
+      if (draftTweak != before) {
+        traceBits = 0;
+        traceLatched = false;
+        say(click.DpadRight ? "WIDER" : "NARROWER");
+      } else {
+        say(click.DpadRight ? "WIDEST" : "NARROWEST");
+      }
     }
-    bool drawing = engine->pad.getPressed().Square != 0;
-    if (drawing) {
+    // traceLatched is set when a stroke ends (a part popped out, or there was
+    // no wax) and only clears once Square is released. While it is set the
+    // cursor does not ink, so holding Square past a finished part cannot start
+    // tracing the next one; that takes a fresh press.
+    if (drawing && !traceLatched) {
       if (wax < kWaxDraw) {
         if (!traceLatched) {
           deny = 0.7F;
@@ -1203,24 +3284,19 @@ void RacerGame::updateCraft(float dt) {
           traceLatched = true;
         }
       } else {
+        // Ink every edge bin the cursor crossed this frame, measured as the
+        // distance to the edge line (not to a few sample dots), swept over
+        // the whole frame's motion.
         Vec4 ga, gb, gt;
         armGuide(&ga, &gb, &gt);
-        const Vec4 ends[3][2] = {{ga, gt}, {gb, gt}, {ga, gb}};
-        const int samples = 6;
-        float cx = benchPos.x + cursorX;
-        float cz = benchPos.z + cursorZ;
-        for (int e = 0; e < 3; e++) {
-          for (int s = 0; s < samples; s++) {
-            float t = (static_cast<float>(s) + 0.5F) / static_cast<float>(samples);
-            Vec4 p = ends[e][0] + (ends[e][1] - ends[e][0]) * t;
-            float dx = p.x - cx;
-            float dz = p.z - cz;
-            if (dx * dx + dz * dz < 0.34F * 0.34F) {
-              traceBits |= 1u << (e * samples + s);
-            }
-          }
-        }
-        if (!traceLatched && traceBits == ((1u << (3 * samples)) - 1u)) {
+        const BenchTrace::Pt pa{ga.x - benchPos.x, ga.z - benchPos.z};
+        const BenchTrace::Pt pb{gb.x - benchPos.x, gb.z - benchPos.z};
+        const BenchTrace::Pt pt{gt.x - benchPos.x, gt.z - benchPos.z};
+        const BenchTrace::Pt ends[BenchTrace::kEdges][2] = {
+            {pa, pt}, {pb, pt}, {pa, pb}};
+        traceBits = BenchTrace::sweep(traceBits, ends, prevX, prevZ, cursorX,
+                                      cursorZ);
+        if (traceBits == BenchTrace::kFull) {
           PartKind want = recipe == 0 ? PartLowerArm : PartUpperArm;
           tablePart.kind = want;
           tablePart.tweak = draftTweak;
@@ -1231,7 +3307,7 @@ void RacerGame::updateCraft(float dt) {
           say(want == PartLowerArm ? "DREW LOWER ARM" : "DREW UPPER ARM");
         }
       }
-    } else {
+    } else if (!drawing) {
       traceLatched = false;
     }
     if (click.Circle) {
@@ -1263,10 +3339,13 @@ void RacerGame::updateCraft(float dt) {
         tableHas = incoming.kind != PartNone;
         if (tablePart.tweak < 0.5F) tablePart.tweak = 1.0F;
         if (tableHas) {
-          recipe = tablePart.kind == PartUpperArm ? 1 : 0;
+          int newRecipe = tablePart.kind == PartUpperArm ? 1 : 0;
+          if (newRecipe != recipe || tablePart.tweak != draftTweak) {
+            traceBits = 0;
+          }
+          recipe = newRecipe;
           draftTweak = tablePart.tweak;
         }
-        traceBits = 0;
         say("ON THE TABLE");
       }
     }
@@ -1339,8 +3418,8 @@ void RacerGame::updateCraft(float dt) {
   if (click.L1 && mountCount > 0) {
     int best = 0;
     float bestD = 1.0e9F;
-    const float wx[4] = {-1.2F, 1.2F, -1.2F, 1.2F};
-    const float wz[4] = {-1.55F, -1.55F, 1.55F, 1.55F};
+    const float* wx = kWheelX;
+    const float* wz = kWheelZ;
     float cy = Math::cos(carYaw);
     float sy = Math::sin(carYaw);
     for (int i = 0; i < mountCount; i++) {
@@ -1551,31 +3630,21 @@ static int textLen(const char* s) {
 }
 
 void RacerGame::drawHelp(float dt) {
-  if (inCar || (!atBench && !nearBench())) return;
-  if (atBench && !helpVisible && helpHold <= 0.0F) return;
+  // In the car only the short message bar shows (e.g. the sway bar toggle).
+  if ((inCar && helpHold <= 0.0F) || (!inCar && !atBench && !nearBench())) {
+    return;
+  }
 
   // Debug lines closer than about 10 units are rejected by Tyra's near clip.
   const float dist = 13.0F;
   float fov = engine->renderer.core.renderer3D.getFov();
+  const auto& rs = engine->renderer.core.getSettings();
+  float screenW = rs.getWidth();   // 512 in Tyra's default settings
+  float screenH = rs.getHeight();  // 448
   float halfH = dist * tanf(fov * 0.008726646F);
-  float halfW = halfH * (512.0F / 448.0F);
-  bool sheet = atBench && helpVisible;
-  float barHalfW = halfW * (sheet ? 0.92F : 0.72F);
-  float advance =
-      sheet ? (barHalfW - 0.2F) / 18.0F : (barHalfW * 2.0F * 0.9F) / 20.0F;
-  float cell = advance * (sheet ? 0.16F : 0.15F);
-  char waxPage[8];
-  int w = static_cast<int>(wax + 0.01F);
-  if (w < 0) w = 0;
-  if (w > 99) w = 99;
-  waxPage[0] = 'W';
-  waxPage[1] = 'A';
-  waxPage[2] = 'X';
-  waxPage[3] = ' ';
-  int waxN = 4;
-  if (w >= 10) waxPage[waxN++] = static_cast<char>('0' + (w / 10));
-  waxPage[waxN++] = static_cast<char>('0' + (w % 10));
-  waxPage[waxN] = '\0';
+  float halfW = halfH * (screenW / screenH);
+  // World units per screen pixel on the plane `dist` in front of the camera.
+  float px = halfH / (screenH * 0.5F);
 
   // Same basis as Tyra's lookAt. Screen right is worldUp x back.
   Vec4 back = camPos - camLook;
@@ -1588,7 +3657,7 @@ void RacerGame::drawHelp(float dt) {
   up.normalize();
 
   Color inkc(255.0F, 236.0F, 214.0F);
-  auto paint = [&](const char* s, Vec4 pen) {
+  auto paint = [&](const char* s, Vec4 pen, float advance, float cell) {
     int len = textLen(s);
     for (int i = 0; i < len; i++) {
       unsigned char rows[7];
@@ -1623,98 +3692,250 @@ void RacerGame::drawHelp(float dt) {
     }
   };
 
-  const char* lefts[4] = {"HOLD SQUARE TRACE", "CIRCLE COPIES 2", "L1 PUTS BACK",
-                          "DPAD UP DOWN ARM"};
-  const char* rights[4] = {"RIGHT STICK ORBITS", "TRIANGLE EXITS", "SELECT HIDES",
-                           "LEFT RIGHT WIDTH"};
-  bool flash = atBench && helpHold > 0.0F && helpMsg[0] != '\0';
-  int total = sheet ? (5 + (flash ? 1 : 0)) : 1;
-  float rowPitch = cell * 10.0F;
-  float blockH = rowPitch * static_cast<float>(total);
-  float barHalfH = blockH * 0.5F + cell * 1.2F;
-  float yCenter = sheet ? -halfH * 0.42F : -halfH * 0.62F;
-  Vec4 mid = camPos - back * dist + up * yCenter;
-  mid.w = 1.0F;
-  auto center = [&](const char* s, float y) {
-    float textW = static_cast<float>(textLen(s)) * advance;
-    Vec4 pen = mid - right * (textW * 0.5F) + up * y;
+  // A bar is a solid dark backing with cream rules above and below, anchored
+  // to the top or bottom edge of the screen with a small margin.
+  struct Bar {
+    Vec4 mid;
+    float halfW;
+    float halfH;
+    float advance;
+    float cell;
+    float pitch;
+    float firstRowY;  // pen height of row 0, relative to mid
+  };
+  const float marginPx = 8.0F;
+  auto makeBar = [&](int rows, float barHalfW, float advance, float cell,
+                     bool atTop) {
+    Bar b;
+    b.halfW = barHalfW;
+    b.advance = advance;
+    b.cell = cell;
+    b.pitch = cell * 10.0F;
+    // Text spans from the top of the first glyph to the bottom of the last one
+    // (glyph rows sit at 0..6 cells; lines are drawn ~1px thicker downward),
+    // with equal padding above and below.
+    float textH = b.pitch * static_cast<float>(rows - 1) + cell * 6.0F + px;
+    b.halfH = textH * 0.5F + cell * 2.5F;
+    b.firstRowY = textH * 0.5F;
+    float yCenter = atTop ? halfH - marginPx * px - b.halfH
+                          : -halfH + marginPx * px + b.halfH;
+    b.mid = camPos - back * dist + up * yCenter;
+    b.mid.w = 1.0F;
+    return b;
+  };
+  auto rowY = [&](const Bar& b, int row) {
+    return b.firstRowY - b.pitch * static_cast<float>(row);
+  };
+  auto textW = [&](const char* s, float advance, float cell) {
+    int n = textLen(s);
+    if (n <= 0) return 0.0F;
+    return advance * static_cast<float>(n - 1) + cell * 5.0F;
+  };
+  auto center = [&](const Bar& b, const char* s, int row) {
+    Vec4 pen = b.mid - right * (textW(s, b.advance, b.cell) * 0.5F) +
+               up * rowY(b, row);
     pen.w = 1.0F;
-    paint(s, pen);
+    paint(s, pen, b.advance, b.cell);
+  };
+  Color band(42.0F, 20.0F, 58.0F);
+  auto backing = [&](const Bar& b) {
+    // Solid: one line per screen scanline across the bar height.
+    int bandRows = static_cast<int>(b.halfH * 2.0F / px) + 1;
+    if (bandRows < 1) bandRows = 1;
+    if (bandRows > 256) bandRows = 256;
+    float bandStep = (b.halfH * 2.0F) / static_cast<float>(bandRows);
+    for (int i = 0; i <= bandRows; i++) {
+      float y = -b.halfH + bandStep * static_cast<float>(i);
+      Vec4 l = b.mid - right * b.halfW + up * y;
+      Vec4 r = b.mid + right * b.halfW + up * y;
+      l.w = 1.0F;
+      r.w = 1.0F;
+      line(l, r, band);
+    }
+  };
+  auto rules = [&](const Bar& b) {
+    Vec4 topA = b.mid - right * b.halfW + up * b.halfH;
+    Vec4 topB = b.mid + right * b.halfW + up * b.halfH;
+    Vec4 botA = b.mid - right * b.halfW - up * b.halfH;
+    Vec4 botB = b.mid + right * b.halfW - up * b.halfH;
+    topA.w = 1.0F;
+    topB.w = 1.0F;
+    botA.w = 1.0F;
+    botB.w = 1.0F;
+    line(topA, topB, inkc);
+    line(botA, botB, inkc);
   };
 
-  Color band(42.0F, 20.0F, 58.0F);
-  const int bandRows = 18;
-  for (int i = 0; i < bandRows; i++) {
-    float y = -barHalfH + (barHalfH * 2.0F) *
-                               (static_cast<float>(i) + 0.5F) /
-                               static_cast<float>(bandRows);
-    Vec4 a = mid - right * barHalfW + up * y;
-    Vec4 b = mid + right * barHalfW + up * y;
-    a.w = 1.0F;
-    b.w = 1.0F;
-    line(a, b, band);
-  }
+  bool sheet = atBench && helpVisible;
+  bool flash = (atBench || inCar) && helpHold > 0.0F && helpMsg[0] != '\0';
+  // The big sheet's type size; the wax bar uses it too so they match.
+  float sheetHalfW = halfW * 0.92F;
+  float sheetAdvance = (sheetHalfW - 0.2F) / 18.0F;
+  float sheetCell = sheetAdvance * 0.16F;
 
-  if (!sheet) {
-    center(atBench ? helpMsg : "TRIANGLE ENTERS", blockH * 0.5F - rowPitch * 0.5F);
-  } else {
+  // Top: the help sheet, or a one-line message bar.
+  if (sheet) {
+    const char* lefts[4] = {"LEFT STICK CURSOR", "HOLD SQUARE TRACE",
+                            "CIRCLE COPIES 2", "L1 PUTS BACK"};
+    const char* rights[4] = {"RIGHT STICK ORBITS", "DPAD UP DOWN ARM",
+                             "LEFT RIGHT WIDTH", "TRIANGLE EXITS"};
+    Bar b = makeBar(5 + (flash ? 1 : 0), sheetHalfW, sheetAdvance, sheetCell,
+                    true);
+    backing(b);
     int row = 0;
-    if (flash) {
-      center(helpMsg, blockH * 0.5F - rowPitch * (static_cast<float>(row) + 0.5F));
-      row++;
-    }
+    if (flash) center(b, helpMsg, row++);
     for (int i = 0; i < 4; i++) {
-      float y = blockH * 0.5F - rowPitch * (static_cast<float>(row) + 0.5F);
-      Vec4 leftPen = mid - right * (barHalfW - 0.15F) + up * y;
-      Vec4 rightPen = mid + right * 0.18F + up * y;
+      float y = rowY(b, row);
+      Vec4 leftPen = b.mid - right * (b.halfW - 0.15F) + up * y;
+      Vec4 rightPen = b.mid + right * 0.18F + up * y;
       leftPen.w = 1.0F;
       rightPen.w = 1.0F;
-      paint(lefts[i], leftPen);
-      paint(rights[i], rightPen);
+      paint(lefts[i], leftPen, b.advance, b.cell);
+      paint(rights[i], rightPen, b.advance, b.cell);
       row++;
     }
-    center(waxPage, blockH * 0.5F - rowPitch * (static_cast<float>(row) + 0.5F));
+    center(b, "START CLOSES HELP", row);
+    rules(b);
+  } else if (!atBench || flash) {
+    float msgHalfW = halfW * 0.72F;
+    float msgAdvance = (msgHalfW * 2.0F * 0.9F) / 20.0F;
+    Bar b = makeBar(1, msgHalfW, msgAdvance, msgAdvance * 0.15F, true);
+    backing(b);
+    center(b, flash ? helpMsg : "TRIANGLE ENTERS", 0);
+    rules(b);
   }
 
-  Vec4 topA = mid - right * barHalfW + up * barHalfH;
-  Vec4 topB = mid + right * barHalfW + up * barHalfH;
-  Vec4 botA = mid - right * barHalfW - up * barHalfH;
-  Vec4 botB = mid + right * barHalfW - up * barHalfH;
-  topA.w = 1.0F;
-  topB.w = 1.0F;
-  botA.w = 1.0F;
-  botB.w = 1.0F;
-  line(topA, topB, inkc);
-  line(botA, botB, inkc);
+  // Bottom: the wax count, always shown while seated at the bench.
+  if (atBench) {
+    char waxPage[8];
+    int w = static_cast<int>(wax + 0.01F);
+    if (w < 0) w = 0;
+    if (w > 99) w = 99;
+    waxPage[0] = 'W';
+    waxPage[1] = 'A';
+    waxPage[2] = 'X';
+    waxPage[3] = ' ';
+    int waxN = 4;
+    if (w >= 10) waxPage[waxN++] = static_cast<char>('0' + (w / 10));
+    waxPage[waxN++] = static_cast<char>('0' + (w % 10));
+    waxPage[waxN] = '\0';
+    // Fixed width (sized for "WAX 00") so the bar does not jump as wax changes.
+    float waxHalfW = textW("WAX 00", sheetAdvance, sheetCell) * 0.5F +
+                     sheetAdvance * 1.5F;
+    Bar b = makeBar(1, waxHalfW, sheetAdvance, sheetCell, false);
+    backing(b);
+    center(b, waxPage, 0);
+    rules(b);
+  }
+  (void)dt;
 }
 
 void RacerGame::loop() {
-  float dt = 1.0F / 60.0F;
-  unsigned int fps = engine->info.getFps();
-  if (fps >= 20 && fps <= 120) dt = 1.0F / static_cast<float>(fps);
-  glitchPhase++;
+  PROF_LAP(ProfEngine);
+  PROF_NOTE_TYRA_FPS(engine->info.getFps());
+  // Frame time from the EE clock, snapped to whole fields. The old dt came
+  // from info.getFps(), which samples a single frame every fifth frame, so
+  // when frames alternated between 2 and 3 fields the motion speed jumped.
+  unsigned int nowCycles = eeCycles();
+  float dt = 1.0F / kFieldHz;
+  if (frameCyclesValid) {
+    float raw = static_cast<float>(nowCycles - lastFrameCycles) / kEeHz;
+    float fields = floorf(raw * kFieldHz + 0.5F);
+    if (fields >= 1.0F && fabsf(raw * kFieldHz - fields) < 0.25F) {
+      dt = fields / kFieldHz;
+    } else {
+      dt = raw;
+    }
+    if (dt < 1.0F / 120.0F) dt = 1.0F / 120.0F;
+    if (dt > 1.0F / 15.0F) dt = 1.0F / 15.0F;
+  }
+  lastFrameCycles = nowCycles;
+  frameCyclesValid = true;
+  glitchClock += dt * kFeelHz;
+  while (glitchClock >= 1.0F) {
+    glitchPhase++;
+    glitchClock -= 1.0F;
+  }
 
-  if (!atBench) updateLook(dt);
+#ifdef RACER_TEST_FP
+  testFpScript(dt);
+  bool selectClick = tin.select;
+#else
+  bool selectClick = engine->pad.getClicked().Select != 0;
+#endif
+  // Select flips first/third person on foot and in the car (driver's seat
+  // vs chase camera). The bench keeps its own camera and ignores it.
+  if (!atBench && selectClick) toggleView();
+#ifdef RACER_TEST_FPCAR
+  testFpCarView(dt);
+#endif
+  if (!atBench) {
+    if (firstPerson) {
+      updateFirstPersonLook(dt);
+    } else {
+      updateLook(dt);
+    }
+  }
   tryEnterExit();
   if (inCar) {
+    PROF_LAP(ProfUpdate);
     updateInCar(dt);
+    PROF_LAP(ProfPhysics);
   } else if (!atBench) {
     updateOnFoot(dt);
   }
   if (!inCar) updateCraft(dt);
-  updateCubes(dt);
+  PROF_LAP(ProfUpdate);
+  // Cubes step at a fixed 60 Hz so stacks settle the same at any frame rate.
+  {
+    int steps = static_cast<int>(dt * kFieldHz + 0.5F);
+    if (steps < 1) steps = 1;
+    if (steps > 4) steps = 4;
+    float h = dt / static_cast<float>(steps);
+    for (int k = 0; k < steps; k++) updateCubes(h);
+  }
+  PROF_LAP(ProfPhysics);
   updateCamera(dt);
+#ifdef RACER_TEST_CAR
+  testCarCamera(dt);
+#endif
+  PROF_LAP(ProfUpdate);
 
+  Tyra::PlanesClipAlgorithm::clipMargin =
+      (firstPerson && !atBench) ? kFpClipMargin : kTpClipMargin;
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
   engine->renderer.renderer3D.usePipeline(stapip);
+  PROF_LAP(ProfBegin);
   drawWorld();
+  PROF_LAP(ProfWorld);
   drawBench();
+  PROF_LAP(ProfBench);
   drawCubes();
+  PROF_LAP(ProfCubes);
   drawCar();
+  PROF_LAP(ProfCar);
   drawPlayer();
+  PROF_LAP(ProfPlayer);
   drawHelp(dt);
+  PROF_LAP(ProfHelp);
   engine->renderer.renderer3D.utility.flushLines();
+  PROF_LAP(ProfFlush);
+#ifdef RACER_CAP_FIELDS
+  // Optional fixed frame rate (-DRACER_CAP_FIELDS=2 -> steady 30 FPS) for
+  // when frames stop fitting in one field: wait out the fields this frame
+  // has not used yet, endFrame() then flips on field N. dt follows.
+  {
+    float used = static_cast<float>(eeCycles() - lastFrameCycles) *
+                 (kFieldHz / kEeHz);
+    for (int passed = static_cast<int>(used + 0.05F);
+         passed < RACER_CAP_FIELDS - 1; passed++) {
+      graph_wait_vsync();
+    }
+  }
+#endif
   engine->renderer.endFrame();
+  PROF_LAP(ProfVsync);
+  PROF_END_FRAME();
 }
 
 }  // namespace Racer

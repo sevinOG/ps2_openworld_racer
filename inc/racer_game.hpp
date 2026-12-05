@@ -44,6 +44,24 @@ struct CraftPart {
   float tweak;  // arm spread, modified on the bench
 };
 
+// Solved pose of one corner's upright (hub/knuckle) and everything bolted to
+// it, in world space. Rebuilt every frame by poseCorners().
+struct HubPose {
+  Tyra::Vec4 wheel;        // wheel center = spindle tip
+  Tyra::Vec4 axle;         // wheel axle direction (points toward car +right)
+  Tyra::Vec4 spindleRoot;  // where the spindle leaves the upright
+  Tyra::Vec4 lowerJoint;   // lower ball joint (lower arm outer end)
+  Tyra::Vec4 upperJoint;   // upper ball joint (upper arm outer end)
+  Tyra::Vec4 hubFwd;       // upright's forward, turned with the steering
+  Tyra::Vec4 shockEye;     // shock lower eye, on the lower arm's bracket
+  Tyra::Vec4 shockMount;   // bracket base: midpoint of the lower arm axis
+  Tyra::Vec4 armNormal;    // lower arm's "up" in its own plane (bracket dir)
+  Tyra::Vec4 shockTop;     // shock upper mount on the chassis
+  Tyra::Vec4 lowerPivot;   // chassis inner pivot (center of the arm's axis)
+  Tyra::Vec4 upperPivot;
+  float compression;       // 0..shock.travel
+};
+
 struct MountedPart {
   CraftPart part;
   int socket;  // 0-3 lower corners, 4-7 upper corners
@@ -85,6 +103,11 @@ class RacerGame : public Tyra::Game {
   bool lookHeld = false;
   bool lookWasHeld = false;
   bool lookReturning = false;
+  // First-person view (Select toggles). On foot fpYaw/fpPitch are the
+  // absolute view angles; in the car they are the look offset from the nose.
+  bool firstPerson = false;
+  float fpYaw = 0.0F;
+  float fpPitch = 0.0F;
   Tyra::Vec4 playerPos;
   Tyra::Vec4 carPos;
   Tyra::Vec4 camPos;
@@ -96,6 +119,9 @@ class RacerGame : public Tyra::Game {
   float wax = 28.0F;
   int recipe = 0;
   int glitchPhase = 0;
+  float glitchClock = 0.0F;
+  unsigned int lastFrameCycles = 0;
+  bool frameCyclesValid = false;
   float deny = 0.0F;
   float helpHold = 0.0F;
   bool helpVisible = true;
@@ -114,8 +140,19 @@ class RacerGame : public Tyra::Game {
   MountedPart mounts[kSocketCount]{};
   int mountCount = 0;
   Tyra::Vec4 benchPos;
+  HubPose hubs[4];
+  float testClock = 0.0F;
+  bool hideBody = false;  // test camera only: show the chassis without panels
+  // Anti-roll bar disconnects (front, rear; Systems::kSwayBars). Circle in
+  // the car toggles both. Drawing only for now; handling ignores them.
+  bool swayConnected[2] = {true, true};
+  float swayTwist[2] = {0.0F, 0.0F};  // right minus left arm angle (rad)
 
   float analog(unsigned char raw) const;
+  float fpAxis(unsigned char raw) const;
+  float turnShape(float a) const;
+  void toggleView();
+  void updateFirstPersonLook(float dt);
   void equipStockParts();
   float tireGrip(const TireSpec& tire) const;
   float cornerSpring(const CornerPart& corner) const;
@@ -124,6 +161,7 @@ class RacerGame : public Tyra::Game {
   void updateOnFoot(float dt);
   void updateInCar(float dt);
   void tryEnterExit();
+  void enterBench();
   void updateCamera(float dt);
   void initCubes();
   void updateCubes(float dt);
@@ -131,11 +169,15 @@ class RacerGame : public Tyra::Game {
                            float vz, float strength);
   void updateCraft(float dt);
   bool nearBench() const;
+  Tyra::Vec4 carDoorPoint() const;
+  bool nearCarDoor() const;
   bool nearCarCraft() const;
   bool socketTaken(int socket) const;
   void drawWorld();
   void drawPlayer();
   void drawCar();
+  void drawUteBody(const Tyra::Vec4& origin, const Tyra::Vec4& right,
+                   const Tyra::Vec4& up, const Tyra::Vec4& fwd);
   void drawCubes();
   void drawBench();
   void drawHelp(float dt);
@@ -147,13 +189,47 @@ class RacerGame : public Tyra::Game {
                     const Tyra::Vec4& up, const Tyra::Vec4& fwd, float x0,
                     float x1, float y0, float y1, float spread,
                     const Tyra::Color& color, bool glow);
-  void drawMountedArms(const Tyra::Vec4& origin, const Tyra::Vec4& right,
-                       const Tyra::Vec4& up, const Tyra::Vec4& fwd);
+  void drawMountedArms(const Tyra::Vec4& fwd);
+  float cornerCompression(int i, const Tyra::Vec4& origin,
+                          const Tyra::Vec4& right, const Tyra::Vec4& up,
+                          const Tyra::Vec4& fwd) const;
+  void poseCorners(const Tyra::Vec4& origin, const Tyra::Vec4& right,
+                   const Tyra::Vec4& up, const Tyra::Vec4& fwd);
+  void drawCorner(int i, const Tyra::Vec4& origin, const Tyra::Vec4& right,
+                  const Tyra::Vec4& up, const Tyra::Vec4& fwd);
+  void drawShock(const Tyra::Vec4& top, const Tyra::Vec4& eye,
+                 const Tyra::Vec4& side);
+  void drawDrivetrain(const Tyra::Vec4& origin, const Tyra::Vec4& right,
+                      const Tyra::Vec4& up, const Tyra::Vec4& fwd);
+#if defined(RACER_TEST_CAR) || defined(RACER_TEST_FPCAR)
+  void testCarSetup();
+#endif
+#ifdef RACER_TEST_CAR
+  void testCarCamera(float dt);
+#endif
+#ifdef RACER_TEST_FPCAR
+  void testFpCarView(float dt);
+#endif
+#ifdef RACER_TEST_FP
+  // Scripted pad for the first-person test build, already past analog().
+  struct TestPad {
+    float lx, ly, rx, ry;
+    bool select, triangle, gas;
+  } tin{};
+  int testPhase = -1;
+  void testFpScript(float dt);
+#endif
+#ifdef RACER_TEST_TRACE
+  int testState = 0;
+  int testWaypoint = 0;
+  int testDone = 0;
+  float testWax = 0.0F;
+  float testStateClock = 0.0F;
+  void testTraceInput(float dt, float* lx, float* ly, float* rx, float* ry,
+                      bool* square);
+#endif
   void ink(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Color& c);
   void carBasis(Tyra::Vec4* fwd, Tyra::Vec4* right, Tyra::Vec4* up) const;
-  void drawBoxLocal(const Tyra::Vec4& origin, const Tyra::Vec4& right,
-                    const Tyra::Vec4& up, const Tyra::Vec4& fwd, float hx,
-                    float hy, float hz, const Tyra::Color& color);
   void drawWheel(const Tyra::Vec4& center, const Tyra::Vec4& axle, float spin,
                  float radius, const Tyra::Color& rubber, const Tyra::Color& hub);
   void drawPenguin(const Tyra::Vec4& feet, const Tyra::Vec4& fwd,
