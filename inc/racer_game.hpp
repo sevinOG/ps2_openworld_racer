@@ -268,6 +268,18 @@ class RacerGame : public Tyra::Game {
   bool testSkipPending = false;
   int testSkippedFrames = 0;
   unsigned int testPrevCpuCycles = 0;
+  // Per-section EE cycles of this frame, and of the worst-CPU frame of the
+  // report window (upd, loader, service, misc, ground, world, edits, draw, flush).
+  static constexpr int kCostN = 12;  // + cubes, car, loader
+  unsigned int testCostCur[kCostN] = {};
+  unsigned int testCostPrev[kCostN] = {};
+  unsigned int testCostWorst[kCostN] = {};
+  unsigned int testCostStamp = 0;
+  int testRemeshSum = 0;  // full patch builds in the report window
+  int testQuadsMax = 0;   // most quads re-meshed in one frame
+  unsigned int testCurPhase[4] = {}, testPrevPhase[4] = {}, testWorstPhase[4] = {};
+  int testPrevQuads = 0, testCurQuads = 0, testWorstQuads = 0;
+  void testCost(int i);
   void testLoaderInput(float dt, LoaderInput* in);
   void testScoopScript(LoaderInput* in);
   void testDumpScript(LoaderInput* in);

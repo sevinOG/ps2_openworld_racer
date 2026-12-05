@@ -102,6 +102,14 @@ constexpr float kEeHz = 294912000.0F;
 constexpr float kFieldHz = 59.94F;
 
 namespace {
+inline unsigned int eeCycles();
+}
+#ifdef RACER_LOADER_TEST
+#define TCOST(i) testCost(i)
+#else
+#define TCOST(i) ((void)0)
+#endif
+namespace {
 inline unsigned int eeCycles() {
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
@@ -3874,6 +3882,9 @@ void RacerGame::loop() {
   // from info.getFps(), which samples a single frame every fifth frame, so
   // when frames alternated between 2 and 3 fields the motion speed jumped.
   unsigned int nowCycles = eeCycles();
+#ifdef RACER_LOADER_TEST
+  testCostStamp = nowCycles;
+#endif
   float dt = 1.0F / kFieldHz;
   if (frameCyclesValid) {
     float raw = static_cast<float>(nowCycles - lastFrameCycles) / kEeHz;
@@ -3927,7 +3938,9 @@ void RacerGame::loop() {
     PROF_LAP(ProfPhysics);
   } else if (inLoader) {
     PROF_LAP(ProfUpdate);
+    TCOST(0);
     updateInLoader(dt);
+    TCOST(1);
     PROF_LAP(ProfPhysics);
   } else if (!atBench) {
     updateOnFoot(dt);
@@ -3937,7 +3950,9 @@ void RacerGame::loop() {
   // edits near whoever is active.
   {
     const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    TCOST(0);
     Terrain::service(f.x, f.z, 10.0F);
+    TCOST(2);
   }
   PROF_LAP(ProfUpdate);
   // Cubes step at a fixed 60 Hz so stacks settle the same at any frame rate.
@@ -3968,25 +3983,42 @@ void RacerGame::loop() {
     float margin = Tyra::PlanesClipAlgorithm::clipMargin;
     Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
     const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    TCOST(3);
     ground.draw(&stapip, f.x, f.z);
+    TCOST(4);
+#ifdef RACER_LOADER_TEST
+    testRemeshSum += ground.lastRemeshes();
+    if (ground.lastQuadUpdates() > testQuadsMax) testQuadsMax = ground.lastQuadUpdates();
+    testCurQuads = ground.lastQuadUpdates();
+    for (int i = 0; i < 4; i++) testCurPhase[i] = ground.lastPhase(i);
+#endif
     Tyra::PlanesClipAlgorithm::clipMargin = margin;
   }
 #endif
+  TCOST(3);
   drawWorld();
+  TCOST(5);
   drawTerrainEdits();
+  TCOST(6);
   PROF_LAP(ProfWorld);
   drawBench();
   PROF_LAP(ProfBench);
+  TCOST(7);
   drawCubes();
+  TCOST(9);
   PROF_LAP(ProfCubes);
   drawCar();
+  TCOST(10);
   drawLoader();
+  TCOST(11);
   PROF_LAP(ProfCar);
   drawPlayer();
   PROF_LAP(ProfPlayer);
   drawHelp(dt);
   PROF_LAP(ProfHelp);
+  TCOST(7);
   engine->renderer.renderer3D.utility.flushLines();
+  TCOST(8);
   PROF_LAP(ProfFlush);
 #ifdef RACER_CAP_FIELDS
   // Optional fixed frame rate (-DRACER_CAP_FIELDS=2 -> steady 30 FPS) for
@@ -4013,6 +4045,13 @@ void RacerGame::loop() {
   }
   testPrevFrameCycles = nowCycles;
   testPrevCpuCycles = cpuCycles;
+  testPrevQuads = testCurQuads;
+  for (int i = 0; i < 4; i++) testPrevPhase[i] = testCurPhase[i];
+  for (int i = 0; i < kCostN; i++) {
+    testCostPrev[i] = testCostCur[i];
+    testCostCur[i] = 0;
+  }
+  testCostStamp = eeCycles();
 #endif
   PROF_LAP(ProfVsync);
   PROF_END_FRAME();

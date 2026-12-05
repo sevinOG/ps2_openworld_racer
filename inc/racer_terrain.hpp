@@ -24,7 +24,7 @@ constexpr int kChunkCells = 1 << kChunkShift;       // 32
 constexpr int kMaxSpans = 4;
 constexpr int kChunkPool = 40;                      // ~2.8 MB of columns
 // Columns generated per frame for the chunk being filled in the background.
-constexpr int kServiceColumns = 256;
+constexpr int kServiceColumns = 160;
 // Sim disc: edits (and chunk allocation) only happen this close to the
 // active tool. 16 m in the plan.
 constexpr float kSimDiscRadius = 16.0F * kUnitsPerMetre;
@@ -168,6 +168,12 @@ int syncFills();  // edits that had to fill a chunk on the spot
 unsigned int chunkVersion(int cx, int cz);
 int storedChunks(int* cxs, int* czs, int max);
 const Column* storedColumnAt(int ix, int iz);  // nullptr if not stored
+// The 32x32 columns of a stored chunk (row-major, z rows), or nullptr.
+const Column* chunkColumns(int cx, int cz);
+// Cells changed since the last call, as a local box (x0, z0, x1, z1) that
+// may reach 3 cells into the neighbours (-3..34); clears it. False when
+// nothing changed.
+bool takeChunkDirty(int cx, int cz, int* box);
 bool pendingChunk();
 
 }  // namespace Terrain

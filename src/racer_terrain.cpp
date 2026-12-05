@@ -18,6 +18,11 @@ struct Chunk {
   int cx, cz;
   bool live;
   unsigned int ver;  // bumped on every edit (renderer re-meshes on change)
+  // Cells changed since the renderer last asked, local coords, including a
+  // kDirtyApron-cell apron into the neighbours (their edits move this
+  // chunk's border normals). full: everything (new or restored chunk).
+  bool dirty, dirtyFull;
+  short dx0, dz0, dx1, dz1;
   long long baseSnowG;
   Column col[kChunkCells * kChunkCells];
 };
@@ -303,6 +308,8 @@ void stepPending(int budget) {
   }
   ch.live = true;
   ch.ver = ++gVerCounter;
+  ch.dirty = true;
+  ch.dirtyFull = true;
   gUsed++;
   gPend.active = false;
   rebuildHash();
@@ -330,9 +337,40 @@ inline Column* storedColumn(int ix, int iz) {
   return &ch->col[lz * kChunkCells + lx];
 }
 
+constexpr int kDirtyApron = 3;
+
+void growDirty(Chunk* ch, int lx, int lz) {
+  ch->ver = ++gVerCounter;
+  if (!ch->dirty) {
+    ch->dirty = true;
+    ch->dx0 = ch->dx1 = static_cast<short>(lx);
+    ch->dz0 = ch->dz1 = static_cast<short>(lz);
+    return;
+  }
+  if (lx < ch->dx0) ch->dx0 = static_cast<short>(lx);
+  if (lx > ch->dx1) ch->dx1 = static_cast<short>(lx);
+  if (lz < ch->dz0) ch->dz0 = static_cast<short>(lz);
+  if (lz > ch->dz1) ch->dz1 = static_cast<short>(lz);
+}
+
 void markDirty(int ix, int iz) {
-  Chunk* ch = findChunk(chunkCoord(ix), chunkCoord(iz));
-  if (ch) ch->ver = ++gVerCounter;
+  int cx = chunkCoord(ix), cz = chunkCoord(iz);
+  int lx = ix & (kChunkCells - 1), lz = iz & (kChunkCells - 1);
+  Chunk* ch = findChunk(cx, cz);
+  if (ch) growDirty(ch, lx, lz);
+  // Neighbours whose apron holds this cell.
+  int ox0 = lx < kDirtyApron ? -1 : 0, ox1 = lx >= kChunkCells - kDirtyApron ? 1 : 0;
+  int oz0 = lz < kDirtyApron ? -1 : 0, oz1 = lz >= kChunkCells - kDirtyApron ? 1 : 0;
+  if (ox0 | ox1 | oz0 | oz1) {
+    for (int oz = oz0; oz <= oz1; oz++) {
+      for (int ox = ox0; ox <= ox1; ox++) {
+        if (ox == 0 && oz == 0) continue;
+        Chunk* nb = findChunk(cx + ox, cz + oz);
+        if (nb) growDirty(nb, lx - ox * kChunkCells, lz - oz * kChunkCells);
+      }
+    }
+    gLast = ch;
+  }
   if (!gDirty) {
     gDx0 = gDx1 = ix;
     gDz0 = gDz1 = iz;
@@ -775,6 +813,28 @@ int syncFills() { return gSyncFills; }
 unsigned int chunkVersion(int cx, int cz) {
   Chunk* ch = findChunk(cx, cz);
   return ch ? ch->ver : 0;
+}
+
+bool takeChunkDirty(int cx, int cz, int* box) {
+  Chunk* ch = findChunk(cx, cz);
+  if (!ch || !ch->dirty) return false;
+  if (ch->dirtyFull) {
+    box[0] = box[1] = -kDirtyApron;
+    box[2] = box[3] = kChunkCells - 1 + kDirtyApron;
+  } else {
+    box[0] = ch->dx0;
+    box[1] = ch->dz0;
+    box[2] = ch->dx1;
+    box[3] = ch->dz1;
+  }
+  ch->dirty = false;
+  ch->dirtyFull = false;
+  return true;
+}
+
+const Column* chunkColumns(int cx, int cz) {
+  Chunk* ch = findChunk(cx, cz);
+  return ch ? ch->col : nullptr;
 }
 
 int storedChunks(int* cxs, int* czs, int max) {

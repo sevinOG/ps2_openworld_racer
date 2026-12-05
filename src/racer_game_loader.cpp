@@ -384,7 +384,7 @@ void RacerGame::drawTerrainEdits() {
   // Only the part near the action, so the grid stays fine.
   {
     const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
-    const int kReach = 70;
+    const int kReach = 48;
     int fx = Terrain::cellOf(f.x);
     int fz = Terrain::cellOf(f.z);
     if (x0 < fx - kReach) x0 = fx - kReach;
@@ -395,9 +395,9 @@ void RacerGame::drawTerrainEdits() {
   }
   // Keep the overlay near the focus and within a fixed line budget.
   int span = (x1 - x0) > (z1 - z0) ? (x1 - x0) : (z1 - z0);
-  int stride = span / 26 + 1;
+  int stride = span / 22 + 1;
   if (stride < 2) stride = 2;
-  const int kMax = 40;
+  const int kMax = 30;
   int nx = (x1 - x0) / stride + 1;
   int nz = (z1 - z0) / stride + 1;
   if (nx > kMax) nx = kMax;
@@ -412,8 +412,12 @@ void RacerGame::drawTerrainEdits() {
         kind[j][i] = 0;
         continue;
       }
-      Terrain::Column c;
-      Terrain::columnAt(ix, iz, &c);
+      const Terrain::Column* cp = Terrain::storedColumnAt(ix, iz);
+      if (!cp) {
+        kind[j][i] = 0;
+        continue;
+      }
+      const Terrain::Column& c = *cp;
       hts[j][i] = Terrain::columnTop(c) + 0.03F;
       float snowT = 0.0F;
       bool touched = false;
@@ -485,7 +489,7 @@ void RacerGame::testScoopReport(const char* tag) {
   float cpuMs = testFrames > 0 ? testCpuMsSum / static_cast<float>(testFrames) : 0.0F;
   printf("MASS %s t=%.2f ground=%lldg bucket=%lldg base=%lldg err=%lldg "
          "(%.4f%% of moved, %.6f%% of base) cut=%lldg dumped=%lldg graded=%lldg lost=%dg fill=%.0f%% "
-         "lift=%.2f tilt=%.2f sink=%.3fu tris=%d remesh=%d chunks=%d refused=%d sync=%d frame avg=%.2fms max=%.2fms "
+         "lift=%.2f tilt=%.2f sink=%.3fu tris=%d remesh=%d quadsmax=%d chunks=%d refused=%d sync=%d frame avg=%.2fms max=%.2fms "
          "(%.1f fps) cpu avg=%.2fms max=%.2fms over %d frames (+%d report frames "
          "not timed)\n",
          tag, scoopClock, now, bucket, base, err, errPctMoved, errPctBase,
@@ -493,15 +497,34 @@ void RacerGame::testScoopReport(const char* tag) {
          Terrain::lostG(), loader.fill() * 100.0F,
          loader.lift, loader.tilt,
          Terrain::generator(loader.rx, loader.rz) + loader.tireR - loader.rearAxle.y,
-         ground.lastTris(), ground.lastRemeshes(), Terrain::chunksInUse(),
+         ground.lastTris(), testRemeshSum, testQuadsMax, Terrain::chunksInUse(),
          Terrain::refusedEdits(), Terrain::syncFills(), avgMs, testFrameMsMax,
          avgMs > 0.0F ? 1000.0F / avgMs : 0.0F, cpuMs, testCpuMsMax,
          testFrames, testSkippedFrames);
+  {
+    float k = 1000.0F / kEeHzL;
+    const unsigned int* w = testCostWorst;
+    printf("COST %s worst-cpu frame ms: upd=%.2f loader=%.2f service=%.2f misc=%.2f ground=%.2f "
+           "world=%.2f edits=%.2f draw=%.2f flush=%.2f (cubes=%.2f car=%.2f loader=%.2f) gq=%d [tops=%.2f corners=%.2f colours=%.2f quads=%.2f]\n",
+           tag, w[0] * k, w[1] * k, w[2] * k, w[3] * k, w[4] * k, w[5] * k, w[6] * k,
+           w[7] * k, w[8] * k, w[9] * k, w[10] * k, w[11] * k, testWorstQuads, testWorstPhase[0] * k, testWorstPhase[1] * k,
+           testWorstPhase[2] * k, testWorstPhase[3] * k);
+    for (int i = 0; i < kCostN; i++) testCostWorst[i] = 0;
+  }
+  testRemeshSum = 0;
+  testQuadsMax = 0;
   testFrameMsSum = 0.0F;
   testFrameMsMax = 0.0F;
   testCpuMsSum = 0.0F;
   testCpuMsMax = 0.0F;
   testFrames = 0;
+}
+
+void RacerGame::testCost(int i) {
+  unsigned int now;
+  asm volatile("mfc0 %0, $9" : "=r"(now));
+  testCostCur[i] += now - testCostStamp;
+  testCostStamp = now;
 }
 
 void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
@@ -522,7 +545,12 @@ void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
     testFrameMsSum += ms;
     if (ms > testFrameMsMax) testFrameMsMax = ms;
     testCpuMsSum += cpu;
-    if (cpu > testCpuMsMax) testCpuMsMax = cpu;
+    if (cpu > testCpuMsMax) {
+      testCpuMsMax = cpu;
+      for (int i = 0; i < kCostN; i++) testCostWorst[i] = testCostPrev[i];
+      testWorstQuads = testPrevQuads;
+      for (int i = 0; i < 4; i++) testWorstPhase[i] = testPrevPhase[i];
+    }
     testFrames++;
   }
 }
