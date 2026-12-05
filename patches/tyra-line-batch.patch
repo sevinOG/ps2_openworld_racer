@@ -16,38 +16,188 @@ index 653ac9a..099c8db 100644
  
  $(BUILDDIR)/%.$(OBJEXT): $(SRCDIR)/%.$(VCLEXT)
 diff --git a/engine/inc/renderer/3d/renderer_3d_utility.hpp b/engine/inc/renderer/3d/renderer_3d_utility.hpp
-index 4d48171..e67b51a 100644
+index 4d48171..e91bccf 100644
 --- a/engine/inc/renderer/3d/renderer_3d_utility.hpp
 +++ b/engine/inc/renderer/3d/renderer_3d_utility.hpp
-@@ -37,6 +37,10 @@ class Renderer3DUtility {
-   void drawLine(const Vec4& from, const Vec4& to);
-   void drawLine(const Vec4& from, const Vec4& to, const Color& color);
- 
+@@ -1,67 +1,109 @@
+-/*
+-# _____        ____   ___
+-#   |     \/   ____| |___|
+-#   |     |   |   \  |   |
+-#-----------------------------------------------------------------------
+-# Copyright 2022, tyra - https://github.com/h4570/tyra
+-# Licensed under Apache License 2.0
+-# Sandro Sobczyński <sandro.sobczynski@gmail.com>
+-*/
+-
+-#pragma once
+-
+-#include "math/vec4.hpp"
+-#include "renderer/models/color.hpp"
+-#include "renderer/core/3d/bbox/core_bbox.hpp"
+-#include "../core/renderer_core.hpp"
+-#include "renderer/core/3d/clipper/planes_clip_algorithm.hpp"
+-
+-namespace Tyra {
+-
+-/**
+- * Debug functions, without z buffer, with bad performance.
+- *
+- * Remember to use these functions AFTER all 3D rendering,
+- * otherwise lines will be overwritten! There is Github issue about that.
+- */
+-class Renderer3DUtility {
+- public:
+-  Renderer3DUtility();
+-  ~Renderer3DUtility();
+-
+-  void init(RendererCore* core);
+-
+-  void drawBox(const Vec4& v, const float& size);
+-  void drawBox(const Vec4& v, const float& size, const Color& color);
+-
+-  void drawLine(const Vec4& from, const Vec4& to);
+-  void drawLine(const Vec4& from, const Vec4& to, const Color& color);
+-
+-  void drawBBox(const CoreBBox& v);
+-  void drawBBox(const CoreBBox& v, const Color& color);
+-
+- private:
+-  std::array<PlanesClipVertex, 9> clippedVerts;
+-  std::array<PlanesClipVertexPtrs, 3> clipInput;
+-
+-  RendererCore* core;
+-  prim_t prim;
+-
+-  Vec4 convertVertices(const Vec4& v, const Vec4& scale);
+-
+-  void fillBBoxVertices(std::array<std::array<Vec4, 4>, 6>& v,
+-                        const CoreBBox& bbox);
+-
+-  color_t getGSColor(const Color& color);
+-
+-  /**
+-   * @return true - To draw
+-   * @return false - To skip (outside view frustum)
+-   */
+-  bool calcLineVertices(xyz_t* outputArray, const Vec4& a, const Vec4& b,
+-                        const Vec4& scale);
+-
+-  PlanesClipAlgorithm planesClipAlgorithm;
+-};
+-
+-}  // namespace Tyra
++/*
++# _____        ____   ___
++#   |     \/   ____| |___|
++#   |     |   |   \  |   |
++#-----------------------------------------------------------------------
++# Copyright 2022, tyra - https://github.com/h4570/tyra
++# Licensed under Apache License 2.0
++# Sandro Sobczyński <sandro.sobczynski@gmail.com>
++*/
++
++#pragma once
++
++#include "math/vec4.hpp"
++#include "renderer/models/color.hpp"
++#include "renderer/core/3d/bbox/core_bbox.hpp"
++#include "../core/renderer_core.hpp"
++#include "renderer/core/3d/clipper/planes_clip_algorithm.hpp"
++
++namespace Tyra {
++
++/**
++ * Debug functions, without z buffer, with bad performance.
++ *
++ * Remember to use these functions AFTER all 3D rendering,
++ * otherwise lines will be overwritten! There is Github issue about that.
++ */
++class Renderer3DUtility {
++ public:
++  Renderer3DUtility();
++  ~Renderer3DUtility();
++
++  void init(RendererCore* core);
++
++  void drawBox(const Vec4& v, const float& size);
++  void drawBox(const Vec4& v, const float& size, const Color& color);
++
++  void drawLine(const Vec4& from, const Vec4& to);
++  void drawLine(const Vec4& from, const Vec4& to, const Color& color);
++
 +  // Many lines, one GS sync. drawLine() syncs the GIF channel per segment.
 +  void pushLine(const Vec4& from, const Vec4& to, const Color& color);
 +  void flushLines();
 +
-   void drawBBox(const CoreBBox& v);
-   void drawBBox(const CoreBBox& v, const Color& color);
- 
-@@ -44,6 +48,15 @@ class Renderer3DUtility {
-   std::array<PlanesClipVertex, 9> clippedVerts;
-   std::array<PlanesClipVertexPtrs, 3> clipInput;
- 
++  // Running totals for profiling (never reset by the engine): batches sent,
++  // lines pushed, lines that survived clipping, EE cycles spent in
++  // flushLines().
++  u32 statFlushes = 0;
++  u32 statLinesPushed = 0;
++  u32 statLinesVisible = 0;
++  u32 statFlushCycles = 0;
++
++  void drawBBox(const CoreBBox& v);
++  void drawBBox(const CoreBBox& v, const Color& color);
++
++ private:
++  std::array<PlanesClipVertex, 9> clippedVerts;
++  std::array<PlanesClipVertexPtrs, 3> clipInput;
++
 +  struct BatchedLine {
 +    Vec4 from;
 +    Vec4 to;
 +    Color color;
 +  };
-+  static const int kLineBatchMax = 32;
++  // 256 lines -> 2 passes x 256 x 3 dwords = 768 qwords of GIF data per
++  // batch, well inside one DMA chain packet.
++  static const int kLineBatchMax = 256;
++  static const int kLinePacketQwords = 1024;
 +  BatchedLine lineBatch[kLineBatchMax];
 +  int lineBatchCount;
++  xyz_t lineVerts[kLineBatchMax][2];
++  u64 lineColors[kLineBatchMax];
++  // Two persistent packets: one is filled while the other may still be in
++  // flight on the GIF channel.
++  packet2_t* linePackets[2] = {nullptr, nullptr};
++  int linePacketIndex = 0;
 +
-   RendererCore* core;
-   prim_t prim;
- 
++  /** wait = true: block until the GIF DMA is done (end of frame). */
++  void flushLineBatch(bool wait);
++
++  RendererCore* core;
++  prim_t prim;
++
++  Vec4 convertVertices(const Vec4& v, const Vec4& scale);
++
++  void fillBBoxVertices(std::array<std::array<Vec4, 4>, 6>& v,
++                        const CoreBBox& bbox);
++
++  color_t getGSColor(const Color& color);
++
++  /**
++   * @return true - To draw
++   * @return false - To skip (outside view frustum)
++   */
++  bool calcLineVertices(xyz_t* outputArray, const Vec4& a, const Vec4& b,
++                        const Vec4& scale);
++
++  /**
++   * Same result as calcLineVertices() with scale (2048, 2048, 0xFFFFFF/32),
++   * but clips the segment directly (same planes, order and lerp formulas as
++   * PlanesClipAlgorithm on the degenerate a-b-a triangle) and skips the
++   * clipper entirely when both ends are inside or both are outside one plane.
++   */
++  bool calcBatchedLine(xyz_t* outputArray, const Vec4& a, const Vec4& b,
++                       float zNear, float zFar);
++
++  PlanesClipAlgorithm planesClipAlgorithm;
++};
++
++}  // namespace Tyra
 diff --git a/engine/src/renderer/3d/renderer_3d_utility.cpp b/engine/src/renderer/3d/renderer_3d_utility.cpp
-index 62a90d9..7bd9d0d 100644
+index 62a90d9..78c8078 100644
 --- a/engine/src/renderer/3d/renderer_3d_utility.cpp
 +++ b/engine/src/renderer/3d/renderer_3d_utility.cpp
 @@ -19,7 +19,7 @@
@@ -59,7 +209,7 @@ index 62a90d9..7bd9d0d 100644
  
  Renderer3DUtility::~Renderer3DUtility() {}
  
-@@ -111,6 +111,61 @@ void Renderer3DUtility::drawLine(const Vec4& from, const Vec4& to,
+@@ -111,6 +111,114 @@ void Renderer3DUtility::drawLine(const Vec4& from, const Vec4& to,
    packet2_free(packet);
  }
  
@@ -69,55 +219,211 @@ index 62a90d9..7bd9d0d 100644
 +  lineBatch[lineBatchCount].to = to;
 +  lineBatch[lineBatchCount].color = color;
 +  lineBatchCount++;
-+  if (lineBatchCount >= kLineBatchMax) flushLines();
++  if (lineBatchCount >= kLineBatchMax) flushLineBatch(false);
 +}
 +
-+void Renderer3DUtility::flushLines() {
-+  if (lineBatchCount <= 0) return;
++namespace {
++inline u32 eeCycles() {
++  u32 c;
++  asm volatile("mfc0 %0, $9" : "=r"(c));
++  return c;
++}
++}  // namespace
 +
-+  const s8 thickness = 2;
-+  const int count = lineBatchCount;
-+  const s16 packetSize = static_cast<s16>(24 * thickness * count);
-+  auto* packet =
-+      packet2_create(packetSize, P2_TYPE_NORMAL, P2_MODE_CHAIN, false);
++void Renderer3DUtility::flushLines() { flushLineBatch(true); }
 +
-+  packet2_chain_open_end(packet, 0, 0);
-+  bool drew = false;
-+
-+  for (s8 pass = 0; pass < thickness; pass++) {
-+    Vec4 scale(2048.0F + pass, 2048.0F + pass,
-+               static_cast<float>(0xFFFFFF) / 32.0F, 1.0F);
-+    for (int i = 0; i < count; i++) {
-+      std::array<xyz_t, 2> outputVerts;
-+      if (!calcLineVertices(outputVerts.data(), lineBatch[i].from,
-+                            lineBatch[i].to, scale)) {
-+        continue;
-+      }
-+      drew = true;
-+      auto gsColor = getGSColor(lineBatch[i].color);
-+      packet2_update(packet, draw_prim_start(packet->next, 0, &prim, &gsColor));
-+      packet2_add_u64(packet, outputVerts[0].xyz);
-+      packet2_add_u64(packet, outputVerts[1].xyz);
-+      packet2_update(packet,
-+                     draw_prim_end(packet->next, 2, TYRA_UTILS_LINE_REGLIST));
-+      packet2_pad128(packet, 0);
-+    }
-+  }
-+
-+  lineBatchCount = 0;
-+  if (!drew) {
-+    packet2_free(packet);
++void Renderer3DUtility::flushLineBatch(bool wait) {
++  if (lineBatchCount <= 0) {
++    if (wait) dma_channel_wait(DMA_CHANNEL_GIF, 0);
 +    return;
 +  }
++  const u32 statStart = eeCycles();
++  statFlushes++;
++  statLinesPushed += static_cast<u32>(lineBatchCount);
++
++  const int count = lineBatchCount;
++  lineBatchCount = 0;
++
++  // Transform and clip each line once (calcBatchedLine). Visible lines are
++  // compacted to the front of lineVerts/lineColors.
++  const auto& clipSettings = core->getSettings();
++  const float zNear = clipSettings.getNear() + PlanesClipAlgorithm::clipMargin;
++  const float zFar = -clipSettings.getFar();
++  int visible = 0;
++  for (int i = 0; i < count; i++) {
++    if (!calcBatchedLine(lineVerts[visible], lineBatch[i].from,
++                         lineBatch[i].to, zNear, zFar)) {
++      continue;
++    }
++    color_t c = getGSColor(lineBatch[i].color);
++    c.q = 1.0F;
++    lineColors[visible] = c.rgbaq;
++    visible++;
++  }
++  statLinesVisible += static_cast<u32>(visible);
++  if (visible == 0) {
++    if (wait) dma_channel_wait(DMA_CHANNEL_GIF, 0);
++    statFlushCycles += eeCycles() - statStart;
++    return;
++  }
++
++  if (linePackets[0] == nullptr) {
++    for (int k = 0; k < 2; k++) {
++      linePackets[k] = packet2_create(kLinePacketQwords, P2_TYPE_NORMAL,
++                                      P2_MODE_CHAIN, false);
++    }
++  }
++  packet2_t* packet = linePackets[linePacketIndex];
++  linePacketIndex ^= 1;
++  // This packet was sent two batches ago; the previous send waited for it.
++  packet2_reset(packet, false);
++  packet2_chain_open_end(packet, 0, 0);
++
++  // Same GS state as draw_prim_start()/draw_prim_end() per line, but one
++  // PRIM write and one REGLIST tag for the whole batch:
++  //   [A+D: PRIM] [REGLIST x (2 * visible): RGBAQ, XYZ2, XYZ2]
++  // Pass 1 is the thickening copy, offset by the 2049/2048 screen scale.
++  const s8 thickness = 2;
++  const u32 loops = static_cast<u32>(visible) * thickness;
++  packet2_add_u64(packet, GIF_SET_TAG(1, 0, 0, 0, GIF_FLG_PACKED, 1));
++  packet2_add_u64(packet, GIF_REG_AD);
++  packet2_add_u64(packet,
++                  GS_SET_PRIM(prim.type, prim.shading, prim.mapping,
++                              prim.fogging, prim.blending, prim.antialiasing,
++                              prim.mapping_type, 0, prim.colorfix));
++  packet2_add_u64(packet, GS_REG_PRIM);
++  packet2_add_u64(packet, GIF_SET_TAG(loops, 1, 0, 0, GIF_FLG_REGLIST, 3));
++  packet2_add_u64(packet, ((u64)GIF_REG_RGBAQ) << 0 |
++                              ((u64)GIF_REG_XYZ2) << 4 |
++                              ((u64)GIF_REG_XYZ2) << 8);
++  for (s8 pass = 0; pass < thickness; pass++) {
++    for (int i = 0; i < visible; i++) {
++      xyz_t a = lineVerts[i][0];
++      xyz_t b = lineVerts[i][1];
++      if (pass > 0) {
++        a.x = static_cast<u16>((static_cast<u32>(a.x) * 2049U + 1024U) >> 11);
++        a.y = static_cast<u16>((static_cast<u32>(a.y) * 2049U + 1024U) >> 11);
++        b.x = static_cast<u16>((static_cast<u32>(b.x) * 2049U + 1024U) >> 11);
++        b.y = static_cast<u16>((static_cast<u32>(b.y) * 2049U + 1024U) >> 11);
++      }
++      packet2_add_u64(packet, lineColors[i]);
++      packet2_add_u64(packet, a.xyz);
++      packet2_add_u64(packet, b.xyz);
++    }
++  }
++  packet2_pad128(packet, 0);
 +
 +  packet2_update(packet, draw_finish(packet->next));
 +  packet2_chain_close_tag(packet);
 +  dma_channel_wait(DMA_CHANNEL_GIF, 0);
 +  dma_channel_send_packet2(packet, DMA_CHANNEL_GIF, true);
-+  dma_channel_wait(DMA_CHANNEL_GIF, 0);
-+  packet2_free(packet);
++  if (wait) dma_channel_wait(DMA_CHANNEL_GIF, 0);
++  statFlushCycles += eeCycles() - statStart;
 +}
 +
  void Renderer3DUtility::drawBBox(const CoreBBox& v, const Color& color) {
    const u8 stripsCount = 6;
    const u8 vertCount = 4;
+@@ -312,4 +420,102 @@ bool Renderer3DUtility::calcLineVertices(xyz_t* outputArray, const Vec4& a,
+   return true;
+ }
+ 
++namespace {
++// Outcode bits, inside tests copied from PlanesClipAlgorithm::isInside().
++inline u32 lineOutcode(const Vec4& p, float zNear, float zFar) {
++  u32 c = 0;
++  if (!(p.x <= 0.5F * p.w)) c |= 1;
++  if (!(p.x >= -0.5F * p.w)) c |= 2;
++  if (!(p.y <= 0.5F * p.w)) c |= 4;
++  if (!(p.y >= -0.5F * p.w)) c |= 8;
++  if (!(p.z <= zNear)) c |= 16;
++  if (!(p.z >= zFar)) c |= 32;
++  return c;
++}
++}  // namespace
++
++bool Renderer3DUtility::calcBatchedLine(xyz_t* outputArray, const Vec4& a,
++                                        const Vec4& b, float zNear,
++                                        float zFar) {
++  const auto& mvp = core->renderer3D.getViewProj();
++  Vec4 pa = mvp * a;
++  Vec4 pb = mvp * b;
++
++  u32 ca = lineOutcode(pa, zNear, zFar);
++  u32 cb = lineOutcode(pb, zNear, zFar);
++  if (ca & cb) return false;  // both outside the same plane
++
++  if (ca | cb) {
++    // Plane order and formulas follow PlanesClipAlgorithm::clip(): x <= .5w,
++    // x >= -.5w, y <= .5w, y >= -.5w, z <= near, z >= far. The kept segment
++    // always runs from the current a toward the current b.
++    const float limits[6] = {0.5F, -0.5F, 0.5F, -0.5F, zNear, zFar};
++    for (int plane = 0; plane < 6; plane++) {
++      u32 bit = 1U << plane;
++      bool aIn = (ca & bit) == 0;
++      bool bIn = (cb & bit) == 0;
++      if (aIn && bIn) continue;
++      if (!aIn && !bIn) return false;
++      float lim = limits[plane];
++      float p;
++      if (plane >= 4) {
++        p = (lim - pa.z) / (pb.z - pa.z);
++      } else {
++        float av = plane < 2 ? pa.x : pa.y;
++        float bv = plane < 2 ? pb.x : pb.y;
++        p = (-pa.w * lim + av) / ((pb.w - pa.w) * lim - (bv - av));
++      }
++      Vec4 q = Vec4::getByLerp(pa, pb, p);
++      // Planes up to this one are done; like the polygon clipper, only the
++      // later planes look at the new vertex.
++      u32 done = (bit << 1) - 1;
++      if (aIn) {
++        pb = q;
++        cb = lineOutcode(pb, zNear, zFar) & ~done;
++      } else {
++        pa = q;
++        ca = lineOutcode(pa, zNear, zFar) & ~done;
++      }
++      ca &= ~done;
++      if (ca & cb) return false;
++    }
++  }
++
++  // Perspective divide + screen scale, same VU0 sequence as
++  // convertVertices(). The explicit "memory" clobber matters here: without
++  // it GCC may inline the asm and read the outputs before they are stored.
++  const Vec4 scale(2048.0F, 2048.0F, static_cast<float>(0xFFFFFF) / 32.0F,
++                   1.0F);
++  Vec4 converted1, converted2;
++  asm volatile(
++      "lqc2       $vf5, 0x0(%4)         \n\t"
++      "lqc2       $vf4, 0x0(%2)         \n\t"
++      "vdiv       $Q,   $vf0w,  $vf4w   \n\t"
++      "vwaitq                           \n\t"
++      "vmulq.xyz  $vf4, $vf4,   $Q      \n\t"
++      "vmulaw.xyz $ACC, $vf5,   $vf0w   \n\t"
++      "vmadd.xyz  $vf4, $vf4,   $vf5    \n\t"
++      "sqc2       $vf4, 0x0(%0)         \n\t"
++      "lqc2       $vf6, 0x0(%3)         \n\t"
++      "vdiv       $Q,   $vf0w,  $vf6w   \n\t"
++      "vwaitq                           \n\t"
++      "vmulq.xyz  $vf6, $vf6,   $Q      \n\t"
++      "vmulaw.xyz $ACC, $vf5,   $vf0w   \n\t"
++      "vmadd.xyz  $vf6, $vf6,   $vf5    \n\t"
++      "sqc2       $vf6, 0x0(%1)         \n\t"
++      :
++      : "r"(converted1.xyzw), "r"(converted2.xyzw), "r"(pa.xyzw),
++        "r"(pb.xyzw), "r"(scale.xyzw)
++      : "memory");
++
++  outputArray[0].x = static_cast<u16>(ftoi4(converted1.x));
++  outputArray[0].y = static_cast<u16>(ftoi4(converted1.y));
++  outputArray[0].z = static_cast<u32>(ftoi4(converted1.z));
++
++  outputArray[1].x = static_cast<u16>(ftoi4(converted2.x));
++  outputArray[1].y = static_cast<u16>(ftoi4(converted2.y));
++  outputArray[1].z = static_cast<u32>(ftoi4(converted2.z));
++  return true;
++}
++
+ }  // namespace Tyra
