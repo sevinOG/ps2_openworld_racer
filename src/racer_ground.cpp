@@ -636,13 +636,112 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       writeRingQuad(si, sj, cx, cz, true);
     }
   }
+  const int base = kRingSlots * kRingSlots * 6;
+  int nearN = buildNearCoarse(&ringTriV[base], &ringTriC[base]);
   bag.vertices = ringTriV;
   colorBag.many = ringTriC;
   colorBag.single = nullptr;
-  bag.count = static_cast<u32>(kRingSlots * kRingSlots * 6);
+  bag.count = static_cast<u32>(base + nearN);
   stapip->core.render(&bag);
-  tris += ringLive * 2;
+  tris += ringLive * 2 + nearN / 3;
   detailDropped = gDetailDropped;
+}
+
+// The VU1 cull program drops a whole triangle when any vertex leaves the
+// clip volume (8x the screen each way). A 3.9-unit coarse quad beside the
+// camera has a corner almost in the camera plane and far to the side, so it
+// vanished, leaving a hole next to the camera. The coarse quads around the eye
+// are drawn again cut into kNearSub^2 pieces lying exactly on the quad's two
+// triangles (same diagonal), so where the big one survives the copies just
+// coincide with it, and where it is dropped they fill in.
+int GroundRenderer::buildNearCoarse(Vec4* nearV, Color* nearC) {
+  nearQuads = 0;
+  int ecx = static_cast<int>(floorf(eyePos.x / kChunkSize));
+  int ecz = static_cast<int>(floorf(eyePos.z / kChunkSize));
+  int n = 0;
+  const float inv = 1.0F / static_cast<float>(kNearSub);
+  float fx = eyeLook.x - eyePos.x, fy = eyeLook.y - eyePos.y, fz = eyeLook.z - eyePos.z;
+  float fl = sqrtf(fx * fx + fy * fy + fz * fz);
+  if (fl < 1e-4F) return 0;
+  fx /= fl;
+  fy /= fl;
+  fz /= fl;
+  // Would the cull drop it? A corner is risky when it sits close to the
+  // camera plane for how far off-axis it is (the clip volume reaches about 4.6
+  // units sideways per unit of depth); only quads with a risky corner and some part
+  // in front of the camera are cut up.
+  auto risky = [&](const Vec4& p, bool* front) {
+    float dx = p.x - eyePos.x, dy = p.y - eyePos.y, dz = p.z - eyePos.z;
+    float d = dx * fx + dy * fy + dz * fz;
+    if (d > 0.1F) *front = true;
+    float lx = dx - d * fx, ly = dy - d * fy, lz = dz - d * fz;
+    float lat = sqrtf(lx * lx + ly * ly + lz * lz);
+    return d < lat * 0.25F + 0.15F;
+  };
+  for (int cz = ecz - kNearR; cz <= ecz + kNearR; cz++) {
+    for (int cx = ecx - kNearR; cx <= ecx + kNearR; cx++) {
+      int si = ((cx % kRingSlots) + kRingSlots) % kRingSlots;
+      int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
+      if (ringQMode[sj][si] != 1 || ringQX[sj][si] != cx || ringQZ[sj][si] != cz) continue;
+      int k = (sj * kRingSlots + si) * 6;
+      const Vec4 p00 = ringTriV[k], p10 = ringTriV[k + 1], p11 = ringTriV[k + 2];
+      const Vec4 p01 = ringTriV[k + 5];
+      const Color c00 = ringTriC[k], c10 = ringTriC[k + 1], c11 = ringTriC[k + 2];
+      const Color c01 = ringTriC[k + 5];
+      bool front = false;
+      bool r0 = risky(p00, &front), r1 = risky(p10, &front);
+      bool r2 = risky(p11, &front), r3 = risky(p01, &front);
+      if (!(r0 || r1 || r2 || r3) || !front) continue;
+      nearQuads++;
+      // Planar point on the quad's split (p00-p10-p11 when u >= v).
+      auto at = [&](int iu, int iv, Vec4* pv, Color* pc) {
+        float u = static_cast<float>(iu) * inv, v = static_cast<float>(iv) * inv;
+        float h, r, g, b;
+        if (iu >= iv) {
+          h = p00.y + u * (p10.y - p00.y) + v * (p11.y - p10.y);
+          r = c00.r + u * (c10.r - c00.r) + v * (c11.r - c10.r);
+          g = c00.g + u * (c10.g - c00.g) + v * (c11.g - c10.g);
+          b = c00.b + u * (c10.b - c00.b) + v * (c11.b - c10.b);
+        } else {
+          h = p00.y + v * (p01.y - p00.y) + u * (p11.y - p01.y);
+          r = c00.r + v * (c01.r - c00.r) + u * (c11.r - c01.r);
+          g = c00.g + v * (c01.g - c00.g) + u * (c11.g - c01.g);
+          b = c00.b + v * (c01.b - c00.b) + u * (c11.b - c01.b);
+        }
+        *pv = Vec4(p00.x + u * kChunkSize, h, p00.z + v * kChunkSize);
+        *pc = Color(r, g, b, 128.0F);
+      };
+      for (int iv = 0; iv < kNearSub; iv++) {
+        for (int iu = 0; iu < kNearSub; iu++) {
+          Vec4 q00, q10, q01, q11;
+          Color d00, d10, d01, d11;
+          at(iu, iv, &q00, &d00);
+          at(iu + 1, iv, &q10, &d10);
+          at(iu, iv + 1, &q01, &d01);
+          at(iu + 1, iv + 1, &q11, &d11);
+          nearV[n] = q00; nearC[n++] = d00;
+          nearV[n] = q10; nearC[n++] = d10;
+          nearV[n] = q11; nearC[n++] = d11;
+          nearV[n] = q00; nearC[n++] = d00;
+          nearV[n] = q11; nearC[n++] = d11;
+          nearV[n] = q01; nearC[n++] = d01;
+        }
+      }
+    }
+  }
+  return n;
+}
+
+char GroundRenderer::debugChunk(int cx, int cz) const {
+  for (int i = 0; i < kFineSlots; i++) {
+    if (fine[i].valid && fine[i].cx == cx && fine[i].cz == cz && fine[i].used == frame) {
+      return fine[i].buildRow >= 0 ? 'B' : 'F';
+    }
+  }
+  int si = ((cx % kRingSlots) + kRingSlots) % kRingSlots;
+  int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
+  if (ringQMode[sj][si] == 1 && ringQX[sj][si] == cx && ringQZ[sj][si] == cz) return 'C';
+  return '.';
 }
 
 void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {

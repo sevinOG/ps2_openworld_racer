@@ -22,11 +22,21 @@ class GroundRenderer {
   void init();
   // Draw with the static pipeline already in use for this frame.
   void draw(Tyra::StaticPipeline* stapip, float focusX, float focusZ);
+  // Camera position: coarse quads near it are also drawn subdivided (see
+  // drawNearCoarse).
+  void setEye(const Tyra::Vec4& eye, const Tyra::Vec4& look) {
+    eyePos = eye;
+    eyeLook = look;
+  }
   int lastTris() const { return tris; }
   int lastRemeshes() const { return remeshes; }       // full patch builds
   int lastQuadUpdates() const { return quadUpdates; }  // quads rewritten
   int lastDetailQuads() const { return detailQuadsDrawn; }  // span-detail quads
   int lastDetailTris() const { return detailTris; }
+  // Test: how chunk (cx, cz) was drawn last frame: 'F' fine patch, 'B' fine
+  // patch still building, 'C' coarse quad, '.' nothing.
+  char debugChunk(int cx, int cz) const;
+  int lastNearQuads() const { return nearQuads; }  // coarse quads subdivided
   int lastDetailDropped() const { return detailDropped; }  // overflowed quads
   // EE cycles this frame in tops / corners / colours / quads.
   unsigned int lastPhase(int i) const { return phase[i]; }
@@ -85,6 +95,7 @@ class GroundRenderer {
   void buildDetail(FineSlot* s);
   void spanCell(FineSlot* s, int lx, int lz);
   void fillTops(FineSlot* s, int x0, int z0, int x1, int z1);
+  int buildNearCoarse(Tyra::Vec4* v, Tyra::Color* c);
 
   Tyra::M4x4 model;
   Tyra::StaPipInfoBag info;
@@ -100,8 +111,11 @@ class GroundRenderer {
   int ringQZ[kRingSlots][kRingSlots];
   unsigned char ringQMode[kRingSlots][kRingSlots];  // 0 degenerate, 1 coarse
   int ringLive = 0;
-  Tyra::Vec4 ringTriV[kRingSlots * kRingSlots * 6];
-  Tyra::Color ringTriC[kRingSlots * kRingSlots * 6];
+  // Ring quads, then the near coarse quads cut up (buildNearCoarse): one
+  // draw call, since every call waits on the VU1.
+  static constexpr int kNearVertsMax = 5 * 5 * 6 * 6 * 6;
+  Tyra::Vec4 ringTriV[kRingSlots * kRingSlots * 6 + kNearVertsMax];
+  Tyra::Color ringTriC[kRingSlots * kRingSlots * 6 + kNearVertsMax];
   int ringFcx = 0x7fffffff, ringFcz = 0x7fffffff;
   FineSlot fine[kFineSlots];
   unsigned int frame = 0;
@@ -112,6 +126,12 @@ class GroundRenderer {
   int detailTris = 0;
   int detailDropped = 0;
   unsigned int phase[4] = {};
+  Tyra::Vec4 eyePos, eyeLook;
+  static constexpr int kNearR = 2;    // coarse quads each way from the eye
+  static constexpr int kNearSub = 4;  // subdivisions per side (~1 unit)
+  static_assert((2 * kNearR + 1) * (2 * kNearR + 1) * kNearSub * kNearSub * 6 <= kNearVertsMax,
+                "near buffer");
+  int nearQuads = 0;
 };
 
 }  // namespace Racer

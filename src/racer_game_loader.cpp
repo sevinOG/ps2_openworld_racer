@@ -906,8 +906,33 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         testCamPos = Vec4(bxw - 2.4F, testFloorY + 2.4F, bzw - 2.8F);
         testCamLook = Vec4(bxw + 0.3F, testFloorY + 0.7F, bzw);
         if (ground.lastDetailDropped() > testSideDropped) testSideDropped = ground.lastDetailDropped();
+#ifdef RACER_TEST_TOPVIEW
+        if (testPhaseClock > 2.1F) {  // debug: straight down over the side camera
+          testCamPos = Vec4(bxw - 2.4F, testFloorY + 9.0F, bzw - 2.79F);
+          testCamLook = Vec4(bxw - 2.39F, testFloorY, bzw - 2.8F);
+        }
+#endif
       }
       if (testPhaseClock > 2.8F) {
+        {
+          int ccx = static_cast<int>(floorf(testCamPos.x / (Terrain::kCell * 32.0F)));
+          int ccz = static_cast<int>(floorf(testCamPos.z / (Terrain::kCell * 32.0F)));
+          printf("SIDE VIEW camera (%.2f,%.2f,%.2f) ground there %.3f, chunk (%d,%d); chunks z rows "
+                 "(cam at centre, x -> right):\n",
+                 testCamPos.x, testCamPos.y, testCamPos.z,
+                 Terrain::heightAt(testCamPos.x, testCamPos.z), ccx, ccz);
+          for (int dz = 3; dz >= -3; dz--) {
+            char row[16];
+            for (int dx = -3; dx <= 3; dx++) {
+              char g = ground.debugChunk(ccx + dx, ccz + dz);
+              bool st = Terrain::chunkColumns(ccx + dx, ccz + dz) != nullptr;
+              row[(dx + 3) * 2] = g;
+              row[(dx + 3) * 2 + 1] = st ? '*' : ' ';
+            }
+            row[14] = 0;
+            printf("  %s\n", row);
+          }
+        }
         printf("SIDE VIEW span detail: %d quads, %d tris, worst overflow %d quads dropped\n",
                ground.lastDetailQuads(), ground.lastDetailTris(), testSideDropped);
         testBuildUndercutCam();

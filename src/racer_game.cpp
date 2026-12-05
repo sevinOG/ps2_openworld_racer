@@ -4011,6 +4011,7 @@ void RacerGame::loop() {
     Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
     const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
     TCOST(3);
+    ground.setEye(camPos, camLook);
 #ifdef RACER_LOADER_TEST
     // Test views away from the machine: fine ground around what they look at.
     if (testCamOverride) {
