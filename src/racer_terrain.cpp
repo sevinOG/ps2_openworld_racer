@@ -659,8 +659,10 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
             if (!b) continue;
           }
           if (b->n == 0) continue;
-          bool disturbed =
-              (top.flags & 1) || (b->s[b->n - 1].flags & 1);
+          // Packed snow is cohesive like soil: it only gives way when its
+          // own top was disturbed, not because a neighbour was cut.
+          bool disturbed = (top.flags & 1) ||
+                           (!(top.flags & 2) && (b->s[b->n - 1].flags & 1));
           if (!disturbed) continue;
           float diff = top.top - columnTop(*b);
           if (diff <= limit) continue;
@@ -822,6 +824,13 @@ int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags) {
   sp.flags = static_cast<unsigned char>(sp.flags | flags);
   refreshTop(&sp);
   markDirty(ix, iz);
+  return 1;
+}
+
+int settleTop(int ix, int iz) {
+  Column* c = editColumn(ix, iz);
+  if (!c || c->n == 0) return 0;
+  c->s[c->n - 1].flags &= static_cast<unsigned char>(~1);
   return 1;
 }
 

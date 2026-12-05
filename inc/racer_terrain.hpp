@@ -148,6 +148,8 @@ int fallingCount();
 // Test hook: set the density and OR in flags (2 compacted, 4 wet) of a
 // column's top span if it is soil.
 int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags);
+// Clear the top span's "disturbed" flag: it stands as placed (test builds).
+int settleTop(int ix, int iz);
 
 // Carve snow above `aboveY` from one cell and put it on another (back-drag,
 // bulldozing). Exact: if the destination cannot take it, it goes back.
