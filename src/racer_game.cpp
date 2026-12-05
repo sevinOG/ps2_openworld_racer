@@ -7,7 +7,7 @@
 
 #include <math.h>
 #if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP) || \
-    defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP)
+    defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
 #include <stdio.h>
 #endif
 #ifdef RACER_CAP_FIELDS
@@ -1886,6 +1886,15 @@ void RacerGame::drawCorner(int i, const Vec4& origin, const Vec4& right,
             upright);
 }
 
+// Far LOD: just the tire and hub on the solved corner pose.
+void RacerGame::drawCornerWheelOnly(int i, const Vec4& right) {
+  (void)right;
+  Color upright(255.0F, 228.0F, 196.0F);
+  Color rubber(48.0F, 32.0F, 64.0F);
+  const HubPose& h = hubs[i];
+  drawWheel(h.wheel, h.axle, wheelSpin, corners[i].tire.radius, rubber, upright);
+}
+
 // ---------------------------------------------------------------------------
 // Drivetrain mock-up, all fixed to the chassis. Car-local coordinates:
 // x = right, y = up from carPos (the design wheel-centre height), z = forward
@@ -2639,13 +2648,26 @@ void RacerGame::drawCar() {
 
   if (!hideBody) drawUteBody(origin, right, up, fwd);
 
+  // Parked and well away from the camera: the drivetrain, the mounted arms
+  // and the corner linkages are a few pixels under the body, so only the
+  // body and wheels are drawn (about half the lines).
+  bool far = false;
+  if (!inCar) {
+    Vec4 d = carPos - camPos;
+    far = d.x * d.x + d.y * d.y + d.z * d.z > kCarDetailDist * kCarDetailDist;
+  }
   // Hubs, arms, shocks and wheels all come from one solved pose per corner.
   poseCorners(origin, right, up, fwd);
-  for (int i = 0; i < 4; i++) drawCorner(i, origin, right, up, fwd);
-  drawMountedArms(fwd);
-  PROF_LAP(ProfCar);
-  drawDrivetrain(origin, right, up, fwd);
-  PROF_LAP(ProfDrive);
+  if (far) {
+    for (int i = 0; i < 4; i++) drawCornerWheelOnly(i, right);
+    PROF_LAP(ProfCar);
+  } else {
+    for (int i = 0; i < 4; i++) drawCorner(i, origin, right, up, fwd);
+    drawMountedArms(fwd);
+    PROF_LAP(ProfCar);
+    drawDrivetrain(origin, right, up, fwd);
+    PROF_LAP(ProfDrive);
+  }
 
   if (!inCar && nearCarDoor()) {
     // Get-in marker: a ring on the ground at the driver's door.
@@ -4086,6 +4108,8 @@ void RacerGame::loop() {
   }
   testPrevFrameCycles = nowCycles;
   testPrevCpuCycles = cpuCycles;
+  for (int i = 0; i < 4; i++) testLoaderPrev[i] = loader.costCyc[i];
+  testLoaderPrev[4] = loader.hyd.state().stepCycles;
   testPrevQuads = testCurQuads;
   for (int i = 0; i < 5; i++) testPrevPhase[i] = testCurPhase[i];
   for (int i = 0; i < kCostN; i++) {

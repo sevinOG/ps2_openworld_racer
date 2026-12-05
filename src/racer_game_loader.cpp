@@ -201,7 +201,7 @@ void RacerGame::drawLoader() {
   Color snowC(246.0F, 250.0F, 255.0F);
 
   for (int i = 0; i < 4; i++) {
-    Vec4 axle = i < 2 ? L.rR : L.fR;
+    Vec4 axle = i < 2 ? L.rAxle : L.fR;
     drawWheel(L.wheel[i], axle, L.wheelSpin, L.tireR, rubber, hub);
   }
   line(L.wheel[0], L.wheel[1], dark);
@@ -531,6 +531,11 @@ void RacerGame::testScoopReport(const char* tag) {
            testWorstPhase[2] * k, testWorstPhase[3] * k, testWorstPhase[4] * k);
     for (int i = 0; i < kCostN; i++) testCostWorst[i] = 0;
   }
+  printf("BODY %s pitch %.2f deg roll %.2f deg axle %.2f deg heave %.4f m/s rates %.4f %.4f rad/s "
+         "tires RL %.1f RR %.1f FL %.1f FR %.1f kN\n",
+         tag, loader.pitch * 57.2958F, loader.roll * 57.2958F, loader.axleRoll * 57.2958F, loader.bodyVy,
+         loader.pitchRate, loader.rollRate, loader.wheelLoadN[0] * 1e-3F, loader.wheelLoadN[1] * 1e-3F,
+         loader.wheelLoadN[2] * 1e-3F, loader.wheelLoadN[3] * 1e-3F);
   {
     const HydraulicsState& h = loader.hyd.state();
     printf("HYD %s drive %.0f bar relief %.1f L/min v %.2f m/s trac %.1f kN dig %.1f kN | work %.0f bar "
@@ -583,12 +588,13 @@ void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
       const unsigned int* w = testCostPrev;
       printf("SLOW frame %.2fms cpu %.2fms phase %d t=%.2f: upd=%.2f loader=%.2f service=%.2f misc=%.2f "
              "ground=%.2f world=%.2f edits=%.2f draw=%.2f flush=%.2f [tops=%.2f corners=%.2f colours=%.2f "
-             "quads=%.2f detail=%.2f] slump=%.2f cut=%.2f\n",
+             "quads=%.2f detail=%.2f] (cubes=%.2f car=%.2f loaderdraw=%.2f) loader: dig=%.2f pose=%.2f cut=%.2f slump=%.2f hyd=%.2f\n",
              ms, cpu, testPhase, testPhaseClock, w[0] * k, w[1] * k, w[2] * k, w[3] * k, w[4] * k,
              w[5] * k, w[6] * k, w[7] * k, w[8] * k, testPrevPhase[0] * k, testPrevPhase[1] * k,
-             testPrevPhase[2] * k, testPrevPhase[3] * k, testPrevPhase[4] * k, loader.costCyc[3] * k,
-             loader.costCyc[2] * k);
-      testSkipNext = true;  // the print itself
+             testPrevPhase[2] * k, testPrevPhase[3] * k, testPrevPhase[4] * k, w[9] * k, w[10] * k,
+             w[11] * k, testLoaderPrev[0] * k,
+             testLoaderPrev[1] * k, testLoaderPrev[2] * k, testLoaderPrev[3] * k, testLoaderPrev[4] * k);
+      testSkipPending = true;  // this loop prints: not a game frame
     }
     testCpuMsSum += cpu;
     if (cpu > testCpuMsMax) {
@@ -636,7 +642,10 @@ void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
            Terrain::kCellM, Terrain::kSimDiscRadius);
     testPhaseTo(0, "SETTLE");
   }
-#ifdef RACER_TEST_DUMP
+#if defined(RACER_TEST_LOADER)
+  testLoaderScript(in);
+  bool done = testPhase >= 20;
+#elif defined(RACER_TEST_DUMP)
   testDumpScript(in);
   bool done = testPhase >= 20;
 #else
@@ -710,7 +719,7 @@ void RacerGame::testScoopScript(LoaderInput* in) {
   }
 }
 
-#ifdef RACER_TEST_DUMP
+#if defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
 // Scripted dump (plan M2): scoop as in the scoop test, carry the load to a
 // target spot off to the side, tip it out there, let it settle into a pile
 // at the angle of repose, then drive past it, set the edge down at the old
@@ -835,6 +844,11 @@ void RacerGame::testBuildBridges() {
       }
     }
   }
+  // Store every chunk the slump box can reach now (test setup), so the
+  // slump never has to fill one on the spot mid-run.
+  for (int iz = testBridgeZ0 - 4; iz <= testBridgeZ0 + 2 * kBridgePitch + 10; iz++) {
+    for (int ix = testBridgeX0 - 3; ix <= testBridgeX0 + 34; ix++) Terrain::editColumn(ix, iz);
+  }
   float bx = Terrain::cellCentre(testBridgeX0), bz = Terrain::cellCentre(testBridgeZ0);
   float y = Terrain::heightAt(bx - 1.0F, bz + 1.5F);
   testCamPos = Vec4(bx - 2.2F, y + 1.6F, bz - 1.4F);
@@ -866,10 +880,12 @@ long long RacerGame::testBridgeBoxMass() {
   // One cell wider than the slump box: relax can push edge cells outward.
   for (int iz = testBridgeZ0 - 4; iz <= testBridgeZ0 + 2 * kBridgePitch + 10; iz++) {
     for (int ix = testBridgeX0 - 3; ix <= testBridgeX0 + 34; ix++) {
-      const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
-      if (!c) continue;
-      for (int k = 0; k < c->n; k++) {
-        if (c->s[k].mat != Terrain::MatRock) m += c->s[k].massG;
+      // Through columnAt: a chunk first stored mid-test counts the same
+      // generated ground it held before.
+      Terrain::Column c;
+      Terrain::columnAt(ix, iz, &c);
+      for (int k = 0; k < c.n; k++) {
+        if (c.s[k].mat != Terrain::MatRock) m += c.s[k].massG;
       }
     }
   }
@@ -1428,7 +1444,15 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         testBridgeOdd = !testBridgeOdd;
         int m = -1;
         if (testBridgeOdd) {
+          unsigned int c0;
+          asm volatile("mfc0 %0, $9" : "=r"(c0));
           m = Terrain::relax(rx0, rz0, rx1, rz1, 1, testBridgeBox);
+          unsigned int c1;
+          asm volatile("mfc0 %0, $9" : "=r"(c1));
+          float ms = static_cast<float>(c1 - c0) * 1000.0F / kEeHzL;
+          if (ms > 3.0F)
+            printf("BRIDGE RELAX %.2fms box %dx%d moved %dg valid %d t=%.2f\n", ms, rx1 - rx0 + 1,
+                   rz1 - rz0 + 1, m, testBridgeBoxValid ? 1 : 0, testBridgeRelaxT);
           testBridgeBoxValid = m > 0;
           testBridgeRelaxG += m;
           ground.holdDetail();
@@ -1574,6 +1598,294 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       }
       break;
     }
+    default:
+      break;
+  }
+}
+
+// M6 RACER_TEST_LOADER: the rigid-body loader on its own job. Sit still
+// (jitter), fill from a snow pile, carry ~8 m over fresh snow (pitch, roll,
+// sinkage, ruts logged), dump a new pile, measure the ruts, sit still again.
+void RacerGame::testStillSample(bool start) {
+  const WheelLoader& L = loader;
+  if (start) {
+    testStillN = 0;
+    testStillMin[0] = testStillMax[0] = L.pitch;
+    testStillMin[1] = testStillMax[1] = L.roll;
+    testStillMin[2] = testStillMax[2] = L.bodyY;
+    testStillRate = 0.0F;
+    testStillSpeed = 0.0F;
+    testStillFlips = 0;
+    testStillSign[0] = testStillSign[1] = 0;
+    testStillLift0 = L.lift;
+    testStillLiftD = 0.0F;
+    return;
+  }
+  const float v[3] = {L.pitch, L.roll, L.bodyY};
+  for (int k = 0; k < 3; k++) {
+    if (v[k] < testStillMin[k]) testStillMin[k] = v[k];
+    if (v[k] > testStillMax[k]) testStillMax[k] = v[k];
+  }
+  float r = fabsf(L.pitchRate);
+  if (fabsf(L.rollRate) > r) r = fabsf(L.rollRate);
+  if (fabsf(L.bodyVy) > r) r = fabsf(L.bodyVy);
+  if (r > testStillRate) testStillRate = r;
+  if (fabsf(L.speed) > testStillSpeed) testStillSpeed = fabsf(L.speed);
+  // Jitter is the body rocking back and forth: count reversals of the
+  // pitch or roll rate that are bigger than numerical noise.
+  const float rates[2] = {L.pitchRate, L.rollRate};
+  for (int k = 0; k < 2; k++) {
+    if (fabsf(rates[k]) > 2e-4F) {
+      int sg = rates[k] > 0.0F ? 1 : -1;
+      if (testStillSign[k] != 0 && sg != testStillSign[k]) testStillFlips++;
+      testStillSign[k] = sg;
+    }
+  }
+  if (fabsf(L.lift - testStillLift0) > testStillLiftD) testStillLiftD = fabsf(L.lift - testStillLift0);
+  testStillN++;
+}
+
+void RacerGame::testStillReport(const char* tag) {
+  printf("STILL %s over %d frames: pitch %.3f..%.3f deg (span %.4f), roll %.3f..%.3f deg (span %.4f), "
+         "height span %.5f m, max rate %.5f (rad/s or m/s), speed max %.4f u/s, arms moved %.5f rad, rate reversals %d -> %s\n",
+         tag, testStillN, testStillMin[0] * 57.2958F, testStillMax[0] * 57.2958F,
+         (testStillMax[0] - testStillMin[0]) * 57.2958F, testStillMin[1] * 57.2958F,
+         testStillMax[1] * 57.2958F, (testStillMax[1] - testStillMin[1]) * 57.2958F,
+         (testStillMax[2] - testStillMin[2]) / Terrain::kUnitsPerMetre, testStillRate, testStillSpeed,
+         testStillLiftD, testStillFlips,
+         testStillFlips == 0 && testStillRate < 0.001F
+             ? ((testStillMax[0] - testStillMin[0]) * 57.2958F < 0.01F ? "NO JITTER, still"
+                                                                       : "NO JITTER, settling into the snow")
+             : "JITTER");
+}
+
+// A cone of loose snow (0.7 m high, 1.6 m radius, under snow's repose)
+// centred 3.4 units ahead of the lip, from a borrow strip to the side.
+void RacerGame::testBuildPile() {
+  const WheelLoader& L = loader;
+  float fx = sinf(L.yawR + L.artic), fz = cosf(L.yawR + L.artic);
+  float rx = fz, rz = -fx;
+  testPileX = L.lip.x + fx * 3.4F;
+  testPileZ = L.lip.z + fz * 3.4F;
+  const float rU = 1.6F * Terrain::kUnitsPerMetre, hU = 0.7F * Terrain::kUnitsPerMetre;
+  int bx = Terrain::cellOf(L.lip.x - rx * 7.0F), bz = Terrain::cellOf(L.lip.z - rz * 7.0F);
+  int borrow = 0, cells = 0;
+  long long moved = 0;
+  int c0x = Terrain::cellOf(testPileX), c0z = Terrain::cellOf(testPileZ);
+  int rc = static_cast<int>(rU / Terrain::kCell) + 1;
+  for (int iz = c0z - rc; iz <= c0z + rc; iz++) {
+    for (int ix = c0x - rc; ix <= c0x + rc; ix++) {
+      float dx = Terrain::cellCentre(ix) - testPileX, dz = Terrain::cellCentre(iz) - testPileZ;
+      float d = sqrtf(dx * dx + dz * dz);
+      if (d >= rU) continue;
+      float tM = hU * (1.0F - d / rU) / Terrain::kUnitsPerMetre;
+      int g = static_cast<int>(tM * Terrain::kCellAreaM2 * 150.0F * 1000.0F);
+      int got = 0;
+      while (got < g && borrow < 8000) {
+        int cx = bx + (borrow % 60) - 30, cz = bz + borrow / 60;
+        int t = Terrain::carveAbove(cx, cz, -1e9F, Terrain::MatSnow, g - got);
+        got += t;
+        if (got < g) borrow++;
+      }
+      if (got > 0 && Terrain::deposit(ix, iz, Terrain::MatSnow, got, 150) == got) {
+        Terrain::settleTop(ix, iz);
+        moved += got;
+        cells++;
+      }
+    }
+  }
+  testSkipNext = true;
+  printf("PILE built: %d cells, %lldg of loose snow, 0.7 m high, 1.6 m radius at (%.2f,%.2f), from %d "
+         "borrow cells\n", cells, moved, testPileX, testPileZ, borrow + 1);
+}
+
+void RacerGame::testLoaderScript(LoaderInput* in) {
+  const WheelLoader& L = loader;
+  float level = -L.tilt * 3.0F;
+  float fx = sinf(L.yawR + L.artic);
+  float fz = cosf(L.yawR + L.artic);
+  auto steerTo = [&](float tx, float tz) {
+    float want = atan2f(tx - L.joint.x, tz - L.joint.z);
+    float err = wrapPi(want - (L.yawR + L.artic));
+    float st = -2.5F * err;
+    return st > 1.0F ? 1.0F : (st < -1.0F ? -1.0F : st);
+  };
+  auto holdSteer = [&]() { return -L.artic / WheelLoader::kArticMax; };
+  switch (testPhase) {
+    case 0:
+      // Parked on fresh snow: the tires pack the snow under them and the
+      // machine settles into it; then, does it sit still?
+      if (testPhaseClock < 0.02F) testSink0 = L.bodyY;
+      if (testPhaseClock < 3.0F) {
+        testStillSample(true);
+      } else {
+        testStillSample(false);
+      }
+      if (testPhaseClock > 5.0F) {
+        printf("SINK parked on fresh snow: the body settled %.3f m as the tires packed the snow under them\n",
+               (testSink0 - L.bodyY) / Terrain::kUnitsPerMetre);
+        testStillReport("parked");
+        testScoopReport("parked");
+        testPhaseTo(1, "BUILD PILE");
+      }
+      break;
+    case 1:
+      testBuildPile();
+      testPhaseTo(2, "LOWER BUCKET");
+      break;
+    case 2:
+      in->lift = -1.0F;
+      in->tilt = level;
+      if (testPhaseClock > 1.8F) testPhaseTo(3, "INTO PILE");
+      break;
+    case 3:
+      in->drive = 0.5F;
+      in->lift = -0.3F;
+      in->tilt = level;
+      if (testPhaseClock - testHydLast >= 0.25F) {
+        testHydLast = testPhaseClock;
+        printf("RIDE fill t=%.2f v %.2f u/s fill %.0f%% pitch %.2f roll %.2f deg tires F %.1f/%.1f R %.1f/%.1f "
+               "kN dig %.1f kN\n",
+               testPhaseClock, L.speed, L.fill() * 100.0F, L.pitch * 57.2958F, L.roll * 57.2958F,
+               L.wheelLoadN[2] * 1e-3F, L.wheelLoadN[3] * 1e-3F, L.wheelLoadN[0] * 1e-3F,
+               L.wheelLoadN[1] * 1e-3F, L.digResistN * 1e-3F);
+      }
+      if (L.fill() >= 1.15F || testPhaseClock > 8.0F) {
+        testHydLast = 0.0F;
+        testPhaseTo(4, "RACK BACK");
+      }
+      break;
+    case 4:
+      in->tilt = 1.0F;
+      if (testPhaseClock > 0.9F) testPhaseTo(5, "CARRY HEIGHT");
+      break;
+    case 5:
+      in->lift = L.lift < 0.15F ? 1.0F : 0.0F;
+      in->tilt = L.tilt < 0.6F ? 1.0F : 0.0F;
+      if (L.lift >= 0.15F) {
+        testScoopReport("loaded");
+        printf("BUCKET load %dg in %.3fm3: mean density %.0f kg/m^3, fill %.0f%%\n", L.loadG, L.loadM3,
+               L.loadM3 > 0.0F ? L.loadG / (L.loadM3 * 1000.0F) : 0.0F, L.fill() * 100.0F);
+        // The dump site: ~8 m away, off to the right of the pile, on fresh snow.
+        float rx = fz, rz = -fx;
+        testLdTx = testPileX + rx * 7.0F + fx * 5.0F;
+        testLdTz = testPileZ + rz * 7.0F + fz * 5.0F;
+        testRutN = 0;
+        testPhaseTo(6, "REVERSE");
+      }
+      break;
+    case 6:
+      in->drive = -0.5F;
+      in->steer = -0.6F;
+      if (testPhaseClock > 2.4F) testPhaseTo(7, "CARRY");
+      break;
+    case 7: {
+      const float kPourLead = 0.55F;
+      float aimX = testLdTx + fx * kPourLead, aimZ = testLdTz + fz * kPourLead;
+      float aimAlong = (aimX - L.lip.x) * fx + (aimZ - L.lip.z) * fz;
+      float aimDist = sqrtf((aimX - L.lip.x) * (aimX - L.lip.x) + (aimZ - L.lip.z) * (aimZ - L.lip.z));
+      float left = aimAlong - 0.15F;
+      float wantV = left > 0.0F ? sqrtf(1.6F * left) : 0.0F;
+      if (wantV > 1.8F) wantV = 1.8F;
+      if (wantV < 0.2F) wantV = 0.2F;
+      float full = L.vMaxPerSwash * 0.55F;
+      float d = (wantV + 2.0F * (wantV - L.speed)) / full;
+      in->drive = d < 0.0F ? 0.0F : (d > 0.5F ? 0.5F : d);
+      in->steer = steerTo(testLdTx, testLdTz);
+      in->lift = L.lift < 0.15F ? 0.5F : 0.0F;
+      // Rut samples under the rear tires, every ~0.2 s while rolling.
+      if (testPhaseClock - testHydLast >= 0.2F) {
+        testHydLast = testPhaseClock;
+        if (testRutN < kRutMax && fabsf(L.speed) > 0.2F) {
+          testRutX[testRutN] = L.wheel[testRutN & 1].x;
+          testRutZ[testRutN] = L.wheel[testRutN & 1].z;
+          testRutN++;
+        }
+        if (static_cast<int>(testPhaseClock * 5.0F) % 3 == 0) {
+          printf("RIDE carry t=%.2f v %.2f u/s pitch %.2f roll %.2f axle %.2f deg heave %.3f m/s tires F "
+                 "%.1f/%.1f R %.1f/%.1f kN\n",
+                 testPhaseClock, L.speed, L.pitch * 57.2958F, L.roll * 57.2958F, L.axleRoll * 57.2958F,
+                 L.bodyVy, L.wheelLoadN[2] * 1e-3F, L.wheelLoadN[3] * 1e-3F, L.wheelLoadN[0] * 1e-3F,
+                 L.wheelLoadN[1] * 1e-3F);
+        }
+      }
+      if (aimDist < 0.35F || aimAlong < 0.0F || testPhaseClock > 16.0F) {
+        printf("LOADER at dump site: lip %.2fu from the pour aim point after %.2fs\n", aimDist,
+               testPhaseClock);
+        testHydLast = 0.0F;
+        testPhaseTo(8, "STOP");
+      }
+      break;
+    }
+    case 8:
+      in->steer = holdSteer();
+      if (testPhaseClock > 0.6F) testPhaseTo(9, "DUMP");
+      break;
+    case 9:
+      in->steer = holdSteer();
+      in->tilt = -1.0F;
+      if (testPhaseClock > 2.6F) testPhaseTo(10, "SETTLE PILE");
+      break;
+    case 10:
+      in->steer = holdSteer();
+      if (testPhaseClock > 3.5F) {
+        testScoopReport("dumped");
+        testPileReport("dumped", testLdTx, testLdTz);
+        testPhaseTo(11, "BACK OFF");
+      }
+      break;
+    case 11:
+      in->drive = -0.4F;
+      in->tilt = level;
+      in->lift = L.lift < 0.35F ? 1.0F : 0.0F;
+      if (testPhaseClock > 2.0F) {
+        // Ruts: the snow under the rear tires against the untouched surface.
+        float sumD = 0.0F, maxD = 0.0F, sumRho = 0.0F, sumSnow = 0.0F;
+        int n = 0;
+        for (int i = 0; i < testRutN; i++) {
+          int ix = Terrain::cellOf(testRutX[i]), iz = Terrain::cellOf(testRutZ[i]);
+          const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+          if (!c || c->n == 0 || c->s[c->n - 1].mat != Terrain::MatSnow) continue;
+          float gen = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+          float d = (gen - c->s[c->n - 1].top) / Terrain::kUnitsPerMetre;
+          sumD += d;
+          if (d > maxD) maxD = d;
+          sumRho += c->s[c->n - 1].dens;
+          sumSnow += (c->s[c->n - 1].top - c->s[c->n - 1].bot) / Terrain::kUnitsPerMetre;
+          n++;
+        }
+        if (n > 0) {
+          float rho = sumRho / n, depth = sumD / n, snowNow = sumSnow / n;
+          // Same mass packed from 150 to rho: the fresh layer was
+          // snowNow * rho / 150 thick, so the rut should be that minus now.
+          float expect = snowNow * rho / 150.0F - snowNow;
+          printf("RUTS %d samples under the rear tires: depth mean %.3f m (max %.3f), snow packed to %.0f "
+                 "kg/m^3, %.3f m of snow left under the rut; same mass at 150 kg/m^3 predicts %.3f m\n",
+                 n, depth, maxD, rho, snowNow, expect);
+        }
+        testScoopReport("ruts");
+        testHydLast = 0.0F;
+        testPhaseTo(12, "PARK");
+      }
+      break;
+    case 12:
+      // Parked in its own ruts: the snow under the tires packs to the new
+      // (unloaded) stance for a moment, then it sits.
+      if (testPhaseClock < 5.0F) {
+        testStillSample(true);
+        if (testPhaseClock - testHydLast >= 0.5F) {
+          testHydLast = testPhaseClock;
+          printf("PARK t=%.1f pitch %.3f roll %.3f deg height %.4f u\n", testPhaseClock,
+                 L.pitch * 57.2958F, L.roll * 57.2958F, L.bodyY);
+        }
+      } else {
+        testStillSample(false);
+      }
+      if (testPhaseClock > 7.0F) {
+        testStillReport("after the job");
+        testPhaseTo(20, "DONE");
+      }
+      break;
     default:
       break;
   }

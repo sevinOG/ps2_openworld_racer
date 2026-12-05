@@ -6,7 +6,7 @@
 #include "racer_loader.hpp"
 
 // Scripted loader test builds share the loader test harness.
-#if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP)
+#if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -203,6 +203,8 @@ class RacerGame : public Tyra::Game {
                           const Tyra::Vec4& fwd) const;
   void poseCorners(const Tyra::Vec4& origin, const Tyra::Vec4& right,
                    const Tyra::Vec4& up, const Tyra::Vec4& fwd);
+  void drawCornerWheelOnly(int i, const Tyra::Vec4& right);
+  static constexpr float kCarDetailDist = 11.0F;  // units: past this a parked ute drops its linkages
   void drawCorner(int i, const Tyra::Vec4& origin, const Tyra::Vec4& right,
                   const Tyra::Vec4& up, const Tyra::Vec4& fwd);
   void drawShock(const Tyra::Vec4& top, const Tyra::Vec4& eye,
@@ -316,6 +318,23 @@ class RacerGame : public Tyra::Game {
   void testBuildBridges();
   long long testBridgeBoxMass();
   long long testSoilBoxMass(int cx, int cz);
+  // M6 RACER_TEST_LOADER.
+  void testLoaderScript(LoaderInput* in);
+  void testBuildPile();
+  void testStillSample(bool start);
+  void testStillReport(const char* tag);
+  int testStillN = 0;
+  float testStillMin[3] = {0.0F, 0.0F, 0.0F}, testStillMax[3] = {0.0F, 0.0F, 0.0F};
+  float testStillRate = 0.0F;
+  float testPileX = 0.0F, testPileZ = 0.0F, testLdTx = 0.0F, testLdTz = 0.0F;
+  static constexpr int kRutMax = 64;
+  float testRutX[kRutMax] = {}, testRutZ[kRutMax] = {};
+  int testRutN = 0;
+  float testSink0 = 0.0F;
+  unsigned int testLoaderPrev[5] = {0, 0, 0, 0, 0};
+  int testStillFlips = 0;
+  int testStillSign[2] = {0, 0};
+  float testStillSpeed = 0.0F, testStillLift0 = 0.0F, testStillLiftD = 0.0F;
   int testSoilX = 0, testSoilZ = 0;
   long long testSoil0 = 0;
   bool testLinesNoDepth = false;

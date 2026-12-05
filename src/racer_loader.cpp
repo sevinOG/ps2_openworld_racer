@@ -35,7 +35,6 @@ constexpr float kSoilDens = 1500.0F;   // loose dirt, as placed
 constexpr float kBiteStep = 0.08F;
 constexpr float kAmbientC = -10.0F;     // the snowfield's air
 constexpr float kG = 9.81F;
-constexpr unsigned short kPackDens = 400;  // kg/m^3 under a loaded tire
 
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
 inline unsigned int cyc() {
@@ -105,9 +104,9 @@ void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
   a = fabsf(a) * 0.5F;
   capStruckM3 = (a / (kUnitsPerM * kUnitsPerM)) *
                 (2.0F * kBucketHalfW / kUnitsPerM);
-  solvePose();
+  settleBody();
   groundBucket();
-  solvePose();
+  buildPose(axleRoll);
 }
 
 float WheelLoader::fill() const {
@@ -134,42 +133,188 @@ Vec4 WheelLoader::bucketPoint(float u, float w, float x) const {
   return armPoint(z, y, x);
 }
 
-void WheelLoader::solvePose() {
-  Vec4 fr(sinf(yawR), 0.0F, cosf(yawR));
-  Vec4 rr(cosf(yawR), 0.0F, -sinf(yawR));
+// Pose from the body state: the rear axle's ground position and the two
+// headings are kinematic (the drive and steering move them); height, pitch
+// and roll come from the rigid body (stepBody). The articulation pin is
+// vertical in the body, so both frames share one up vector; the rear axle
+// oscillates in roll about its own centre (axleRollR, for drawing and the
+// rear contacts).
+void WheelLoader::buildPose(float axleRollR) {
+  Vec4 frFlat(sinf(yawR), 0.0F, cosf(yawR));
   float yawF = yawR + artic;
-  Vec4 ff(sinf(yawF), 0.0F, cosf(yawF));
-  Vec4 rf(cosf(yawF), 0.0F, -sinf(yawF));
-  float jx = rx + fr.x * kLr;
-  float jz = rz + fr.z * kLr;
-  float fx = jx + ff.x * kLf;
-  float fz = jz + ff.z * kLf;
-  // Contact heights under the four tires.
-  float hRL = Terrain::heightAt(rx - rr.x * kHalfTrack, rz - rr.z * kHalfTrack);
-  float hRR = Terrain::heightAt(rx + rr.x * kHalfTrack, rz + rr.z * kHalfTrack);
-  float hFL = Terrain::heightAt(fx - rf.x * kHalfTrack, fz - rf.z * kHalfTrack);
-  float hFR = Terrain::heightAt(fx + rf.x * kHalfTrack, fz + rf.z * kHalfTrack);
-  float ry = 0.5F * (hRL + hRR) + tireR;
-  float fy = 0.5F * (hFL + hFR) + tireR;
-  float jy = 0.5F * (ry + fy);
-  rearAxle = v3(rx, ry, rz);
-  joint = v3(jx, jy, jz);
-  frontAxle = v3(fx, fy, fz);
-  basis(sub(joint, rearAxle),
-        v3(rr.x * 2.0F * kHalfTrack, hRR - hRL, rr.z * 2.0F * kHalfTrack),
-        &rF, &rR, &rU);
-  basis(sub(frontAxle, joint),
-        v3(rf.x * 2.0F * kHalfTrack, hFR - hFL, rf.z * 2.0F * kHalfTrack),
-        &fF, &fR, &fU);
-  wheel[0] = sub(rearAxle, mul(rR, kHalfTrack));
-  wheel[1] = add(rearAxle, mul(rR, kHalfTrack));
+  Vec4 ffFlat(sinf(yawF), 0.0F, cosf(yawF));
+  Vec4 rfFlat(cosf(yawF), 0.0F, -sinf(yawF));
+  float cp = cosf(pitch), sp = sinf(pitch);
+  float cr = cosf(roll), sr = sinf(roll);
+  Vec4 f = v3(ffFlat.x * cp, sp, ffFlat.z * cp);
+  Vec4 r0 = v3(rfFlat.x * cr, -sr, rfFlat.z * cr);  // roll > 0: right side down
+  Vec4 u = norm3(cross3(f, r0));
+  if (u.y < 0.0F) u = mul(u, -1.0F);
+  fF = norm3(f);
+  fR = norm3(cross3(u, fF));
+  if (dot3(fR, rfFlat) < 0.0F) fR = mul(fR, -1.0F);
+  fU = u;
+  Vec4 fr = sub(frFlat, mul(u, dot3(frFlat, u)));
+  rF = norm3(fr);
+  rR = norm3(cross3(u, rF));
+  Vec4 rrFlat(cosf(yawR), 0.0F, -sinf(yawR));
+  if (dot3(rR, rrFlat) < 0.0F) rR = mul(rR, -1.0F);
+  rU = u;
+  joint = v3(rx + frFlat.x * kLr, bodyY, rz + frFlat.z * kLr);
+  rearAxle = sub(joint, mul(rF, kLr));
+  frontAxle = add(joint, mul(fF, kLf));
+  float ca = cosf(axleRollR), sa = sinf(axleRollR);
+  rAxle = sub(mul(rR, ca), mul(rU, sa));
+  wheel[0] = sub(rearAxle, mul(rAxle, kHalfTrack));
+  wheel[1] = add(rearAxle, mul(rAxle, kHalfTrack));
   wheel[2] = sub(frontAxle, mul(fR, kHalfTrack));
   wheel[3] = add(frontAxle, mul(fR, kHalfTrack));
   lip = bucketPoint(kProfile[0][0], kProfile[0][1], 0.0F);
 }
 
-// Keep the lip and heel on (or above) the ground under the snow: the bucket
-// rests on the soil and slices through snow.
+// Machine centre of mass (world units): frames, arms, bucket and load.
+Vec4 WheelLoader::centreOfMass() const {
+  const float loadKg = static_cast<float>(loadG) * 0.001F;
+  const float mb = kMassKg - kArmMassKg - kBucketMassKg;
+  Vec4 pb = add(add(joint, mul(fU, 0.45F)), mul(rF, -0.25F));
+  Vec4 pa = armPoint(kArmPivotZ + 0.5F * kArmLen * cosf(lift), kArmPivotY + 0.5F * kArmLen * sinf(lift),
+                     0.0F);
+  Vec4 pk = bucketPoint(0.45F, 0.05F, 0.0F);
+  float mk = kBucketMassKg + loadKg;
+  float m = mb + kArmMassKg + mk;
+  return mul(add(add(mul(pb, mb), mul(pa, kArmMassKg)), mul(pk, mk)), 1.0F / m);
+}
+
+// M6: heave, pitch and roll as a rigid body on four tire springs. Front
+// tires are fixed to the body; the rear axle oscillates (free in roll up to
+// its stops), so the rear acts as one support at its centre until a stop is
+// reached. Each tire pushes only when pressed into the ground (the snow top,
+// so soft snow and ruts are what it stands on). Dig resistance at the lip
+// and traction at the ground pitch the machine; integrated in 4 substeps
+// about the centre of mass.
+void WheelLoader::stepBody(float dt) {
+  constexpr float kTireK = 350000.0F;   // N/m per tire
+  constexpr float kTireC = 12000.0F;    // N s/m per tire
+  constexpr float kAxleStop = 0.17F;    // rear axle oscillation, rad
+  constexpr int kSub = 4;
+  constexpr float kBottom = 0.12F;      // m of tire deflection at most
+  constexpr float kTipLimit = 0.6F;     // rad: this model does not roll over
+  const float kU = kUnitsPerM;
+  const float htM = kHalfTrack / kU;
+  const float loadKg = static_cast<float>(loadG) * 0.001F;
+  const float M = kMassKg + loadKg;
+  const float Ip = M * 0.85F * 0.85F;
+  const float Ir = M * 0.55F * 0.55F;
+  float yawF = yawR + artic;
+  Vec4 ffFlat(sinf(yawF), 0.0F, cosf(yawF));
+  Vec4 rfFlat(cosf(yawF), 0.0F, -sinf(yawF));
+  // Ground under the tires, read once a frame (they move < 5 cm a frame).
+  buildPose(0.0F);
+  float gH[4];
+  for (int w = 0; w < 4; w++) gH[w] = Terrain::heightAt(wheel[w].x, wheel[w].z);
+  // A jump in the ground under the tires (chunks evicted and regenerated,
+  // a test rebuilding the ground) is not a bump to bounce off: re-seat the
+  // body on the new ground.
+  {
+    float worst = 0.0F;
+    for (int w = 0; w < 4; w++) {
+      float pn = fabsf(gH[w] + tireR - wheel[w].y) / kU;
+      if (pn > worst) worst = pn;
+    }
+    if (worst > 0.25F) {
+      bodyY += 0.25F * ((gH[0] + gH[1] + gH[2] + gH[3]) + 4.0F * tireR -
+                        (wheel[0].y + wheel[1].y + wheel[2].y + wheel[3].y));
+      bodyVy = pitchRate = rollRate = 0.0F;
+      buildPose(0.0F);
+    }
+  }
+  const float h = dt / static_cast<float>(kSub);
+  const float trac = hyd.state().tractionN;
+  // The lip only pushes back as hard as the machine pushes on it: the dig
+  // resistance is the most the face can take, the drive sets what it gets.
+  float lipN = trac - rollResistN;
+  if (lipN < 0.0F) lipN = 0.0F;
+  if (lipN > digResistN) lipN = digResistN;
+  float diffLast = 0.0F;
+  for (int sI = 0; sI < kSub; sI++) {
+    Vec4 cg = centreOfMass();
+    float pen[4], vw[4], a[4], b[4];
+    for (int w = 0; w < 4; w++) {
+      pen[w] = (gH[w] + tireR - wheel[w].y) / kU;
+      Vec4 d = sub(wheel[w], cg);
+      a[w] = dot3(d, ffFlat) / kU;
+      b[w] = dot3(d, rfFlat) / kU;
+      vw[w] = bodyVy + pitchRate * a[w] - rollRate * b[w];
+    }
+    float F[4];
+    for (int w = 2; w < 4; w++) {
+      float pc = pen[w] < kBottom ? pen[w] : kBottom;  // tire bottoms out
+      float f = pen[w] > 0.0F ? kTireK * pc - kTireC * vw[w] : 0.0F;
+      F[w] = f > 0.0F ? f : 0.0F;
+    }
+    {
+      float pm = 0.5F * (pen[0] + pen[1]);
+      if (pm > kBottom) pm = kBottom;
+      float diff = 0.5F * (pen[1] - pen[0]);
+      float allow = htM * sinf(kAxleStop);
+      float within = clampf(diff, -allow, allow);
+      float ex = diff - within;
+      float vm = 0.5F * (vw[0] + vw[1]);
+      float vd = 0.5F * (vw[1] - vw[0]);
+      float fl = kTireK * (pm - ex) - kTireC * (vm - (ex != 0.0F ? vd : 0.0F));
+      float fr = kTireK * (pm + ex) - kTireC * (vm + (ex != 0.0F ? vd : 0.0F));
+      F[0] = (pm - ex) > 0.0F && fl > 0.0F ? fl : 0.0F;
+      F[1] = (pm + ex) > 0.0F && fr > 0.0F ? fr : 0.0F;
+      diffLast = within;
+    }
+    float Fy = 0.0F, tp = 0.0F, tr = 0.0F;
+    for (int w = 0; w < 4; w++) {
+      Fy += F[w];
+      tp += F[w] * a[w];
+      tr -= F[w] * b[w];
+      wheelLoadN[w] = F[w];
+    }
+    // Horizontal loads: dig resistance pushes back on the lip, traction
+    // forward at the ground (nose up when pulling, down when braking).
+    float hl = (lip.y - cg.y) / kU;
+    float hg = (0.5F * (gH[2] + gH[3]) - cg.y) / kU;
+    tp += hl * lipN - hg * trac;
+    bodyVy += (Fy / M - kG) * h;
+    pitchRate += tp / Ip * h;
+    rollRate += tr / Ir * h;
+    pitch += pitchRate * h;
+    roll += rollRate * h;
+    if (fabsf(pitch) > kTipLimit) {
+      pitch = clampf(pitch, -kTipLimit, kTipLimit);
+      pitchRate = 0.0F;
+    }
+    if (fabsf(roll) > kTipLimit) {
+      roll = clampf(roll, -kTipLimit, kTipLimit);
+      rollRate = 0.0F;
+    }
+    // Rotation was about the centre of mass: move the pin so the centre of
+    // mass rises by exactly vy h.
+    float cgY0 = cg.y;
+    buildPose(0.0F);
+    Vec4 cg1 = centreOfMass();
+    bodyY += cgY0 + bodyVy * h * kU - cg1.y;
+    buildPose(0.0F);
+  }
+  axleRoll = -asinf(clampf(diffLast / htM, -1.0F, 1.0F));
+  buildPose(axleRoll);
+}
+
+void WheelLoader::settleBody() {
+  // Start from the tires just touching, then let it settle (2 s).
+  buildPose(0.0F);
+  float g = 0.0F;
+  for (int w = 0; w < 4; w++) g += Terrain::heightAt(wheel[w].x, wheel[w].z);
+  bodyY = g * 0.25F + tireR;
+  pitch = roll = 0.0F;
+  bodyVy = pitchRate = rollRate = 0.0F;
+  for (int i = 0; i < 120; i++) stepBody(1.0F / 60.0F);
+}
+
 void WheelLoader::groundBucket() {
   for (int pass = 0; pass < 3; pass++) {
     float worst = 0.0F;
@@ -354,7 +499,14 @@ void WheelLoader::grade() {
 // so the machine settles into its own ruts.
 void WheelLoader::packUnderWheels() {
   for (int w = 0; w < 4; w++) {
-    const Vec4& axle = w < 2 ? rR : fR;
+    // M6: the snow packs until it carries the tire's pressure (load over a
+    // ~0.3 x 0.3 m patch): rho = 150 + 400 p / (p + 60 kPa), so a loaded
+    // machine leaves deeper, denser ruts. 8.6 kN -> ~395 kg/m^3.
+    if (wheelLoadN[w] <= 0.0F) continue;
+    float pPa = wheelLoadN[w] / 0.09F;
+    float rho = kSnowDens + 400.0F * pPa / (pPa + 60000.0F);
+    unsigned short dens = static_cast<unsigned short>(rho);
+    const Vec4& axle = w < 2 ? rAxle : fR;
     const Vec4& fwd = w < 2 ? rF : fF;
     for (int a = -1; a <= 1; a++) {
       for (int b = -1; b <= 1; b++) {
@@ -365,7 +517,7 @@ void WheelLoader::packUnderWheels() {
         // Only where the ground is already stored (prefetch keeps it so
         // around the machine), so packing never forces a chunk fill.
         if (!Terrain::chunkEdited(ix, iz)) continue;
-        Terrain::pack(ix, iz, kPackDens);
+        Terrain::pack(ix, iz, dens);
       }
     }
   }
@@ -385,7 +537,9 @@ float WheelLoader::digResistance() const {
   float f = 0.0F;
   for (int a = 0; a < kN; a++) {
     float x = -kBucketHalfW + 2.0F * kBucketHalfW * (static_cast<float>(a) + 0.5F) / kN;
-    Vec4 p = add(bucketPoint(kProfile[0][0], kProfile[0][1], x), mul(flatF, Terrain::kCell));
+    // Probe just past the edge: the lip has to enter the face before it
+    // pushes back, so a stalled bucket has bitten into it.
+    Vec4 p = add(bucketPoint(kProfile[0][0], kProfile[0][1], x), mul(flatF, 0.3F * Terrain::kCell));
     int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
     const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
     Terrain::Column gen;
@@ -481,12 +635,11 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   // Settle into the snow: pack under the tires (moving or not, once per
   // cell, it only acts on looser snow), then solve on the packed surface.
   unsigned int tc0 = cyc();
-  solvePose();
+  stepBody(dt);
   Terrain::setSimCenter(joint.x, joint.z);
   packUnderWheels();
-  solvePose();
   groundBucket();
-  solvePose();
+  buildPose(axleRoll);
   costCyc[1] = cyc() - tc0;
 
   Terrain::setSimCenter(lip.x, lip.z);

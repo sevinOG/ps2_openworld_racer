@@ -99,13 +99,25 @@ class WheelLoader {
   Tyra::Vec4 rF, rR, rU;  // rear frame basis (fwd, right, up)
   Tyra::Vec4 fF, fR, fU;  // front frame basis
   Tyra::Vec4 wheel[4];    // 0 RL, 1 RR, 2 FL, 3 FR centres
+  Tyra::Vec4 rAxle;       // rear axle's own right (it oscillates in roll)
+  // M6 rigid body: pin height (units), heave rate (m/s), pitch (nose up +)
+  // and roll (right side down +) of the body, their rates, the rear axle's
+  // roll relative to the body, and each tire's load (N).
+  float bodyY = 0.0F, bodyVy = 0.0F;
+  float pitch = 0.0F, pitchRate = 0.0F;
+  float roll = 0.0F, rollRate = 0.0F;
+  float axleRoll = 0.0F;
+  float wheelLoadN[4] = {0.0F, 0.0F, 0.0F, 0.0F};
   Tyra::Vec4 lip;         // bucket lip centre
   Tyra::Vec4 lipPrev;
   bool lipPrevValid = false;
 
  private:
   float capStruckM3 = 0.0F;
-  void solvePose();
+  void buildPose(float axleRollR);
+  void stepBody(float dt);
+  void settleBody();
+  Tyra::Vec4 centreOfMass() const;
   void groundBucket();
   void scoop();
   void dump(float dt);
