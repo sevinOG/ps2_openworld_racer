@@ -66,6 +66,9 @@ void GroundRenderer::init() {
   bag.color = &colorBag;
   bag.texture = nullptr;
   bag.lighting = nullptr;
+  for (int j = 0; j < kOuterCache; j++) {
+    for (int i = 0; i < kOuterCache; i++) outerKeyX[j][i] = 0x7fffffff;
+  }
   for (int i = 0; i < kFineSlots; i++) {
     fine[i].cx = 0x7fffffff;
     fine[i].valid = false;
@@ -637,13 +640,16 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     }
   }
   const int base = kRingSlots * kRingSlots * 6;
-  int nearN = buildNearCoarse(&ringTriV[base], &ringTriC[base]);
+#ifndef RACER_NO_OUTER_LOD
+  if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
+#endif
+  int nearN = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
   bag.vertices = ringTriV;
   colorBag.many = ringTriC;
   colorBag.single = nullptr;
-  bag.count = static_cast<u32>(base + nearN);
+  bag.count = static_cast<u32>(base + outerN + nearN);
   stapip->core.render(&bag);
-  tris += ringLive * 2 + nearN / 3;
+  tris += ringLive * 2 + outerN / 3 + nearN / 3;
   detailDropped = gDetailDropped;
 }
 
@@ -654,6 +660,73 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 // are drawn again cut into kNearSub^2 pieces lying exactly on the quad's two
 // triangles (same diagonal), so where the big one survives the copies just
 // coincide with it, and where it is dropped they fill in.
+// Outer LOD corners, on even chunk coordinates (ox, oz in 2-chunk steps).
+bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c) {
+  int i = ox & (kOuterCache - 1), j = oz & (kOuterCache - 1);
+  if (outerKeyX[j][i] != ox || outerKeyZ[j][i] != oz) {
+    if (*budget <= 0) return false;
+    (*budget)--;
+    const float e = 2.0F * kChunkSize;
+    float x = static_cast<float>(ox) * e, z = static_cast<float>(oz) * e;
+    float hc = Terrain::generator(x, z);
+    float dx = (Terrain::generator(x + e, z) - hc) / e;
+    float dz = (Terrain::generator(x, z + e) - hc) / e;
+    float sh = shadeOf(dx, dz);
+    outerH[j][i] = hc;
+    outerC[j][i] = Color(kSnowR * sh, kSnowG * sh, kSnowB * sh, 128.0F);
+    outerKeyX[j][i] = ox;
+    outerKeyZ[j][i] = oz;
+  }
+  *h = outerH[j][i];
+  *c = outerC[j][i];
+  return true;
+}
+
+// Rebuilt only when the focus crosses a chunk line or corners are still
+// missing. Cells wholly inside the ring (one chunk in from its edge) are
+// left out; the rest overlap the ring's outer row by up to a chunk, sunk
+// 0.08 units so the ring wins there and no crack opens at the T-junctions.
+void GroundRenderer::buildOuter(int fcx, int fcz) {
+  outerFx = fcx;
+  outerFz = fcz;
+  outerPending = false;
+  int budget = kOuterBudget;
+  int n = 0;
+  Vec4* v = &ringTriV[kRingSlots * kRingSlots * 6];
+  Color* c = &ringTriC[kRingSlots * kRingSlots * 6];
+  const int ox0 = (fcx >> 1) - kOuter, oz0 = (fcz >> 1) - kOuter;
+  const int in0x = fcx - kRing + 1, in1x = fcx + kRing - 1;  // inner chunks
+  const int in0z = fcz - kRing + 1, in1z = fcz + kRing - 1;
+  const float e = 2.0F * kChunkSize;
+  constexpr float kSink = 0.08F;
+  for (int j = 0; j < kOuterSide; j++) {
+    for (int i = 0; i < kOuterSide; i++) {
+      int ox = ox0 + i, oz = oz0 + j;
+      int cx0 = ox * 2, cz0 = oz * 2;  // chunks cx0..cx0+1
+      if (cx0 >= in0x && cx0 + 1 < in1x && cz0 >= in0z && cz0 + 1 < in1z) continue;
+      float h00, h10, h01, h11;
+      Color a00, a10, a01, a11;
+      if (!outerCorner(ox, oz, &budget, &h00, &a00) ||
+          !outerCorner(ox + 1, oz, &budget, &h10, &a10) ||
+          !outerCorner(ox, oz + 1, &budget, &h01, &a01) ||
+          !outerCorner(ox + 1, oz + 1, &budget, &h11, &a11)) {
+        outerPending = true;
+        continue;
+      }
+      float xa = static_cast<float>(ox) * e, za = static_cast<float>(oz) * e;
+      Vec4 p00(xa, h00 - kSink, za), p10(xa + e, h10 - kSink, za);
+      Vec4 p01(xa, h01 - kSink, za + e), p11(xa + e, h11 - kSink, za + e);
+      v[n] = p00; c[n++] = a00;
+      v[n] = p10; c[n++] = a10;
+      v[n] = p11; c[n++] = a11;
+      v[n] = p00; c[n++] = a00;
+      v[n] = p11; c[n++] = a11;
+      v[n] = p01; c[n++] = a01;
+    }
+  }
+  outerN = n;
+}
+
 int GroundRenderer::buildNearCoarse(Vec4* nearV, Color* nearC) {
   nearQuads = 0;
   int ecx = static_cast<int>(floorf(eyePos.x / kChunkSize));

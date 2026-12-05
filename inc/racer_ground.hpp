@@ -36,6 +36,7 @@ class GroundRenderer {
   // Test: how chunk (cx, cz) was drawn last frame: 'F' fine patch, 'B' fine
   // patch still building, 'C' coarse quad, '.' nothing.
   char debugChunk(int cx, int cz) const;
+  int lastOuterQuads() const { return outerN / 6; }
   int lastNearQuads() const { return nearQuads; }  // coarse quads subdivided
   int lastDetailDropped() const { return detailDropped; }  // overflowed quads
   // EE cycles this frame in tops / corners / colours / quads.
@@ -114,8 +115,24 @@ class GroundRenderer {
   // Ring quads, then the near coarse quads cut up (buildNearCoarse): one
   // draw call, since every call waits on the VU1.
   static constexpr int kNearVertsMax = 5 * 5 * 6 * 6 * 6;
-  Tyra::Vec4 ringTriV[kRingSlots * kRingSlots * 6 + kNearVertsMax];
-  Tyra::Color ringTriC[kRingSlots * kRingSlots * 6 + kNearVertsMax];
+  // LOD past the ring (55 units): quads of 2x2 chunks (7.8 units) out to
+  // kOuter of them each way (~110 units), generator heights.
+  static constexpr int kOuter = 14;
+  static constexpr int kOuterSide = 2 * kOuter;
+  static constexpr int kOuterVerts = kOuterSide * kOuterSide * 6;
+  static constexpr int kOuterCache = 64;   // > kOuterSide + 1, power of 2
+  static constexpr int kOuterBudget = 48;  // new corners a frame
+  int outerKeyX[kOuterCache][kOuterCache];
+  int outerKeyZ[kOuterCache][kOuterCache];
+  float outerH[kOuterCache][kOuterCache];
+  Tyra::Color outerC[kOuterCache][kOuterCache];
+  int outerN = 0;                 // vertices written after the ring
+  int outerFx = 0x7fffffff, outerFz = 0x7fffffff;
+  bool outerPending = true;
+  bool outerCorner(int ox, int oz, int* budget, float* h, Tyra::Color* c);
+  void buildOuter(int fcx, int fcz);
+  Tyra::Vec4 ringTriV[kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax];
+  Tyra::Color ringTriC[kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax];
   int ringFcx = 0x7fffffff, ringFcz = 0x7fffffff;
   FineSlot fine[kFineSlots];
   unsigned int frame = 0;

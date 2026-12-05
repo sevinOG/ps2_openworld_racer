@@ -1074,7 +1074,21 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         testCaveHold = 0.0F;
       } else if (testCaveStep == 3) {
         testCaveHold += 1.0F / 60.0F;
-        if (testCaveHold > 2.0F) testPhaseTo(20, "DONE");
+        if (testCaveHold > 2.0F) {
+          // LOD: up high, looking out past the ring toward the horizon.
+          testCamPos = Vec4(testCamPos.x, testFloorY + 9.0F, testCamPos.z);
+          testCamLook = Vec4(testCamPos.x + 40.0F, testFloorY + 2.0F, testCamPos.z + 25.0F);
+          testPhaseTo(26, "LOD VIEW");
+        }
+      }
+      break;
+    case 26:
+      if (testPhaseClock > 2.5F) {
+        printf("LOD ring %d coarse quads to %.1fu, outer %d quads (7.8u) to %.1fu, near-cut quads %d\n",
+               0, 14.0F * Terrain::kCell * 32.0F, ground.lastOuterQuads(),
+               28.0F * Terrain::kCell * 32.0F, ground.lastNearQuads());
+        testScoopReport("lod");
+        testPhaseTo(20, "DONE");
       }
       break;
     default:
