@@ -114,9 +114,10 @@ int deposit(int ix, int iz, unsigned char mat, int massG);
 // Returns grams removed (the caller places them).
 int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG);
 
-// Angle-of-repose slumping for disturbed snow inside the cell box,
-// `iters` passes. Mass moves in whole grams. Returns grams moved; `box`
-// (x0, z0, x1, z1), if given, gets the cells that gave snow away.
+// Angle-of-repose slumping inside the cell box, `iters` passes: disturbed
+// snow (0.53) and disturbed, uncompacted soil (0.70), each to its own
+// repose. Mass moves in whole grams. Returns grams moved; `box`
+// (x0, z0, x1, z1), if given, gets the cells that gave material away.
 int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box = nullptr);
 
 // Cave-ins (plan M4): roofs (spans above a gap) further than

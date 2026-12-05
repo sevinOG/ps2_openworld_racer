@@ -806,8 +806,9 @@ void RacerGame::testBuildBridges() {
 
 long long RacerGame::testBridgeBoxMass() {
   long long m = 0;
-  for (int iz = testBridgeZ0 - 3; iz <= testBridgeZ0 + 2 * kBridgePitch + 9; iz++) {
-    for (int ix = testBridgeX0 - 2; ix <= testBridgeX0 + 33; ix++) {
+  // One cell wider than the slump box: relax can push edge cells outward.
+  for (int iz = testBridgeZ0 - 4; iz <= testBridgeZ0 + 2 * kBridgePitch + 10; iz++) {
+    for (int ix = testBridgeX0 - 3; ix <= testBridgeX0 + 34; ix++) {
       const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
       if (!c) continue;
       for (int k = 0; k < c->n; k++) {
@@ -1219,8 +1220,66 @@ void RacerGame::testDumpScript(LoaderInput* in) {
           testScoopReport("bridges");
         }
       } else if (testBridgeStep == 2) {
+        // Fallen dirt slumps to its own repose: one relax pass a frame over
+        // the cells that still moved last frame (plus a 2-cell rim), as the
+        // loader's settling does.
+        int x0 = testBridgeX0 - 2, z0 = testBridgeZ0 - 3, x1 = testBridgeX0 + 33,
+            z1 = testBridgeZ0 + 2 * kBridgePitch + 9;
+        int rx0 = x0, rz0 = z0, rx1 = x1, rz1 = z1;
+        if (testBridgeBoxValid) {
+          rx0 = testBridgeBox[0] - 2 > x0 ? testBridgeBox[0] - 2 : x0;
+          rz0 = testBridgeBox[1] - 2 > z0 ? testBridgeBox[1] - 2 : z0;
+          rx1 = testBridgeBox[2] + 2 < x1 ? testBridgeBox[2] + 2 : x1;
+          rz1 = testBridgeBox[3] + 2 < z1 ? testBridgeBox[3] + 2 : z1;
+        }
+        // Every other frame, and no span-detail rebuild on those frames:
+        // the slump and the re-mesh it causes alternate, so neither frame
+        // goes over budget.
+        testBridgeRelaxT += 1.0F / 60.0F;
+        testBridgeOdd = !testBridgeOdd;
+        int m = -1;
+        if (testBridgeOdd) {
+          m = Terrain::relax(rx0, rz0, rx1, rz1, 1, testBridgeBox);
+          testBridgeBoxValid = m > 0;
+          testBridgeRelaxG += m;
+          ground.holdDetail();
+        }
+        if ((m == 0 && testBridgeRelaxT > 0.3F) || testBridgeRelaxT > 12.0F) {
+          testBridgeStep = 3;
+          // Steepest step between two neighbouring loose, disturbed soil tops.
+          float worst = 0.0F;
+          int loose = 0;
+          auto looseSoil = [](const Terrain::Column* c) {
+            return c && c->n && c->s[c->n - 1].mat == Terrain::MatSoil &&
+                   (c->s[c->n - 1].flags & 3) == 1;
+          };
+          for (int iz = z0; iz <= z1; iz++) {
+            for (int ix = x0; ix <= x1; ix++) {
+              const Terrain::Column* a = Terrain::storedColumnAt(ix, iz);
+              if (!looseSoil(a)) continue;
+              loose++;
+              float ta = a->s[a->n - 1].top;
+              const Terrain::Column* nb[2] = {ix + 1 <= x1 ? Terrain::storedColumnAt(ix + 1, iz) : nullptr,
+                                              iz + 1 <= z1 ? Terrain::storedColumnAt(ix, iz + 1) : nullptr};
+              for (int k = 0; k < 2; k++) {
+                if (!looseSoil(nb[k])) continue;
+                float t = fabsf(nb[k]->s[nb[k]->n - 1].top - ta) / Terrain::kCell;
+                if (t > worst) worst = t;
+              }
+            }
+          }
+          long long m1 = testBridgeBoxMass();
+          printf("DIRT SLUMP settled after %.2fs, relax moved %lldg; %d loose soil tops, steepest "
+                 "loose-loose step %.2f (soil repose %.2f); box mass %lld -> %lldg (err %lldg), lost %dg\n",
+                 testBridgeRelaxT, testBridgeRelaxG, loose, worst,
+                 Terrain::kMaterials[Terrain::MatSoil].reposeTan, testBridgeMass0, m1,
+                 m1 - testBridgeMass0, Terrain::lostG());
+          testScoopReport("slump");
+          testBridgeFallT = 0.0F;
+        }
+      } else if (testBridgeStep == 3) {
         testBridgeFallT += 1.0F / 60.0F;
-        if (testBridgeFallT > 3.0F) testPhaseTo(20, "DONE");
+        if (testBridgeFallT > 2.5F) testPhaseTo(20, "DONE");
       }
       break;
     default:

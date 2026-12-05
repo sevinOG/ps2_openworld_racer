@@ -616,7 +616,10 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
   static const int kNz[4] = {0, 0, 1, -1};
   static int sweep = 0;
   if (gUsed == 0) return 0;
-  const float limit = kMaterials[MatSnow].reposeTan * kCell;
+  // Loose snow and loose soil slump, each to its own repose. Undisturbed
+  // ground stands (snow next to a disturbed cell still slumps, as before);
+  // soil only moves when its own top is disturbed and not compacted, so cut
+  // banks and compacted lintels keep their shape.
   for (int it = 0; it < iters; it++) {
     // Alternate the sweep direction so piles do not lean toward the scan
     // order (Gauss-Seidel bias).
@@ -628,7 +631,10 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
         Column* a = storedColumn(ix, iz);
         if (!a || a->n == 0) continue;
         Span& top = a->s[a->n - 1];
-        if (top.mat != MatSnow) continue;
+        const unsigned char mat = top.mat;
+        if (mat != MatSnow && mat != MatSoil) continue;
+        if (mat == MatSoil && (top.flags & 3) != 1) continue;
+        const float limit = kMaterials[mat].reposeTan * kCell;
         for (int k = 0; k < 4; k++) {
           Column* b = storedColumn(ix + kNx[k], iz + kNz[k]);
           if (!b) {
@@ -653,7 +659,7 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
           int g = massOf(moveT, top.dens);
           if (g > top.massG) g = top.massG;
           if (g <= 0) continue;
-          if (deposit(ix + kNx[k], iz + kNz[k], MatSnow, g) != g) continue;
+          if (deposit(ix + kNx[k], iz + kNz[k], mat, g) != g) continue;
           top.massG -= g;
           movedG += g;
           a->pad[0] |= 1;

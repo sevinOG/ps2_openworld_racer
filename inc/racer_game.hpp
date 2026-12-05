@@ -300,6 +300,11 @@ class RacerGame : public Tyra::Game {
   int testBridgeX0 = 0, testBridgeZ0 = 0, testBridgeStep = 0;
   long long testBridgeMass0 = 0;
   float testBridgeFallT = 0.0F;
+  float testBridgeRelaxT = 0.0F;
+  long long testBridgeRelaxG = 0;
+  int testBridgeBox[4] = {0, 0, 0, 0};
+  bool testBridgeBoxValid = false;
+  bool testBridgeOdd = false;
   void testBuildBridges();
   long long testBridgeBoxMass();
   bool testLinesNoDepth = false;
