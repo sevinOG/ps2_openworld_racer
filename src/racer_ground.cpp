@@ -62,6 +62,8 @@ void GroundRenderer::init() {
   info.blendingEnabled = false;
   info.fullClipChecks = false;
   info.frustumCulling = Tyra::PipelineInfoBagFrustumCulling_None;
+  quadInfo = info;
+  quadInfo.quadInput = kQV == 4;
   bag.info = &info;
   bag.color = &colorBag;
   bag.texture = nullptr;
@@ -245,9 +247,9 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
     for (int i = qi0; i <= qi1; i++) {
       if (s->detail[j][i]) {
         // Drawn as spans: degenerate here.
-        int k = (j * kFineQuads + i) * 6;
+        int k = (j * kFineQuads + i) * kQV;
         Vec4 p(bx + static_cast<float>(i) * d, s->h[j + 1][i + 1], bz + static_cast<float>(j) * d);
-        for (int q = 0; q < 6; q++) s->v[k + q] = p;
+        for (int q = 0; q < kQV; q++) s->v[k + q] = p;
         quadUpdates++;
         continue;
       }
@@ -257,12 +259,14 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       Vec4 p10(xa + d, s->h[j + 1][i + 2], za);
       Vec4 p01(xa, s->h[j + 2][i + 1], za + d);
       Vec4 p11(xa + d, s->h[j + 2][i + 2], za + d);
-      int k = (j * kFineQuads + i) * 6;
+      int k = (j * kFineQuads + i) * kQV;
       s->v[k] = p00; s->c[k++] = s->col[j][i];
       s->v[k] = p10; s->c[k++] = s->col[j][i + 1];
       s->v[k] = p11; s->c[k++] = s->col[j + 1][i + 1];
+#ifdef RACER_GROUND_TRIS
       s->v[k] = p00; s->c[k++] = s->col[j][i];
       s->v[k] = p11; s->c[k++] = s->col[j + 1][i + 1];
+#endif
       s->v[k] = p01; s->c[k++] = s->col[j + 1][i];
       quadUpdates++;
     }
@@ -346,7 +350,12 @@ namespace {
 int gDetailDropped = 0;  // quads that did not fit a detail buffer, this frame
 inline void pushQuad(Vec4* v, Color* c, int* n, int max, const Vec4& a, const Vec4& b,
                      const Vec4& cc, const Vec4& d, const Color& col) {
-  if (*n + 6 > max) {
+#ifdef RACER_GROUND_TRIS
+  constexpr int kPer = 6;
+#else
+  constexpr int kPer = 4;  // a quad: VU1 makes (a b cc) and (a cc d)
+#endif
+  if (*n + kPer > max) {
     gDetailDropped++;
     return;
   }
@@ -354,8 +363,10 @@ inline void pushQuad(Vec4* v, Color* c, int* n, int max, const Vec4& a, const Ve
   v[k] = a; c[k++] = col;
   v[k] = b; c[k++] = col;
   v[k] = cc; c[k++] = col;
+#ifdef RACER_GROUND_TRIS
   v[k] = a; c[k++] = col;
   v[k] = cc; c[k++] = col;
+#endif
   v[k] = d; c[k++] = col;
   *n = k;
 }
@@ -573,15 +584,16 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     colorBag.many = s->c;
     colorBag.single = nullptr;
     bag.count = kFineVerts;
+    bag.info = &quadInfo;
     stapip->core.render(&bag);
-    tris += kFineVerts / 3;
+    tris += kFineVerts / kQV * 2;
     if (s->detailVerts > 0 && s->dbuf >= 0) {
       bag.vertices = dbufs[s->dbuf].v;
       colorBag.many = dbufs[s->dbuf].c;
       bag.count = static_cast<u32>(s->detailVerts);
       stapip->core.render(&bag);
-      tris += s->detailVerts / 3;
-      detailTris += s->detailVerts / 3;
+      tris += s->detailVerts / kQV * 2;
+      detailTris += s->detailVerts / kQV * 2;
       detailQuadsDrawn += s->detailQuads;
     }
   }
@@ -644,6 +656,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
 #endif
   int nearN = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
+  bag.info = &info;
   bag.vertices = ringTriV;
   colorBag.many = ringTriC;
   colorBag.single = nullptr;

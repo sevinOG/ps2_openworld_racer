@@ -50,7 +50,15 @@ class GroundRenderer {
   static constexpr int kRingBudget = 160;           // new ring corners a frame
   static constexpr int kFineStep = 2;                 // cells per fine quad
   static constexpr int kFineQuads = 32 / kFineStep;   // per chunk side (16)
-  static constexpr int kFineVerts = kFineQuads * kFineQuads * 6;
+  // Fine patches and span detail go to VU1 as quads (4 vertices, expanded to
+  // two triangles there: engine patch StaPipInfoBag::quadInput);
+  // RACER_GROUND_TRIS sends 6 vertices per quad the old way.
+#ifdef RACER_GROUND_TRIS
+  static constexpr int kQV = 6;
+#else
+  static constexpr int kQV = 4;
+#endif
+  static constexpr int kFineVerts = kFineQuads * kFineQuads * kQV;
   static constexpr int kDetailVerts = 6144;
   static constexpr int kMaxDetailQuads = 72;          // per patch
   static constexpr int kApron = 3;                    // cells beyond the chunk
@@ -100,6 +108,7 @@ class GroundRenderer {
 
   Tyra::M4x4 model;
   Tyra::StaPipInfoBag info;
+  Tyra::StaPipInfoBag quadInfo;  // fine patches and span detail
   Tyra::StaPipColorBag colorBag;
   Tyra::StaPipBag bag;
 

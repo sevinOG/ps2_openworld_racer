@@ -1,0 +1,387 @@
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/bag/stapip_info_bag.hpp b/engine/inc/renderer/3d/pipeline/static/core/bag/stapip_info_bag.hpp
+index 105031c..0ab9411 100644
+--- a/engine/inc/renderer/3d/pipeline/static/core/bag/stapip_info_bag.hpp
++++ b/engine/inc/renderer/3d/pipeline/static/core/bag/stapip_info_bag.hpp
+@@ -16,7 +16,9 @@ namespace Tyra {
+ 
+ class StaPipInfoBag : public PipelineInfoBag {
+  public:
+-  StaPipInfoBag() { fullClipChecks = false; }
++  StaPipInfoBag() { fullClipChecks = false;
++    quadInput = false;
++  }
+   ~StaPipInfoBag() {}
+ 
+   /**
+@@ -29,6 +31,12 @@ class StaPipInfoBag : public PipelineInfoBag {
+    * Force enabled in dynamic pipe, because of efficiency.
+    */
+   bool fullClipChecks;
++
++  /**
++   * @brief Racer patch: vertices come as quads (p00 p10 p11 p01), expanded
++   * to two triangles on VU1. Colour only, no lighting or texture.
++   */
++  bool quadInput;
+ };
+ 
+ }  // namespace Tyra
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/stapip_program_name.hpp b/engine/inc/renderer/3d/pipeline/static/core/stapip_program_name.hpp
+index f2e9b4c..af8ea64 100644
+--- a/engine/inc/renderer/3d/pipeline/static/core/stapip_program_name.hpp
++++ b/engine/inc/renderer/3d/pipeline/static/core/stapip_program_name.hpp
+@@ -26,6 +26,8 @@ enum StaPipProgramName {
+ 
+   StaPipCullTextureColor,
+   StaPipAsIsTextureColor,
++
++  StaPipCullColorQuad,  // Racer patch
+ };
+ 
+ }  // namespace Tyra
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/stapip_programs_repository.hpp b/engine/inc/renderer/3d/pipeline/static/core/stapip_programs_repository.hpp
+index 780efb0..1912937 100644
+--- a/engine/inc/renderer/3d/pipeline/static/core/stapip_programs_repository.hpp
++++ b/engine/inc/renderer/3d/pipeline/static/core/stapip_programs_repository.hpp
+@@ -22,6 +22,7 @@
+ #include "./programs/cull/stapip_cull_d_vu1_program.hpp"
+ #include "./programs/cull/stapip_cull_td_vu1_program.hpp"
+ #include "./programs/cull/stapip_cull_tc_vu1_program.hpp"
++#include "./programs/cull/stapip_cull_cq_vu1_program.hpp"
+ 
+ namespace Tyra {
+ 
+@@ -41,6 +42,7 @@ class StaPipProgramsRepository {
+   StaPipCullTDVU1Program cullTextureDirLights;
+   StaPipAsIsTCVU1Program asIsTextureColor;
+   StaPipCullTCVU1Program cullTextureColor;
++  StaPipCullCQVU1Program cullColorQuad;  // Racer patch
+ };
+ 
+ }  // namespace Tyra
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/stapip_vu1_program.hpp b/engine/inc/renderer/3d/pipeline/static/core/stapip_vu1_program.hpp
+index eda6c02..7857a79 100644
+--- a/engine/inc/renderer/3d/pipeline/static/core/stapip_vu1_program.hpp
++++ b/engine/inc/renderer/3d/pipeline/static/core/stapip_vu1_program.hpp
+@@ -37,6 +37,7 @@ class StaPipVU1Program : public VU1Program {
+  protected:
+   StaPipProgramName name;
+   u8 reglistCount, elementsPerVertex;
++  bool quadInput = false;  // Racer patch: 4 vertices in, 6 out
+   u32 destinationAddress, reglist;
+ 
+   virtual void addProgramQBufferDataToPacket(packet2_t* packet,
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_programs_repository.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_programs_repository.cpp
+index f670339..5cc606b 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_programs_repository.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_programs_repository.cpp
+@@ -39,6 +39,9 @@ StaPipVU1Program* StaPipProgramsRepository::getProgram(
+     case StaPipProgramName::StaPipCullTextureColor:
+       return &cullTextureColor;
+ 
++    case StaPipProgramName::StaPipCullColorQuad:
++      return &cullColorQuad;
++
+     default:
+       TYRA_TRAP("Unknown VU1 program name");
+       return &cullTextureDirLights;
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
+index 37db3a6..832c7b0 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
+@@ -202,7 +202,7 @@ void StaPipQBufferRenderer::sendStaticData() const {
+ }
+ 
+ void StaPipQBufferRenderer::setProgramsCache() {
+-  VU1Program** programs = new VU1Program*[8];
++  VU1Program** programs = new VU1Program*[9];
+   programs[0] = repository.getProgram(StaPipCullColor);
+   programs[1] = repository.getProgram(StaPipAsIsColor);
+   programs[2] = repository.getProgram(StaPipCullDirLights);
+@@ -211,7 +211,8 @@ void StaPipQBufferRenderer::setProgramsCache() {
+   programs[5] = repository.getProgram(StaPipAsIsTextureDirLights);
+   programs[6] = repository.getProgram(StaPipCullTextureColor);
+   programs[7] = repository.getProgram(StaPipAsIsTextureColor);
+-  programsPacket = path1->createProgramsCache(programs, 8, 0);
++  programs[8] = repository.getProgram(StaPipCullColorQuad);  // Racer patch
++  programsPacket = path1->createProgramsCache(programs, 9, 0);
+   delete[] programs;
+ }
+ 
+@@ -399,6 +400,8 @@ StaPipVU1Program* StaPipQBufferRenderer::getAsIsProgramByBag(
+ StaPipVU1Program* StaPipQBufferRenderer::getCullProgramByBag(
+     const StaPipBag* bag) {
+   auto programType = getDrawProgramTypeByBag(bag);
++  if (programType == StaPipVU1Color && bag->info && bag->info->quadInput)
++    return getProgramByName(StaPipCullColorQuad);  // Racer patch
+   return getCullProgramByType(programType);
+ }
+ 
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_vu1_program.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_vu1_program.cpp
+index 9908a66..6c50229 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_vu1_program.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_vu1_program.cpp
+@@ -54,7 +54,8 @@ void StaPipVU1Program::addStandardBufferDataToPacket(packet2_t* packet,
+     packet2_add_float(packet, static_cast<float>(0xFFFFFF) / 32.0F);           // scale
+     packet2_add_u32(packet, buffer->size);  // vertex count
+ 
+-    packet2_utils_gs_add_prim_giftag(packet, prim, buffer->size, reglist,
++    packet2_utils_gs_add_prim_giftag(packet, prim,
++                                     quadInput ? buffer->size / 4 * 6 : buffer->size, reglist,
+                                      reglistCount, 0);
+   }
+   packet2_utils_vu_close_unpack(packet);
+@@ -65,6 +66,13 @@ u16 StaPipVU1Program::getMaxVertCount(const bool& singleColorEnabled,
+   u16 res = bufferSize - 7;  // 7 because of -> StoreTyraGifTags{}
+   u8 colorElementsPerVertex =
+       singleColorEnabled ? elementsPerVertex - 1 : elementsPerVertex;
++  if (quadInput) {
++    // Racer patch: each input vertex costs its data plus 1.5 output
++    // vertices; packages and their thirds must hold whole quads (x36).
++    res = static_cast<u16>(res * 2 / (2 * colorElementsPerVertex + 3 * reglistCount));
++    res = res / 36 * 36;
++    return res;
++  }
+   res /= (colorElementsPerVertex + reglistCount);
+ 
+   // Buffer size = VU1 double buffer size (xtop)
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.hpp b/engine/inc/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.hpp
+new file mode 100644
+index 0000000..666c327
+--- /dev/null
++++ b/engine/inc/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.hpp
+@@ -0,0 +1,29 @@
++/*
++# _____        ____   ___
++#   |     \/   ____| |___|
++#   |     |   |   \  |   |
++#-----------------------------------------------------------------------
++# Copyright 2022, tyra - https://github.com/h4570/tyra
++# Licensed under Apache License 2.0
++# Sandro Sobczyński <sandro.sobczynski@gmail.com>
++*/
++
++#pragma once
++
++#include <packet2_utils.h>
++#include <string>
++#include "../../stapip_vu1_program.hpp"
++
++namespace Tyra {
++
++class StaPipCullCQVU1Program : public StaPipVU1Program {
++ public:
++  StaPipCullCQVU1Program();
++  ~StaPipCullCQVU1Program();
++
++  std::string getStringName() const;
++  void addProgramQBufferDataToPacket(packet2_t* packet,
++                                     StaPipQBuffer* qbuffer) const;
++};
++
++}  // namespace Tyra
+diff --git a/engine/src/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1.vclpp b/engine/src/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1.vclpp
+new file mode 100644
+index 0000000..ffee1d9
+--- /dev/null
++++ b/engine/src/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1.vclpp
+@@ -0,0 +1,145 @@
++; _____        ____   ___
++;   |     \/   ____| |___|
++;   |     |   |   \  |   |
++;---------------------------------------------------------------
++; Copyright 2022, tyra - https://github.com/h4570/tyra
++; Licensed under Apache License 2.0
++; Sandro Sobczyński <sandro.sobczynski@gmail.com>
++;
++;---------------------------------------------------------------
++; Triangle list
++; Cull = Standard PS2 way. clipw polys are culled.
++; Racer patch: QUAD INPUT. 4 vertices (p00 p10 p11 p01) in, 2 triangles
++; (p00 p10 p11, p00 p11 p01) = 6 GS vertices out; the quad is culled whole.
++; Colors
++;---------------------------------------------------------------
++
++.syntax new
++.name StaPipVU1Cull_CQ
++.vu
++.init_vf_all
++.init_vi_all
++
++#include "src/renderer/3d/pipeline/shared/vcl_sml.i"
++#include "src/renderer/3d/pipeline/shared/tyra_macros.i"
++#include "inc/renderer/3d/pipeline/static/core/programs/stapip_vu1_shared_defines.h"
++
++#define RGBA_STORE_OFFSET   0
++#define XYZ2_STORE_OFFSET   1
++
++--enter
++--endenter
++
++#vuprog StaPipVU1CullCQ
++
++    ResetClipFlags{ }
++    LoadTyraStaticData{ gifSetTag }
++    MatrixLoad{ mvp, VU1_MVP_MATRIX_ADDR, vi00 }
++    LoadTyraSingleColor{ singleColor, singleColorEnabled, VU1_SINGLE_COLOR_ADDR, VU1_OPTIONS_ADDR }
++    LoadTyraTags{ lodGifTag, testsTag, VU1_LOD_ADDR, VU1_Z_TESTS_ADDR }
++
++begin:
++    xtop buffer
++    LoadTyraBufferTags{ scale, primTag, buffer }
++
++    iaddiu  vertexData,         buffer,         VU1_STAPIP_VERT_DATA_ADDR
++    ilw.w   vertexCount,        0(buffer)
++    iadd    colorData,          vertexData,     vertexCount
++    iblez   singleColorEnabled, setDestAddrMultiColor
++    iadd    kickAddress,        vertexData,     vertexCount
++    b       setDestAddr
++setDestAddrMultiColor:
++    iadd    kickAddress,        colorData,      vertexCount
++setDestAddr:
++    iaddiu  destAddress,        kickAddress,    0
++
++    StoreTyraGifTags{ gifSetTag, lodGifTag, primTag, testsTag, destAddress }
++
++    ;--- Loop
++    iadd vertexCounter, buffer, vertexCount
++vertexLoop:
++
++        iblez  singleColorEnabled, multiColor
++        add      color1,    vf00,   singleColor
++        add      color2,    vf00,   singleColor
++        add      color3,    vf00,   singleColor
++        add      color4,    vf00,   singleColor
++        b processing
++
++multiColor:
++        lq      color1,   (colorData)
++        lq      color2,   1(colorData)
++        lq      color3,   2(colorData)
++        lq      color4,   3(colorData)
++
++processing:
++        lq      vertex1,  (vertexData)
++        lq      vertex2,  1(vertexData)
++        lq      vertex3,  2(vertexData)
++        lq      vertex4,  3(vertexData)
++
++        MatrixMultiplyVertex{ vertex1, mvp, vertex1 }
++        clipw.xyz   vertex1,    vertex1
++        VertexPersCorr{ vertex1, vertex1 }
++        ScaleVertexToGSFormat{ scale, vertex1 }
++        FixColor{ color1 }
++
++        MatrixMultiplyVertex{ vertex2, mvp, vertex2 }
++        clipw.xyz   vertex2,    vertex2
++        VertexPersCorr{ vertex2, vertex2 }
++        ScaleVertexToGSFormat{ scale, vertex2 }
++        FixColor{ color2 }
++
++        MatrixMultiplyVertex{ vertex3, mvp, vertex3 }
++        clipw.xyz   vertex3,    vertex3
++        VertexPersCorr{ vertex3, vertex3 }
++        ScaleVertexToGSFormat{ scale, vertex3 }
++        FixColor{ color3 }
++
++        MatrixMultiplyVertex{ vertex4, mvp, vertex4 }
++        clipw.xyz   vertex4,    vertex4
++        VertexPersCorr{ vertex4, vertex4 }
++        ScaleVertexToGSFormat{ scale, vertex4 }
++        FixColor{ color4 }
++
++        ;--- any of the 4 outside -> ADC on every output vertex
++        fcand       VI01,       0xFFFFFF
++        iaddiu      adcBit,     VI01, 0x7FFF
++
++        sq      color1,         0(destAddress)
++        sq.xyz  vertex1,        1(destAddress)
++        sq      color2,         2(destAddress)
++        sq.xyz  vertex2,        3(destAddress)
++        sq      color3,         4(destAddress)
++        sq.xyz  vertex3,        5(destAddress)
++        sq      color1,         6(destAddress)
++        sq.xyz  vertex1,        7(destAddress)
++        sq      color3,         8(destAddress)
++        sq.xyz  vertex3,        9(destAddress)
++        sq      color4,         10(destAddress)
++        sq.xyz  vertex4,        11(destAddress)
++        isw.w   adcBit,         1(destAddress)
++        isw.w   adcBit,         3(destAddress)
++        isw.w   adcBit,         5(destAddress)
++        isw.w   adcBit,         7(destAddress)
++        isw.w   adcBit,         9(destAddress)
++        isw.w   adcBit,         11(destAddress)
++
++        iaddiu  vertexData,     vertexData,     4
++        iaddiu  colorData,      colorData,      4
++        iaddiu  destAddress,    destAddress,    12
++
++        iaddi   vertexCounter,  vertexCounter,  -4
++        ibne    vertexCounter,  buffer, vertexLoop
++
++    xgkick kickAddress ; dispatch to the GS rasterizer.
++
++--barrier ; Why the hell I must add barrier AFTER XGKICK? VCL does not adds E bit without it...
++--cont
++
++    b   begin
++
++#endvuprog
++
++--exit
++--endexit
+diff --git a/engine/src/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.cpp b/engine/src/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.cpp
+new file mode 100644
+index 0000000..6e99070
+--- /dev/null
++++ b/engine/src/renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.cpp
+@@ -0,0 +1,48 @@
++/*
++# _____        ____   ___
++#   |     \/   ____| |___|
++#   |     |   |   \  |   |
++#-----------------------------------------------------------------------
++# Copyright 2022, tyra - https://github.com/h4570/tyra
++# Licensed under Apache License 2.0
++# Sandro Sobczyński <sandro.sobczynski@gmail.com>
++*/
++
++#include "debug/debug.hpp"
++#include "renderer/3d/pipeline/static/core/programs/cull/stapip_cull_cq_vu1_program.hpp"
++
++extern u32 StaPipVU1Cull_CQ_CodeStart __attribute__((section(".vudata")));
++extern u32 StaPipVU1Cull_CQ_CodeEnd __attribute__((section(".vudata")));
++
++namespace Tyra {
++
++StaPipCullCQVU1Program::StaPipCullCQVU1Program()
++    : StaPipVU1Program(
++          StaPipCullColorQuad, &StaPipVU1Cull_CQ_CodeStart, &StaPipVU1Cull_CQ_CodeEnd,
++          ((u64)GIF_REG_RGBAQ) << 0 | ((u64)GIF_REG_XYZ2) << 4, 2, 2) {
++  quadInput = true;
++}
++
++StaPipCullCQVU1Program::~StaPipCullCQVU1Program() {}
++
++std::string StaPipCullCQVU1Program::getStringName() const {
++  return std::string("StaPip - Cull - C quads (racer)");
++}
++
++void StaPipCullCQVU1Program::addProgramQBufferDataToPacket(
++    packet2_t* packet, StaPipQBuffer* qbuffer) const {
++  u32 addr = VU1_STAPIP_VERT_DATA_ADDR;
++
++  // Add vertices
++  packet2_utils_vu_add_unpack_data(packet, addr, qbuffer->vertices,
++                                   qbuffer->size, true);
++
++  // Add colors
++  if (qbuffer->bag->color->single == nullptr) {
++    addr += qbuffer->size;
++    packet2_utils_vu_add_unpack_data(packet, addr, qbuffer->colors,
++                                     qbuffer->size, true);
++  }
++}
++
++}  // namespace Tyra

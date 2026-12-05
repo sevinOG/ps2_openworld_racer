@@ -16,6 +16,22 @@ if ! grep -q 'lineDepthTest' "$UTIL"; then
   git -C vendor/tyra apply --whitespace=nowarn "$PWD/patches/tyra-line-batch.patch"
   rm -f vendor/tyra/engine/bin/libtyra.a
 fi
+# Second patch: a VU1 cull program that takes quads (4 vertices in, two
+# triangles out) for the ground, selected by StaPipInfoBag::quadInput.
+BAG=vendor/tyra/engine/inc/renderer/3d/pipeline/static/core/bag/stapip_info_bag.hpp
+if ! grep -q 'quadInput' "$BAG"; then
+  ST=engine/inc/renderer/3d/pipeline/static/core
+  SS=engine/src/renderer/3d/pipeline/static/core
+  git -C vendor/tyra checkout -- $ST/bag/stapip_info_bag.hpp \
+    $ST/stapip_program_name.hpp $ST/stapip_programs_repository.hpp \
+    $ST/stapip_vu1_program.hpp $SS/stapip_programs_repository.cpp \
+    $SS/stapip_qbuffer_renderer.cpp $SS/stapip_vu1_program.cpp
+  rm -f vendor/tyra/$ST/programs/cull/stapip_cull_cq_vu1_program.hpp \
+    vendor/tyra/$SS/programs/cull/stapip_cull_cq_vu1.vclpp \
+    vendor/tyra/$SS/programs/cull/stapip_cull_cq_vu1_program.cpp
+  git -C vendor/tyra apply --whitespace=nowarn "$PWD/patches/tyra-quad-cull.patch"
+  rm -f vendor/tyra/engine/bin/libtyra.a
+fi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e EXTRA_CFLAGS="${EXTRA_CFLAGS:-}" \
   -v "$(pwd)":/src -w /src "$IMAGE" \
