@@ -1196,8 +1196,9 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       break;
     case 26:
       if (testPhaseClock > 2.5F) {
-        printf("LOD ring %d coarse quads to %.1fu, outer %d quads (7.8u) to %.1fu, near-cut quads %d\n",
-               0, 14.0F * Terrain::kCell * 32.0F, ground.lastOuterQuads(),
+        printf("LOD fine %d chunks, ring %d coarse quads (3.9u) to %.1fu, outer %d quads (7.8u) to "
+               "%.1fu, near-cut quads %d\n",
+               ground.lastFinePatches(), ground.lastRingQuads(), 14.0F * Terrain::kCell * 32.0F, ground.lastOuterQuads(),
                28.0F * Terrain::kCell * 32.0F, ground.lastNearQuads());
         testScoopReport("lod");
         testBuildBridges();

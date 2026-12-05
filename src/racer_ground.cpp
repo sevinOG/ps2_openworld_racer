@@ -650,6 +650,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     }
   }
 
+  finePatches = sel;
   // 3. Coarse ring, minus the fine chunks. The ring lives in a toroidal
   //    list of kRingSlots^2 quads keyed by chunk; a quad is rewritten only
   //    when it changes (enters the window, turns fine or coarse), and quads

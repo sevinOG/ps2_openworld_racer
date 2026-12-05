@@ -37,6 +37,8 @@ class GroundRenderer {
   // patch still building, 'C' coarse quad, '.' nothing.
   char debugChunk(int cx, int cz) const;
   int lastOuterQuads() const { return outerN / 6; }
+  int lastRingQuads() const { return ringLive; }  // coarse ring quads drawn
+  int lastFinePatches() const { return finePatches; }  // fine chunks drawn
   int lastNearQuads() const { return nearQuads; }  // coarse quads subdivided
   int lastDetailDropped() const { return detailDropped; }  // overflowed quads
   // EE cycles this frame in tops / corners / colours / quads.
@@ -135,6 +137,7 @@ private:
   int ringQZ[kRingSlots][kRingSlots];
   unsigned char ringQMode[kRingSlots][kRingSlots];  // 0 degenerate, 1 coarse
   int ringLive = 0;
+  int finePatches = 0;
   // Ring quads, then the near coarse quads cut up (buildNearCoarse): one
   // draw call, since every call waits on the VU1.
   static constexpr int kNearVertsMax = 5 * 5 * 6 * 6 * 6;
