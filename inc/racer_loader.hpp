@@ -62,6 +62,7 @@ class WheelLoader {
   float tilt = 0.0F;           // bucket floor angle (rad) to front-frame forward
   float wheelSpin = 0.0F;
   int loadG = 0;               // snow in the bucket, grams
+  float cutThisFrameM3 = 0.0F;  // volume of this frame's bite, at its own density
   float loadM3 = 0.0F;         // its volume
   int cutThisFrameG = 0;
   int dumpedThisFrameG = 0;

@@ -518,7 +518,7 @@ Column* editColumn(int ix, int iz) {
   return nc;
 }
 
-int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG) {
+int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG, float* volM3) {
   if (maxG <= 0) return 0;
   Column probe;
   columnAt(ix, iz, &probe);
@@ -537,6 +537,9 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG) {
     int want = static_cast<int>(static_cast<float>(sp.massG) * frac + 0.5F);
     if (want > sp.massG) want = sp.massG;
     if (want > maxG - taken) want = maxG - taken;
+    if (volM3 && want > 0) {
+      *volM3 += static_cast<float>(want) / (static_cast<float>(sp.dens) * 1000.0F);
+    }
     sp.massG -= want;
     taken += want;
     refreshTop(&sp);
@@ -579,21 +582,27 @@ int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG) {
   return 0;
 }
 
-int deposit(int ix, int iz, unsigned char mat, int massG) {
+int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
   if (massG <= 0) return 0;
   Column* c = editColumn(ix, iz);
   if (!c) return 0;
+  const unsigned short d0 = kMaterials[mat].densityKgM3;
+  if (dens == 0) dens = d0;
+  const float packedAt = 1.3F * static_cast<float>(d0);
   if (c->n > 0 && c->s[c->n - 1].mat == mat) {
     // Same material on top: one span, volumes add (loose snow landing on
     // packed snow lowers the span's mean density, it does not compress).
     Span& sp = c->s[c->n - 1];
-    unsigned short d0 = kMaterials[mat].densityKgM3;
-    if (sp.dens != d0) {
+    if (sp.dens != dens) {
       float v = static_cast<float>(sp.massG) / static_cast<float>(sp.dens) +
-                static_cast<float>(massG) / static_cast<float>(d0);
+                static_cast<float>(massG) / static_cast<float>(dens);
       float d = static_cast<float>(sp.massG + massG) / v;
       sp.dens = static_cast<unsigned short>(d + 0.5F);
-      sp.flags &= static_cast<unsigned char>(~2);
+      if (static_cast<float>(sp.dens) > packedAt) {
+        sp.flags |= 2;
+      } else {
+        sp.flags &= static_cast<unsigned char>(~2);
+      }
     }
     sp.massG += massG;
     refreshTop(&sp);
@@ -601,7 +610,8 @@ int deposit(int ix, int iz, unsigned char mat, int massG) {
   } else {
     if (c->n >= kMaxSpans) return 0;
     float base = columnTop(*c);
-    Span sp = {base, base, massG, kMaterials[mat].densityKgM3, mat, 1};
+    unsigned char fl = static_cast<float>(dens) > packedAt ? 3 : 1;
+    Span sp = {base, base, massG, dens, mat, fl};
     refreshTop(&sp);
     c->s[c->n++] = sp;
   }
@@ -659,7 +669,7 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
           int g = massOf(moveT, top.dens);
           if (g > top.massG) g = top.massG;
           if (g <= 0) continue;
-          if (deposit(ix + kNx[k], iz + kNz[k], mat, g) != g) continue;
+          if (deposit(ix + kNx[k], iz + kNz[k], mat, g, top.dens) != g) continue;
           top.massG -= g;
           movedG += g;
           a->pad[0] |= 1;
@@ -914,12 +924,17 @@ int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
 }
 
 int moveSnow(int sx, int sz, int dx, int dz, float aboveY, int maxG) {
-  int g = carveAbove(sx, sz, aboveY, MatSnow, maxG);
+  float vol = 0.0F;
+  int g = carveAbove(sx, sz, aboveY, MatSnow, maxG, &vol);
   if (g <= 0) return 0;
-  int put = deposit(dx, dz, MatSnow, g);
+  // Carried at the density it was cut at (packed ruts stay packed).
+  unsigned short d = vol > 0.0F ? static_cast<unsigned short>(
+                                      static_cast<float>(g) / (vol * 1000.0F) + 0.5F)
+                                : 0;
+  int put = deposit(dx, dz, MatSnow, g, d);
   if (put == g) return g;
   // Could not place it (pool or disc): give it back where it came from.
-  int back = deposit(sx, sz, MatSnow, g);
+  int back = deposit(sx, sz, MatSnow, g, d);
   if (back != g) gLostG += g - back;
   return 0;
 }

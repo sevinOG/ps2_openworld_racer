@@ -305,6 +305,7 @@ class RacerGame : public Tyra::Game {
   int testBridgeBox[4] = {0, 0, 0, 0};
   bool testBridgeBoxValid = false;
   bool testBridgeOdd = false;
+  bool testPackedDone = false;
   void testBuildBridges();
   long long testBridgeBoxMass();
   bool testLinesNoDepth = false;

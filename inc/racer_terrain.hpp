@@ -105,10 +105,15 @@ inline bool editedAt(float x, float z) {
 // span when the cut is inside it). Takes at most `maxG` grams; returns the
 // grams removed. Works on any span, so carving under an overhang leaves a
 // gap (the start of a tunnel) rather than flattening the column.
-int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG);
+// `volM3`, if given, gets the volume removed added to it (grams over each
+// span's own density), so packed material keeps its compaction.
+int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG,
+               float* volM3 = nullptr);
 // Add `massG` of `mat` on top of the column (growing a top span of the same
-// material, or stacking a new span). Returns grams placed.
-int deposit(int ix, int iz, unsigned char mat, int massG);
+// material, or stacking a new span). Returns grams placed. `dens` (kg/m^3)
+// is the density it arrives at; 0 means loose (the material's as-placed
+// density). Volumes add; a span denser than 1.3x loose counts as packed.
+int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 0);
 // Undercut: lower the top of the highest `mat` span that has another span
 // resting on it down to `cutY`, leaving a gap under the span above (a roof).
 // Returns grams removed (the caller places them).

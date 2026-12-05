@@ -182,6 +182,7 @@ void WheelLoader::groundBucket() {
 
 void WheelLoader::scoop() {
   cutThisFrameG = 0;
+  cutThisFrameM3 = 0.0F;
   scooping = false;
   if (!lipPrevValid) return;
   Vec4 move = sub(lip, lipPrev);
@@ -205,17 +206,21 @@ void WheelLoader::scoop() {
     for (int a = 0; a < across && roomG > 0; a++) {
       float k = static_cast<float>(a) / static_cast<float>(across - 1);
       Vec4 p = add(add(lipL, mul(sub(lipR, lipL), k)), off);
+      float vol = 0.0F;
       int g = Terrain::carveAbove(Terrain::cellOf(p.x), Terrain::cellOf(p.z),
-                                  p.y, Terrain::MatSnow, roomG);
+                                  p.y, Terrain::MatSnow, roomG, &vol);
       if (g > 0) {
-        roomG -= g;
+        // Room is volume: packed snow takes less of it than loose.
+        cutThisFrameM3 += vol;
+        roomM3 -= vol;
+        roomG = roomM3 > 0.0F ? static_cast<int>(roomM3 * kSnowDens * 1000.0F) : 0;
         cutThisFrameG += g;
       }
     }
   }
   if (cutThisFrameG > 0) {
     loadG += cutThisFrameG;
-    loadM3 = static_cast<float>(loadG) / (kSnowDens * 1000.0F);
+    loadM3 += cutThisFrameM3;  // at the density it was cut at
     cutTotalG += cutThisFrameG;
     scooping = true;
   }
@@ -233,6 +238,9 @@ void WheelLoader::dump(float dt) {
   if (across < 1) across = 1;
   int each = want / across;
   int rest = want - each * across;
+  // The load comes out at its mean density: a packed bite stays packed.
+  float densF = loadM3 > 0.0F ? static_cast<float>(loadG) / (loadM3 * 1000.0F) : kSnowDens;
+  unsigned short dens = static_cast<unsigned short>(densF + 0.5F);
   for (int a = 0; a < across; a++) {
     float k = (static_cast<float>(a) + 0.5F) / static_cast<float>(across);
     Vec4 p = bucketPoint(kProfile[0][0] + 0.06F, kProfile[0][1],
@@ -240,10 +248,11 @@ void WheelLoader::dump(float dt) {
     int g = each + (a == 0 ? rest : 0);
     dumpedThisFrameG += Terrain::deposit(Terrain::cellOf(p.x),
                                          Terrain::cellOf(p.z),
-                                         Terrain::MatSnow, g);
+                                         Terrain::MatSnow, g, dens);
   }
   loadG -= dumpedThisFrameG;
-  loadM3 = static_cast<float>(loadG) / (kSnowDens * 1000.0F);
+  loadM3 -= static_cast<float>(dumpedThisFrameG) / (densF * 1000.0F);
+  if (loadG <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   dumpedTotalG += dumpedThisFrameG;
 }
 

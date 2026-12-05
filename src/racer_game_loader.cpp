@@ -847,6 +847,20 @@ void RacerGame::testDumpScript(LoaderInput* in) {
     case 1:
       in->lift = -1.0F;
       in->tilt = level;
+#ifdef RACER_TEST_PACKED
+      // Variant: the snow ahead of the bucket is packed (400 kg/m^3), as on
+      // a run the machine has driven over, so the bite is compacted.
+      if (!testPackedDone) {
+        testPackedDone = true;
+        int cx = Terrain::cellOf(L.lip.x), cz = Terrain::cellOf(L.lip.z);
+        int n = 0;
+        for (int iz = cz - 45; iz <= cz + 45; iz++) {
+          for (int ix = cx - 45; ix <= cx + 45; ix++) n += Terrain::pack(ix, iz, 400) > 0;
+        }
+        printf("PACKED %d snow cells to 400 kg/m^3 around the lip\n", n);
+        testSkipNext = true;  // test setup, not a game frame
+      }
+#endif
       if (testPhaseClock > 1.8F) testPhaseTo(2, "SCOOP SNOW");
       break;
     case 2:
@@ -864,6 +878,9 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       in->tilt = L.tilt < 0.6F ? 1.0F : 0.0F;
       if (L.lift >= 0.15F) {
         testScoopReport("loaded");
+        printf("BUCKET load %dg in %.3fm3: mean density %.0f kg/m^3, fill %.0f%%\n", L.loadG,
+               L.loadM3, L.loadM3 > 0.0F ? L.loadG / (L.loadM3 * 1000.0F) : 0.0F,
+               L.fill() * 100.0F);
         testPhaseTo(5, "REVERSE");
       }
       break;
@@ -893,6 +910,24 @@ void RacerGame::testDumpScript(LoaderInput* in) {
       if (testPhaseClock > 3.5F) {
         testScoopReport("dumped");
         testPileReport("dumped", kDumpTx, kDumpTz);
+        {
+          // Snow added at the dump site, by mass and by volume.
+          long long g = 0;
+          float v = 0.0F;
+          int cx = Terrain::cellOf(kDumpTx), cz = Terrain::cellOf(kDumpTz);
+          for (int iz = cz - 14; iz <= cz + 14; iz++) {
+            for (int ix = cx - 14; ix <= cx + 14; ix++) {
+              const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+              if (!c || c->n == 0) continue;
+              const Terrain::Span& t = c->s[c->n - 1];
+              if (t.mat != Terrain::MatSnow || !(t.flags & 1)) continue;
+              g += t.massG;
+              v += static_cast<float>(t.massG) / (static_cast<float>(t.dens) * 1000.0F);
+            }
+          }
+          printf("DUMP SITE disturbed snow tops %lldg in %.3fm3: mean density %.0f kg/m^3\n", g, v,
+                 v > 0.0F ? static_cast<float>(g) / (v * 1000.0F) : 0.0F);
+        }
         testPeakBefore = Terrain::pileStats(kDumpTx, kDumpTz, 12).peak;
         testPhaseTo(10, "LEVEL BUCKET");
       }
