@@ -83,7 +83,21 @@ class GroundRenderer {
     int detailVerts;
     int dbuf;           // detail buffer in use, -1 none
     bool gaps;          // the chunk may have roofs (Terrain::chunkHasGaps)
+    // Span detail waiting to be rebuilt (budgeted per frame in draw()), and
+    // the frame it went stale, oldest first.
+    bool detailStale;
+    unsigned int staleSince;
   };
+  // EE cycles a frame for span-detail rebuilds (at least one slot a frame).
+  static constexpr unsigned int kDetailBudgetCyc = 294912u * 2u;  // 2 ms
+  int lastDetailDeferred = 0;
+  bool detailHeld = false;
+public:
+  int lastDetailWaiting() const { return lastDetailDeferred; }
+  // The caller already spent this frame on heavy terrain work (a slump
+  // pass): rebuild no span detail this frame, only next frame.
+  void holdDetail() { detailHeld = true; }
+private:
   // Span-detail vertices come from a small shared pool: only patches with
   // cuts, banks or roofs need one.
   struct DetailBuf {
@@ -151,7 +165,7 @@ class GroundRenderer {
   int detailQuadsDrawn = 0;
   int detailTris = 0;
   int detailDropped = 0;
-  unsigned int phase[4] = {};
+  unsigned int phase[5] = {};  // tops, corners, colours, quads, span detail
   Tyra::Vec4 eyePos, eyeLook;
   static constexpr int kNearR = 2;    // coarse quads each way from the eye
   static constexpr int kNearSub = 4;  // subdivisions per side (~1 unit)

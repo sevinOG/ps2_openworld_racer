@@ -510,10 +510,10 @@ void RacerGame::testScoopReport(const char* tag) {
     float k = 1000.0F / kEeHzL;
     const unsigned int* w = testCostWorst;
     printf("COST %s worst-cpu frame ms: upd=%.2f loader=%.2f service=%.2f misc=%.2f ground=%.2f "
-           "world=%.2f edits=%.2f draw=%.2f flush=%.2f (cubes=%.2f car=%.2f loader=%.2f) gq=%d [tops=%.2f corners=%.2f colours=%.2f quads=%.2f]\n",
+           "world=%.2f edits=%.2f draw=%.2f flush=%.2f (cubes=%.2f car=%.2f loader=%.2f) gq=%d [tops=%.2f corners=%.2f colours=%.2f quads=%.2f detail=%.2f]\n",
            tag, w[0] * k, w[1] * k, w[2] * k, w[3] * k, w[4] * k, w[5] * k, w[6] * k,
            w[7] * k, w[8] * k, w[9] * k, w[10] * k, w[11] * k, testWorstQuads, testWorstPhase[0] * k, testWorstPhase[1] * k,
-           testWorstPhase[2] * k, testWorstPhase[3] * k);
+           testWorstPhase[2] * k, testWorstPhase[3] * k, testWorstPhase[4] * k);
     for (int i = 0; i < kCostN; i++) testCostWorst[i] = 0;
   }
   testRemeshSum = 0;
@@ -554,7 +554,7 @@ void RacerGame::testScoopNoteFrame(unsigned int frameCycles,
       testCpuMsMax = cpu;
       for (int i = 0; i < kCostN; i++) testCostWorst[i] = testCostPrev[i];
       testWorstQuads = testPrevQuads;
-      for (int i = 0; i < 4; i++) testWorstPhase[i] = testPrevPhase[i];
+      for (int i = 0; i < 5; i++) testWorstPhase[i] = testPrevPhase[i];
     }
     testFrames++;
   }

@@ -277,7 +277,7 @@ class RacerGame : public Tyra::Game {
   unsigned int testCostStamp = 0;
   int testRemeshSum = 0;  // full patch builds in the report window
   int testQuadsMax = 0;   // most quads re-meshed in one frame
-  unsigned int testCurPhase[4] = {}, testPrevPhase[4] = {}, testWorstPhase[4] = {};
+  unsigned int testCurPhase[5] = {}, testPrevPhase[5] = {}, testWorstPhase[5] = {};
   int testPrevQuads = 0, testCurQuads = 0, testWorstQuads = 0;
   void testCost(int i);
   void testLoaderInput(float dt, LoaderInput* in);

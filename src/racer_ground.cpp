@@ -79,6 +79,8 @@ void GroundRenderer::init() {
     fine[i].mask = -1;
     fine[i].detailQuads = 0;
     fine[i].detailVerts = 0;
+    fine[i].detailStale = false;
+    fine[i].staleSince = 0;
     fine[i].dbuf = -1;
     for (int a = 0; a < kFineQuads; a++) {
       for (int b = 0; b < kFineQuads; b++) fine[i].detail[a][b] = 0;
@@ -230,6 +232,7 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
   float bx = static_cast<float>(s->cx) * kChunkSize;
   float bz = static_cast<float>(s->cz) * kChunkSize;
   bool detailTouched = false;
+  const int dbuf0 = s->dbuf;
   s->gaps = Terrain::chunkHasGaps(s->cx, s->cz);
   for (int j = qj0; j <= qj1; j++) {
     for (int i = qi0; i <= qi1; i++) {
@@ -271,7 +274,13 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       quadUpdates++;
     }
   }
-  if (detailTouched) buildDetail(s);
+  if (detailTouched) {
+    // Rebuilt later this frame or a following one, within the budget.
+    if (!s->detailStale) s->staleSince = frame;
+    s->detailStale = true;
+    // A buffer just taken over still holds another patch's spans.
+    if (s->dbuf != dbuf0) s->detailVerts = 0;
+  }
   phase[3] += cyc() - t3;
 }
 
@@ -394,30 +403,46 @@ void GroundRenderer::spanCell(FineSlot* s, int lx, int lz) {
   int* n = &s->detailVerts;
   Vec4* dv = dbufs[s->dbuf].v;
   Color* dc = dbufs[s->dbuf].c;
+  Color spanCol[Terrain::kMaxSpans];
   for (int i = 0; i < c.n; i++) {
     const Terrain::Span& sp = c.s[i];
-    Color col = spanColor(sp);
+    spanCol[i] = spanColor(sp);
     bool topOpen = i == c.n - 1 || c.s[i + 1].bot > sp.top + 0.01F;
     if (topOpen) {
       pushQuad(dv, dc, n, kDetailVerts, Vec4(x0, sp.top, z0), Vec4(x1, sp.top, z0),
                Vec4(x1, sp.top, z1), Vec4(x0, sp.top, z1),
-               scaled(col, i == c.n - 1 ? 0.97F : 0.50F));  // cave floor in shadow
+               scaled(spanCol[i], i == c.n - 1 ? 0.97F : 0.50F));  // cave floor in shadow
     }
     if (i > 0 && sp.bot > c.s[i - 1].top + 0.01F) {
       pushQuad(dv, dc, n, kDetailVerts, Vec4(x0, sp.bot, z0), Vec4(x1, sp.bot, z0),
-               Vec4(x1, sp.bot, z1), Vec4(x0, sp.bot, z1), scaled(col, 0.40F));
+               Vec4(x1, sp.bot, z1), Vec4(x0, sp.bot, z1), scaled(spanCol[i], 0.40F));
     }
   }
   // Walls: -x, +x, -z, +z.
   static const int ox[4] = {-1, 1, 0, 0}, oz[4] = {0, 0, -1, 1};
   static const float shadeSide[4] = {0.66F, 0.80F, 0.60F, 0.74F};
+  const float cTop = c.n > 0 ? c.s[c.n - 1].top : -1e9F;
   for (int dir = 0; dir < 4; dir++) {
-    Terrain::Column nb;
+    // The neighbour by pointer: same chunk, else stored, else generated.
+    Terrain::Column gen;
+    const Terrain::Column* nbp;
     int nx = lx + ox[dir], nz = lz + oz[dir];
     if (nx >= 0 && nx < 32 && nz >= 0 && nz < 32) {
-      nb = cols[nz * 32 + nx];
+      nbp = &cols[nz * 32 + nx];
     } else {
-      Terrain::columnAt(gx + ox[dir], gz + oz[dir], &nb);
+      nbp = Terrain::storedColumnAt(gx + ox[dir], gz + oz[dir]);
+      if (!nbp) {
+        Terrain::columnAt(gx + ox[dir], gz + oz[dir], &gen);
+        nbp = &gen;
+      }
+    }
+    const Terrain::Column& nb = *nbp;
+    // Quick out: a gapless neighbour at least as high hides every wall.
+    if (nb.n > 0 && c.n > 0 && nb.s[nb.n - 1].top >= cTop - 0.01F &&
+        (nb.s[0].bot <= c.s[0].bot + 0.01F || nb.s[0].bot <= c.s[0].top - 2.99F)) {
+      bool solid = true;
+      for (int j = 1; j < nb.n && solid; j++) solid = nb.s[j].bot <= nb.s[j - 1].top + 0.01F;
+      if (solid) continue;
     }
     float ex0, ez0, ex1, ez1;  // the shared edge
     if (dir == 0) { ex0 = x0; ez0 = z0; ex1 = x0; ez1 = z1; }
@@ -429,7 +454,6 @@ void GroundRenderer::spanCell(FineSlot* s, int lx, int lz) {
       // sorted bottom-up, so walk them once.
       float a = c.s[i].bot, b = c.s[i].top;
       if (i == 0 && a < b - 3.0F) a = b - 3.0F;  // bedrock: only near the top
-      Color col = scaled(spanColor(c.s[i]), shadeSide[dir]);
       float cur = a;
       for (int j = 0; j <= nb.n && cur < b; j++) {
         float nbot = j < nb.n ? nb.s[j].bot : 1e9F;
@@ -441,7 +465,7 @@ void GroundRenderer::spanCell(FineSlot* s, int lx, int lz) {
           bool roofed = j < nb.n && nb.n > 0 && gapEnd <= nb.s[nb.n - 1].top - 0.01F;
           pushQuad(dv, dc, n, kDetailVerts, Vec4(ex0, cur, ez0), Vec4(ex1, cur, ez1),
                    Vec4(ex1, gapEnd, ez1), Vec4(ex0, gapEnd, ez0),
-                   roofed ? scaled(col, 0.55F) : col);
+                   scaled(spanCol[i], roofed ? shadeSide[dir] * 0.55F : shadeSide[dir]));
         }
         if (ntop > cur) cur = ntop;
       }
@@ -472,7 +496,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   quadUpdates = 0;
   detailQuadsDrawn = 0;
   detailTris = 0;
-  for (int i = 0; i < 4; i++) phase[i] = 0;
+  for (int i = 0; i < 5; i++) phase[i] = 0;
   int fcx = static_cast<int>(floorf(focusX / kChunkSize));
   int fcz = static_cast<int>(floorf(focusZ / kChunkSize));
 
@@ -539,6 +563,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       }
       s->detailQuads = 0;
       s->detailVerts = 0;
+      s->detailStale = false;
       if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
       s->dbuf = -1;
       s->used = frame;
@@ -580,6 +605,33 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       if (changed & 4) { int b[4] = {lo, lo, hi, 1}; updateSlot(s, b, false); }
       if (changed & 8) { int b[4] = {lo, 30, hi, hi}; updateSlot(s, b, false); }
     }
+  }
+  // Span detail: rebuild stale patches oldest first, within the budget
+  // (at least one a frame). A big slump touches several patches' detail
+  // every frame; this keeps it to ~2 ms and lets the rest lag a frame or two.
+  {
+    unsigned int tb = cyc();
+    int waiting = 0;
+    for (;;) {
+      FineSlot* pick = nullptr;
+      for (int k = 0; k < sel; k++) {
+        FineSlot* s = selS[k];
+        if (s->detailStale && (!pick || s->staleSince < pick->staleSince)) pick = s;
+      }
+      if (!pick) break;
+      if (detailHeld || cyc() - tb > kDetailBudgetCyc) {
+        for (int k = 0; k < sel; k++) waiting += selS[k]->detailStale ? 1 : 0;
+        break;
+      }
+      buildDetail(pick);
+      pick->detailStale = false;
+    }
+    lastDetailDeferred = waiting;
+    detailHeld = false;
+    phase[4] += cyc() - tb;
+  }
+  for (int k = 0; k < sel; k++) {
+    FineSlot* s = selS[k];
     bag.vertices = s->v;
     colorBag.many = s->c;
     colorBag.single = nullptr;

@@ -4028,7 +4028,7 @@ void RacerGame::loop() {
     testRemeshSum += ground.lastRemeshes();
     if (ground.lastQuadUpdates() > testQuadsMax) testQuadsMax = ground.lastQuadUpdates();
     testCurQuads = ground.lastQuadUpdates();
-    for (int i = 0; i < 4; i++) testCurPhase[i] = ground.lastPhase(i);
+    for (int i = 0; i < 5; i++) testCurPhase[i] = ground.lastPhase(i);
 #endif
     Tyra::PlanesClipAlgorithm::clipMargin = margin;
   }
@@ -4084,7 +4084,7 @@ void RacerGame::loop() {
   testPrevFrameCycles = nowCycles;
   testPrevCpuCycles = cpuCycles;
   testPrevQuads = testCurQuads;
-  for (int i = 0; i < 4; i++) testPrevPhase[i] = testCurPhase[i];
+  for (int i = 0; i < 5; i++) testPrevPhase[i] = testCurPhase[i];
   for (int i = 0; i < kCostN; i++) {
     testCostPrev[i] = testCostCur[i];
     testCostCur[i] = 0;
