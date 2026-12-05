@@ -129,6 +129,11 @@ void RacerGame::updateLoaderCamera(float dt) {
     Vec4 side = L.rR * -10.5F;
     Vec4 ahead = L.rF * 5.0F;
     Vec4 want(look.x + side.x + ahead.x, look.y + 6.5F, look.z + side.z + ahead.z);
+    if (testCamOverride) {
+      camPos = testCamPos;
+      camLook = testCamLook;
+      return;
+    }
     if (!testCamInit) {
       camPos = want;
       testCamInit = true;
@@ -679,6 +684,67 @@ float wrapPi(float a) {
 }
 }  // namespace
 
+void RacerGame::testBuildUndercutCam() {
+  // In the trench, looking +x at the bank (the loader is behind it).
+  float bxw = Terrain::cellCentre(testSiteX);
+  float bzw = Terrain::cellCentre(testSiteZ);
+  testCamPos = Vec4(bxw - 3.9F, testFloorY + 0.85F, bzw - 0.3F);
+  testCamLook = Vec4(bxw + 1.0F, testFloorY + 0.35F, bzw);
+}
+
+void RacerGame::testBuildUndercut() {
+  const WheelLoader& L = loader;
+  // Bank face 7 units on the loader's -x side; trench beyond it, spoil
+  // beyond that. The camera sits in the trench looking +x, so the bank is
+  // between it and the loader.
+  int bx = Terrain::cellOf(L.joint.x - 7.0F);
+  int bz = Terrain::cellOf(L.joint.z);
+  testSiteX = bx;
+  testSiteZ = bz;
+  long long snowMoved = 0, soilCut = 0, soilPlaced = 0, soilUnder = 0;
+  // Snow and soil go to separate spoil rows (a column holds 4 spans, so
+  // alternating materials on one spot would run out).
+  for (int dz = -8; dz <= 8; dz++) {
+    for (int dx = -44; dx < 0; dx++) {
+      int ix = bx + dx, iz = bz + dz;
+      float soilTop = Terrain::solidTopAt(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+      int g;
+      while ((g = Terrain::moveSnow(ix, iz, bx - 56 + (dx & 3), iz, soilTop - 0.01F, 200000)) > 0) {
+        snowMoved += g;
+      }
+    }
+  }
+  for (int dz = -8; dz <= 8; dz++) {
+    for (int dx = -44; dx < 0; dx++) {
+      int ix = bx + dx, iz = bz + dz;
+      float soilTop = Terrain::solidTopAt(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+      int cut = Terrain::carveAbove(ix, iz, soilTop - 0.6F, Terrain::MatSoil, 2000000);
+      soilCut += cut;
+      soilPlaced += Terrain::deposit(bx - 62 + (dx & 3), iz, Terrain::MatSoil, cut);
+    }
+    if (dz < -6 || dz > 6) continue;
+    for (int dx = 0; dx < 7; dx++) {
+      int ix = bx + dx, iz = bz + dz;
+      float soilTop = Terrain::solidTopAt(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+      int g = Terrain::undercut(ix, iz, soilTop - 0.55F, Terrain::MatSoil, 2000000);
+      soilUnder += g;
+      soilPlaced += Terrain::deposit(bx - 62 + (dx & 3), iz, Terrain::MatSoil, g);
+    }
+  }
+  float floorY = Terrain::heightAt(Terrain::cellCentre(bx) - 3.9F, Terrain::cellCentre(bz) - 0.3F);
+  testFloorY = floorY;
+  float ex = Terrain::cellCentre(bx) - 3.9F;
+  float ez = Terrain::cellCentre(bz) - 0.3F;
+  (void)ex;
+  (void)ez;
+  testBuildUndercutCam();
+  testCamOverride = true;
+  printf("UNDERCUT bank at cell (%d,%d): trench snow moved %lldg, soil cut %lldg + undercut "
+         "%lldg, soil placed %lldg (%s)\n",
+         bx, bz, snowMoved, soilCut, soilUnder, soilPlaced,
+         soilPlaced == soilCut + soilUnder ? "soil conserved" : "SOIL MISMATCH");
+}
+
 void RacerGame::testDumpScript(LoaderInput* in) {
   const WheelLoader& L = loader;
   float level = -L.tilt * 3.0F;
@@ -820,6 +886,66 @@ void RacerGame::testDumpScript(LoaderInput* in) {
                Terrain::evictedChunks(), testPhaseClock, Terrain::restores(),
                testPeakBefore, after);
         testScoopReport("restored");
+        testPhaseTo(21, "UNDERCUT");
+      }
+      break;
+    case 21:
+      // Bank undercut (plan M3): cut a trench to make a bank, then take the
+      // soil out from under the bank's snow, leaving a snow roof. The ground
+      // must draw the cave mouth, the roof's underside and the cave floor.
+      testBuildUndercut();
+      testSkipNext = true;  // a test-only bulk edit, not gameplay
+      testPhaseTo(22, "ROOF VIEW");
+      break;
+    case 22:
+      if (testPhaseClock > 1.4F) {
+        // Second view: up on the trench side, looking across at the bank
+        // face and under the roof.
+        float bxw = Terrain::cellCentre(testSiteX);
+        float bzw = Terrain::cellCentre(testSiteZ);
+        testCamPos = Vec4(bxw - 2.4F, testFloorY + 2.4F, bzw - 2.8F);
+        testCamLook = Vec4(bxw + 0.3F, testFloorY + 0.7F, bzw);
+      }
+      if (testPhaseClock > 2.8F) {
+        testBuildUndercutCam();
+        // Count what the renderer drew for it this frame.
+        int gaps = 0;
+        float roofBot = 0.0F, roofTop = 0.0F, floorTop = 0.0F;
+        for (int dz = -6; dz <= 6; dz++) {
+          for (int dx = 0; dx < 7; dx++) {
+            const Terrain::Column* c = Terrain::storedColumnAt(testSiteX + dx, testSiteZ + dz);
+            if (!c) continue;
+            for (int k = 1; k < c->n; k++) {
+              if (c->s[k].bot > c->s[k - 1].top + 0.01F) {
+                gaps++;
+                roofBot = c->s[k].bot;
+                roofTop = c->s[c->n - 1].top;
+                floorTop = c->s[k - 1].top;
+              }
+            }
+          }
+        }
+        printf("ROOF undercut cells=%d cave floor %.3fu, roof %.3f..%.3fu (gap %.2fm, roof %.2fm "
+               "snow); span detail drawn: %d quads, %d tris; trench floor %.3fu\n",
+               gaps, floorTop, roofBot, roofTop, (roofBot - floorTop) / 1.22F,
+               (roofTop - roofBot) / 1.22F, ground.lastDetailQuads(), ground.lastDetailTris(),
+               testFloorY);
+        testScoopReport("roof");
+        testLinesNoDepth = true;
+        printf("LINES depth test OFF (loader behind the bank shows through)\n");
+        testPhaseTo(23, "LINES NO DEPTH");
+      }
+      break;
+    case 23:
+      if (testPhaseClock > 2.0F) {
+        testLinesNoDepth = false;
+        printf("LINES depth test ON (bank hides the loader's lower half)\n");
+        testPhaseTo(24, "LINES DEPTH");
+      }
+      break;
+    case 24:
+      if (testPhaseClock > 2.5F) {
+        testScoopReport("lines");
         testPhaseTo(20, "DONE");
       }
       break;

@@ -286,6 +286,13 @@ class RacerGame : public Tyra::Game {
   void testPhaseTo(int p, const char* name);
   void testPileReport(const char* tag, float tx, float tz);
   float testPeakBefore = 0.0F;
+  bool testCamOverride = false;
+  bool testLinesNoDepth = false;
+  Tyra::Vec4 testCamPos, testCamLook;
+  int testSiteX = 0, testSiteZ = 0;
+  float testFloorY = 0.0F;
+  void testBuildUndercut();
+  void testBuildUndercutCam();
   void testScoopReport(const char* tag);
   void testScoopNoteFrame(unsigned int frameCycles, unsigned int cpuCycles);
 #endif

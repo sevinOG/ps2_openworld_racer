@@ -22,6 +22,7 @@ struct Chunk {
   // kDirtyApron-cell apron into the neighbours (their edits move this
   // chunk's border normals). full: everything (new or restored chunk).
   bool dirty, dirtyFull;
+  bool gaps;  // some column may have air between spans (undercut, tunnel)
   short dx0, dz0, dx1, dz1;
   long long baseSnowG;
   Column col[kChunkCells * kChunkCells];
@@ -310,6 +311,7 @@ void stepPending(int budget) {
   ch.ver = ++gVerCounter;
   ch.dirty = true;
   ch.dirtyFull = true;
+  ch.gaps = ri >= 0;  // restored edits may hold roofs; fresh ground has none
   gUsed++;
   gPend.active = false;
   rebuildHash();
@@ -549,6 +551,32 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG) {
   }
   if (taken > 0) markDirty(ix, iz);
   return taken;
+}
+
+int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG) {
+  if (maxG <= 0) return 0;
+  Column* c = editColumn(ix, iz);
+  if (!c) return 0;
+  // The highest span of `mat` that has something resting on it.
+  for (int s = c->n - 2; s >= 0; s--) {
+    Span& sp = c->s[s];
+    if (sp.mat != mat || sp.top <= cutY) continue;
+    float thick = sp.top - sp.bot;
+    if (thick <= 0.0F) return 0;
+    float lo = cutY > sp.bot ? cutY : sp.bot;
+    int want = static_cast<int>(static_cast<float>(sp.massG) * (sp.top - lo) / thick + 0.5F);
+    if (want > sp.massG - 1) want = sp.massG - 1;  // keep the span (no merge)
+    if (want > maxG) want = maxG;
+    if (want <= 0) return 0;
+    sp.massG -= want;
+    refreshTop(&sp);
+    sp.flags |= 1;
+    markDirty(ix, iz);
+    Chunk* ch = findChunk(chunkCoord(ix), chunkCoord(iz));
+    if (ch) ch->gaps = true;
+    return want;
+  }
+  return 0;
 }
 
 int deposit(int ix, int iz, unsigned char mat, int massG) {
@@ -830,6 +858,11 @@ bool takeChunkDirty(int cx, int cz, int* box) {
   ch->dirty = false;
   ch->dirtyFull = false;
   return true;
+}
+
+bool chunkHasGaps(int cx, int cz) {
+  Chunk* ch = findChunk(cx, cz);
+  return ch && ch->gaps;
 }
 
 const Column* chunkColumns(int cx, int cz) {

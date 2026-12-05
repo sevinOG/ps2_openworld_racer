@@ -72,7 +72,14 @@ void GroundRenderer::init() {
     fine[i].buildRow = -1;
     fine[i].used = 0;
     fine[i].mask = -1;
+    fine[i].detailQuads = 0;
+    fine[i].detailVerts = 0;
+    fine[i].dbuf = -1;
+    for (int a = 0; a < kFineQuads; a++) {
+      for (int b = 0; b < kFineQuads; b++) fine[i].detail[a][b] = 0;
+    }
   }
+  for (int i = 0; i < kDetailBufs; i++) dbufs[i].owner = nullptr;
   for (int j = 0; j < kRingCache; j++) {
     for (int i = 0; i < kRingCache; i++) {
       ringKeyX[j][i] = 0x7fffffff;
@@ -217,8 +224,30 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
   int qj0 = clampi(cj0 - 1, 0, kFineQuads - 1), qj1 = clampi(cj1, 0, kFineQuads - 1);
   float bx = static_cast<float>(s->cx) * kChunkSize;
   float bz = static_cast<float>(s->cz) * kChunkSize;
+  bool detailTouched = false;
+  s->gaps = Terrain::chunkHasGaps(s->cx, s->cz);
   for (int j = qj0; j <= qj1; j++) {
     for (int i = qi0; i <= qi1; i++) {
+      bool want = wantDetail(s, i, j);
+      if (want && !s->detail[j][i] && s->detailQuads >= kMaxDetailQuads) want = false;
+      if (want && !acquireDetail(s)) want = false;  // pool busy: height field
+      if (want != (s->detail[j][i] != 0)) {
+        s->detailQuads += want ? 1 : -1;
+        s->detail[j][i] = want ? 1 : 0;
+      }
+      if (s->detail[j][i] || want) detailTouched = true;
+    }
+  }
+  for (int j = qj0; j <= qj1; j++) {
+    for (int i = qi0; i <= qi1; i++) {
+      if (s->detail[j][i]) {
+        // Drawn as spans: degenerate here.
+        int k = (j * kFineQuads + i) * 6;
+        Vec4 p(bx + static_cast<float>(i) * d, s->h[j + 1][i + 1], bz + static_cast<float>(j) * d);
+        for (int q = 0; q < 6; q++) s->v[k + q] = p;
+        quadUpdates++;
+        continue;
+      }
       float xa = bx + static_cast<float>(i) * d;
       float za = bz + static_cast<float>(j) * d;
       Vec4 p00(xa, s->h[j + 1][i + 1], za);
@@ -235,7 +264,171 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       quadUpdates++;
     }
   }
+  if (detailTouched) buildDetail(s);
   phase[3] += cyc() - t3;
+}
+
+// A fine quad goes to span detail when one of its 2x2 cells has a gap in
+// its column (an undercut, tunnel or bridge), or the cell tops around it
+// step more than kCliff, 0.65 m (a cut bank the smooth height field would bridge
+// over, hiding whatever is under its lip).
+bool GroundRenderer::wantDetail(FineSlot* s, int qi, int qj) {
+  const float kCliff = 0.80F;
+  // Quick out from the cached corners: flat ground in a chunk without roofs.
+  float a0 = s->h[qj + 1][qi + 1], a1 = s->h[qj + 1][qi + 2];
+  float a2 = s->h[qj + 2][qi + 1], a3 = s->h[qj + 2][qi + 2];
+  float mn = a0 < a1 ? a0 : a1, mx = a0 > a1 ? a0 : a1;
+  if (a2 < mn) mn = a2;
+  if (a2 > mx) mx = a2;
+  if (a3 < mn) mn = a3;
+  if (a3 > mx) mx = a3;
+  bool gaps = s->gaps;
+  if (mx - mn < 0.25F && !gaps) return false;
+  const Terrain::Column* cols = Terrain::chunkColumns(s->cx, s->cz);
+  if (!cols) return false;
+  for (int dz = 0; dz < 2 && gaps; dz++) {
+    for (int dx = 0; dx < 2; dx++) {
+      const Terrain::Column& c = cols[(qj * 2 + dz) * 32 + qi * 2 + dx];
+      for (int k = 1; k < c.n; k++) {
+        if (c.s[k].bot > c.s[k - 1].top + 0.01F) return true;
+      }
+    }
+  }
+  float lo = 1e9F, hi = -1e9F;
+  for (int z = qj * 2 - 1; z <= qj * 2 + 2; z++) {
+    for (int x = qi * 2 - 1; x <= qi * 2 + 2; x++) {
+      float t = s->top[z + kApron][x + kApron];
+      if (t < lo) lo = t;
+      if (t > hi) hi = t;
+    }
+  }
+  return hi - lo > kCliff;
+}
+
+bool GroundRenderer::acquireDetail(FineSlot* s) {
+  if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) return true;
+  s->dbuf = -1;
+  for (int i = 0; i < kDetailBufs; i++) {
+    FineSlot* o = dbufs[i].owner;
+    // Free, or held by a slot that no longer needs it or is not drawn.
+    if (!o || o->dbuf != i || o->detailQuads <= 0 || !o->valid) {
+      if (o && o->dbuf == i) o->dbuf = -1;
+      dbufs[i].owner = s;
+      s->dbuf = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+void GroundRenderer::buildDetail(FineSlot* s) {
+  s->detailVerts = 0;
+  if (s->detailQuads <= 0) {
+    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+    s->dbuf = -1;
+    return;
+  }
+  if (!acquireDetail(s)) return;
+  for (int j = 0; j < kFineQuads; j++) {
+    for (int i = 0; i < kFineQuads; i++) {
+      if (!s->detail[j][i]) continue;
+      for (int dz = 0; dz < 2; dz++) {
+        for (int dx = 0; dx < 2; dx++) spanCell(s, i * 2 + dx, j * 2 + dz);
+      }
+    }
+  }
+}
+
+namespace {
+inline void pushQuad(Vec4* v, Color* c, int* n, int max, const Vec4& a, const Vec4& b,
+                     const Vec4& cc, const Vec4& d, const Color& col) {
+  if (*n + 6 > max) return;
+  int k = *n;
+  v[k] = a; c[k++] = col;
+  v[k] = b; c[k++] = col;
+  v[k] = cc; c[k++] = col;
+  v[k] = a; c[k++] = col;
+  v[k] = cc; c[k++] = col;
+  v[k] = d; c[k++] = col;
+  *n = k;
+}
+Color scaled(const Color& c, float f) { return Color(c.r * f, c.g * f, c.b * f, 128.0F); }
+Color spanColor(const Terrain::Span& t) {
+  Terrain::Column one;
+  one.n = 1;
+  one.s[0] = t;
+  return matColor(one, 1.0F);
+}
+}  // namespace
+
+// One cell as spans: a flat cap on every exposed span top, an underside under
+// every span with air below it (a roof), and walls on the four sides for
+// every height interval that is solid here and air in the neighbour.
+void GroundRenderer::spanCell(FineSlot* s, int lx, int lz) {
+  const Terrain::Column* cols = Terrain::chunkColumns(s->cx, s->cz);
+  if (!cols) return;
+  const Terrain::Column& c = cols[lz * 32 + lx];
+  int gx = (s->cx << Terrain::kChunkShift) + lx;
+  int gz = (s->cz << Terrain::kChunkShift) + lz;
+  const float k = Terrain::kCell;
+  float x0 = static_cast<float>(gx) * k, x1 = x0 + k;
+  float z0 = static_cast<float>(gz) * k, z1 = z0 + k;
+  int* n = &s->detailVerts;
+  Vec4* dv = dbufs[s->dbuf].v;
+  Color* dc = dbufs[s->dbuf].c;
+  for (int i = 0; i < c.n; i++) {
+    const Terrain::Span& sp = c.s[i];
+    Color col = spanColor(sp);
+    bool topOpen = i == c.n - 1 || c.s[i + 1].bot > sp.top + 0.01F;
+    if (topOpen) {
+      pushQuad(dv, dc, n, kDetailVerts, Vec4(x0, sp.top, z0), Vec4(x1, sp.top, z0),
+               Vec4(x1, sp.top, z1), Vec4(x0, sp.top, z1),
+               scaled(col, i == c.n - 1 ? 0.97F : 0.50F));  // cave floor in shadow
+    }
+    if (i > 0 && sp.bot > c.s[i - 1].top + 0.01F) {
+      pushQuad(dv, dc, n, kDetailVerts, Vec4(x0, sp.bot, z0), Vec4(x1, sp.bot, z0),
+               Vec4(x1, sp.bot, z1), Vec4(x0, sp.bot, z1), scaled(col, 0.40F));
+    }
+  }
+  // Walls: -x, +x, -z, +z.
+  static const int ox[4] = {-1, 1, 0, 0}, oz[4] = {0, 0, -1, 1};
+  static const float shadeSide[4] = {0.66F, 0.80F, 0.60F, 0.74F};
+  for (int dir = 0; dir < 4; dir++) {
+    Terrain::Column nb;
+    int nx = lx + ox[dir], nz = lz + oz[dir];
+    if (nx >= 0 && nx < 32 && nz >= 0 && nz < 32) {
+      nb = cols[nz * 32 + nx];
+    } else {
+      Terrain::columnAt(gx + ox[dir], gz + oz[dir], &nb);
+    }
+    float ex0, ez0, ex1, ez1;  // the shared edge
+    if (dir == 0) { ex0 = x0; ez0 = z0; ex1 = x0; ez1 = z1; }
+    else if (dir == 1) { ex0 = x1; ez0 = z0; ex1 = x1; ez1 = z1; }
+    else if (dir == 2) { ex0 = x0; ez0 = z0; ex1 = x1; ez1 = z0; }
+    else { ex0 = x0; ez0 = z1; ex1 = x1; ez1 = z1; }
+    for (int i = 0; i < c.n; i++) {
+      // Pieces of [bot, top] not covered by the neighbour's spans. Spans are
+      // sorted bottom-up, so walk them once.
+      float a = c.s[i].bot, b = c.s[i].top;
+      if (i == 0 && a < b - 3.0F) a = b - 3.0F;  // bedrock: only near the top
+      Color col = scaled(spanColor(c.s[i]), shadeSide[dir]);
+      float cur = a;
+      for (int j = 0; j <= nb.n && cur < b; j++) {
+        float nbot = j < nb.n ? nb.s[j].bot : 1e9F;
+        float ntop = j < nb.n ? nb.s[j].top : 1e9F;
+        float gapEnd = nbot < b ? nbot : b;
+        if (gapEnd > cur + 0.01F) {
+          // A wall piece under one of the neighbour's spans faces into a
+          // cave: in shadow.
+          bool roofed = j < nb.n && nb.n > 0 && gapEnd <= nb.s[nb.n - 1].top - 0.01F;
+          pushQuad(dv, dc, n, kDetailVerts, Vec4(ex0, cur, ez0), Vec4(ex1, cur, ez1),
+                   Vec4(ex1, gapEnd, ez1), Vec4(ex0, gapEnd, ez0),
+                   roofed ? scaled(col, 0.55F) : col);
+        }
+        if (ntop > cur) cur = ntop;
+      }
+    }
+  }
 }
 
 // A new patch is built over kBuildSlices frames (rows of cells), so a chunk
@@ -258,6 +451,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   tris = 0;
   remeshes = 0;
   quadUpdates = 0;
+  detailQuadsDrawn = 0;
+  detailTris = 0;
   for (int i = 0; i < 4; i++) phase[i] = 0;
   int fcx = static_cast<int>(floorf(focusX / kChunkSize));
   int fcz = static_cast<int>(floorf(focusZ / kChunkSize));
@@ -320,6 +515,13 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       s->cz = czs[best];
       s->valid = true;
       s->buildRow = 0;
+      for (int a = 0; a < kFineQuads; a++) {
+        for (int b = 0; b < kFineQuads; b++) s->detail[a][b] = 0;
+      }
+      s->detailQuads = 0;
+      s->detailVerts = 0;
+      if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+      s->dbuf = -1;
       s->used = frame;
       newBuilt = true;
       int scratch[4];
@@ -365,6 +567,15 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     bag.count = kFineVerts;
     stapip->core.render(&bag);
     tris += kFineVerts / 3;
+    if (s->detailVerts > 0 && s->dbuf >= 0) {
+      bag.vertices = dbufs[s->dbuf].v;
+      colorBag.many = dbufs[s->dbuf].c;
+      bag.count = static_cast<u32>(s->detailVerts);
+      stapip->core.render(&bag);
+      tris += s->detailVerts / 3;
+      detailTris += s->detailVerts / 3;
+      detailQuadsDrawn += s->detailQuads;
+    }
   }
 
   // 3. Coarse ring, minus the fine chunks. The ring lives in a toroidal

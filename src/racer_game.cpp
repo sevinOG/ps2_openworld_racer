@@ -2609,6 +2609,22 @@ void RacerGame::drawDrivetrain(const Vec4& origin, const Vec4& right,
 }
 
 void RacerGame::drawCar() {
+  // Parked and off screen: skip its ~2000 lines (about 4 ms of EE when the
+  // loader is the one working). Conservative cone test, 50 degree half
+  // angle (the view is 60 degrees tall, 4:3) plus the ute's radius.
+  if (!inCar) {
+    Vec4 f = camLook - camPos;
+    float fl = sqrtf(f.x * f.x + f.y * f.y + f.z * f.z);
+    if (fl > 1e-4F) {
+      f = f * (1.0F / fl);
+      Vec4 d = carPos - camPos;
+      float depth = d.x * f.x + d.y * f.y + d.z * f.z;
+      const float r = 4.5F;
+      Vec4 lat = d - f * depth;
+      float latD = sqrtf(lat.x * lat.x + lat.y * lat.y + lat.z * lat.z);
+      if (depth < -r || latD > depth * 1.19F + r * 1.56F) return;
+    }
+  }
   Color hint = deny > 0.0F ? Color(255.0F, 120.0F, 168.0F)
                             : Color(255.0F, 210.0F, 140.0F);
 
@@ -3984,7 +4000,16 @@ void RacerGame::loop() {
     Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
     const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
     TCOST(3);
+#ifdef RACER_LOADER_TEST
+    // Test views away from the machine: fine ground around what they look at.
+    if (testCamOverride) {
+      ground.draw(&stapip, testCamLook.x, testCamLook.z);
+    } else {
+      ground.draw(&stapip, f.x, f.z);
+    }
+#else
     ground.draw(&stapip, f.x, f.z);
+#endif
     TCOST(4);
 #ifdef RACER_LOADER_TEST
     testRemeshSum += ground.lastRemeshes();

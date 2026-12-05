@@ -25,6 +25,8 @@ class GroundRenderer {
   int lastTris() const { return tris; }
   int lastRemeshes() const { return remeshes; }       // full patch builds
   int lastQuadUpdates() const { return quadUpdates; }  // quads rewritten
+  int lastDetailQuads() const { return detailQuadsDrawn; }  // span-detail quads
+  int lastDetailTris() const { return detailTris; }
   // EE cycles this frame in tops / corners / colours / quads.
   unsigned int lastPhase(int i) const { return phase[i]; }
 
@@ -37,6 +39,8 @@ class GroundRenderer {
   static constexpr int kFineStep = 2;                 // cells per fine quad
   static constexpr int kFineQuads = 32 / kFineStep;   // per chunk side (16)
   static constexpr int kFineVerts = kFineQuads * kFineQuads * 6;
+  static constexpr int kDetailVerts = 6144;
+  static constexpr int kMaxDetailQuads = 72;          // per patch
   static constexpr int kApron = 3;                    // cells beyond the chunk
   static constexpr int kTops = 32 + 2 * kApron;       // cell-top grid side
   static constexpr int kCorners = kFineQuads + 3;     // corners -1..17
@@ -52,13 +56,33 @@ class GroundRenderer {
     Tyra::Color col[kFineQuads + 1][kFineQuads + 1];
     Tyra::Vec4 v[kFineVerts];
     Tyra::Color c[kFineVerts];
+    // Span detail (undercuts, roofs, cliffs): quads flagged here are left out
+    // of the height field and their cells drawn as spans instead.
+    unsigned char detail[kFineQuads][kFineQuads];
+    int detailQuads;
+    int detailVerts;
+    int dbuf;           // detail buffer in use, -1 none
+    bool gaps;          // the chunk may have roofs (Terrain::chunkHasGaps)
   };
+  // Span-detail vertices come from a small shared pool: only patches with
+  // cuts, banks or roofs need one.
+  struct DetailBuf {
+    FineSlot* owner;
+    Tyra::Vec4 v[kDetailVerts];
+    Tyra::Color c[kDetailVerts];
+  };
+  static constexpr int kDetailBufs = 6;
+  DetailBuf dbufs[kDetailBufs];
 
   void ringCorner(int cx, int cz, float* h, Tyra::Color* c);
   bool ringCached(int cx, int cz) const;
   void writeRingQuad(int si, int sj, int cx, int cz, bool live);
   void updateSlot(FineSlot* s, const int* box, bool full);
   void buildSlice(FineSlot* s);
+  bool wantDetail(FineSlot* s, int qi, int qj);
+  bool acquireDetail(FineSlot* s);
+  void buildDetail(FineSlot* s);
+  void spanCell(FineSlot* s, int lx, int lz);
   void fillTops(FineSlot* s, int x0, int z0, int x1, int z1);
 
   Tyra::M4x4 model;
@@ -83,6 +107,8 @@ class GroundRenderer {
   int tris = 0;
   int remeshes = 0;
   int quadUpdates = 0;
+  int detailQuadsDrawn = 0;
+  int detailTris = 0;
   unsigned int phase[4] = {};
 };
 

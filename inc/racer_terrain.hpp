@@ -109,6 +109,10 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG);
 // Add `massG` of `mat` on top of the column (growing a top span of the same
 // material, or stacking a new span). Returns grams placed.
 int deposit(int ix, int iz, unsigned char mat, int massG);
+// Undercut: lower the top of the highest `mat` span that has another span
+// resting on it down to `cutY`, leaving a gap under the span above (a roof).
+// Returns grams removed (the caller places them).
+int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG);
 
 // Angle-of-repose slumping for disturbed snow inside the cell box,
 // `iters` passes. Mass moves in whole grams. Returns grams moved; `box`
@@ -170,6 +174,8 @@ int storedChunks(int* cxs, int* czs, int max);
 const Column* storedColumnAt(int ix, int iz);  // nullptr if not stored
 // The 32x32 columns of a stored chunk (row-major, z rows), or nullptr.
 const Column* chunkColumns(int cx, int cz);
+// True once anything may have left air between spans in the chunk.
+bool chunkHasGaps(int cx, int cz);
 // Cells changed since the last call, as a local box (x0, z0, x1, z1) that
 // may reach 3 cells into the neighbours (-3..34); clears it. False when
 // nothing changed.
