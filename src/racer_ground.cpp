@@ -884,9 +884,20 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 #endif
 #else
 #ifdef RACER_HF
-  // The microprogram clips. buildNearCoarse stays for the reject fallbacks.
-  // tris is short of that path by whatever near re-tessellation it would
-  // have added (nearN/3 there); fine, detail, ring and outer counts match.
+  // The microprogram clips. buildNearCoarse stays for the reject fallbacks,
+  // and nearN stays 0 here so it is not uploaded.
+  //
+  // Loader tris, both paths:
+  //   fine    kFineVerts/kQV*2 = 512 per patch
+  //   detail  detailVerts/kQV*2
+  //   ring    ringLive*2
+  //   outer   outerN/3          (6 verts, 2 tris)
+  //   near    reject path only: nearQuads * kNearSub * kNearSub * 2
+  //           = nearQuads * 32. Each coarse quad is 4x4 pieces of 2 tris,
+  //           and the parent stays in ringLive, so the gap is exactly 32
+  //           per near quad. A remainder of 2 is one ring, outer, or
+  //           detail quad; a remainder of 4 is two. It is not a partial
+  //           near quad.
   (void)stapip;
   int nearN = 0;
   constexpr unsigned kGridVerts = (kFineQuads + 1) * (kFineQuads + 1);

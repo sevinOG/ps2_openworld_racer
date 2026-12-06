@@ -1,27 +1,35 @@
-; Terrain VU1. One program, two inputs selected by the header at qword 16.
+; Terrain VU1. VCL schedules this. Do not add nop instructions or
+; hand-fill branch delay slots: the line after a branch is the
+; fall-through, and VCL inserts the delay slot itself.
 ;
-;   0..3   MVP
-;   4      scale xyz (2048, 2048, 0xFFFFFF/32)
-;   5      triangle-strip giftag, nloop 0, EOP set
-;   6      triangle-fan giftag, nloop 0, EOP set
-;   16     header: x = mode (0 grid, 1 stride-4, 2 stride-6), y = vert count
+; Memory, matching racer_hf.cpp:
+;   0..3   MVP columns
+;   4      scale (2048, 2048, 0xFFFFFF/32, 0)
+;   5      triangle-strip giftag, nloop 0, EOP
+;   6      triangle-fan giftag, nloop 0, EOP
+;   16     header: x = mode, y = vertex count
+;          0 grid (mask + clip), 3 grid strips only,
+;          1 stride-4 quads, 2 stride-6 quads
 ;   20..25 six clip planes, inside when the dot is >= 0
-;   26..27 GS TEST giftag (A+D) then the TEST register
-;   32     positions. Grid: 289 clip-space verts after the transform.
+;   26..27 GS TEST giftag then the TEST register
+;   32     positions. Grid: 289, overwritten with clip space.
 ;          Quads: `count` world verts.
 ;   colors Grid: 321 (32+289). Quads: 32+count.
-;   610    GS output buffer 0 (giftag + up to 34 verts * 2 = 69)
-;   680    GS output buffer 1. xgkick stalls on the previous
-;          transfer, so the two buffers alternate.
-;   760    16x16 mask, 256 words, 0 draw / 1 skip
+;   610    GS output buffer 0 (giftag + 34 verts * 2 = 69)
+;   680    GS output buffer 1. The next xgkick stalls until the
+;          previous PATH1 transfer finishes, so the buffers alternate.
+;   760    16x16 mask, 256 words. 0 draws, nonzero skips (span detail).
 ;   830/842 clip polygon A, 12 verts
 ;   854/866 clip polygon B
-;   900    scratch. 917 output buffer select, 918 strip nloop.
+;   900    sign scratch
+;   901..908 grid loop state, saved around an emit
+;   909    emit return id
+;   910..914 quad loop state
 ;
-; A solid 16-quad row is one strip of 34 verts. A detail quad breaks the
-; strip. A quad that is not fully inside is clipped to the six planes and
-; drawn as a fan, so it still covers its footprint next to the camera.
-; vf01..vf05 stay live for the whole program (matrix columns and scale).
+; A solid row is one strip of 34 verts (corners 0..16, top then bottom).
+; A detail quad breaks the strip. A quad that is not fully inside is
+; clipped to the six planes and drawn as a fan of p00, p10, p11, p01.
+; vf matrix columns and the scale stay live for the whole program.
 
 .syntax new
 .name RacerHfVU1
@@ -33,575 +41,504 @@
 in_hw_clip CLIP
 --endenter
 
+#macro Xform
+    mul            acc,        m0,      vert[x]
+    madd           acc,        m1,      vert[y]
+    madd           acc,        m2,      vert[z]
+    madd           vert,       m3,      vert[w]
+#endmacro
+
+#macro ShadeStore: dest
+    div            q,          vf00[w], vert[w]
+    mul.xyz        vert,       vert,    q
+    mula.xyz       acc,        scale,   vf00[w]
+    madd.xyz       vert,       vert,    scale
+    ftoi4.xyz      vert,       vert
+    loi            255
+    mini.xyz       rgba,       rgba,    i
+    max.xyz        rgba,       rgba,    vf00[x]
+    ftoi0          rgba,       rgba
+    sq             rgba,       0(dest)
+    sq.xyz         vert,       1(dest)
+    iaddiu         adc,        vi00,    0x7FFF
+    isw.w          adc,        1(dest)
+#endmacro
+
+#macro Dot: dst, v, pln
+    mul            dst,        v,       pln
+    add.x          dst,        dst,     dst[y]
+    add.x          dst,        dst,     dst[z]
+    add.x          dst,        dst,     dst[w]
+#endmacro
+
+#macro LerpIJ
+    sub.x          denom,      di,      dj
+    div            q,          di[x],   denom[x]
+    sub            opos,       jpos,    ipos
+    sub            ocol,       jcol,    icol
+    mul            opos,       opos,    q
+    mul            ocol,       ocol,    q
+    add            opos,       ipos,    opos
+    add            ocol,       icol,    ocol
+#endmacro
+
+#macro StoreIf: skip
+    iaddi          tmp,        outn,    -12
+    ibgez          tmp,        skip
+    iadd           adr,        dp,      outn
+    sq             opos,       0(adr)
+    iadd           adr,        dc,      outn
+    sq             ocol,       0(adr)
+    iaddiu         outn,       outn,    1
+#endmacro
+
+#macro SaveGrid
+    isw.x          row,        901(vi00)
+    isw.x          col,        902(vi00)
+    isw.x          inRun,      903(vi00)
+    isw.x          run0,       904(vi00)
+    isw.x          mcomp,      905(vi00)
+    isw.x          maskq,      906(vi00)
+    isw.x          rowBase,    907(vi00)
+    isw.x          plain,      908(vi00)
+#endmacro
+
+#macro LoadGrid
+    ilw.x          row,        901(vi00)
+    ilw.x          col,        902(vi00)
+    ilw.x          inRun,      903(vi00)
+    ilw.x          run0,       904(vi00)
+    ilw.x          mcomp,      905(vi00)
+    ilw.x          maskq,      906(vi00)
+    ilw.x          rowBase,    907(vi00)
+    ilw.x          plain,      908(vi00)
+#endmacro
+
+#macro SaveQuad
+    isw.x          src,        910(vi00)
+    isw.x          colp,       911(vi00)
+    isw.x          count,      912(vi00)
+    isw.x          stride,     913(vi00)
+    isw.x          off3,       914(vi00)
+#endmacro
+
+#macro LoadQuad
+    ilw.x          src,        910(vi00)
+    ilw.x          colp,       911(vi00)
+    ilw.x          count,      912(vi00)
+    ilw.x          stride,     913(vi00)
+    ilw.x          off3,       914(vi00)
+#endmacro
+
 #vuprog RacerHfVU1
 
-    lq             vf01,       0(vi00)
-    lq             vf02,       1(vi00)
-    lq             vf03,       2(vi00)
-    lq             vf04,       3(vi00)
-    lq             vf05,       4(vi00)
-    isw.x          vi00,       917(vi00)
-    iaddiu         vi11,       vi00,    26
-    xgkick         vi11
+    lq             m0,         0(vi00)
+    lq             m1,         1(vi00)
+    lq             m2,         2(vi00)
+    lq             m3,         3(vi00)
+    lq             scale,      4(vi00)
+    iadd           bufsel,     vi00,    vi00
+    iaddiu         one,        vi00,    1
+    iaddiu         three,      vi00,    3
+    iaddiu         sixteen,    vi00,    16
+    iaddiu         kick,       vi00,    26
+    xgkick         kick
 --barrier
-    ilw.x          vi08,       16(vi00)
-    ibeq           vi08,       vi00,    grid_begin
-    nop
+    ilw.x          mode,       16(vi00)
+    ilw.y          count,      16(vi00)
+    ibeq           mode,       three,   grid_plain
+    ibeq           mode,       vi00,    grid_clip
+    b              quad_begin
 
-    ; ---- quad list (detail stride 4, ring/outer stride 6) ----
-    ilw.y          vi04,       16(vi00)
-    iaddiu         vi15,       vi00,    4
-    iaddiu         vi01,       vi00,    1
-    ibeq           vi08,       vi01,    quad_ptrs
-    nop
-    iaddiu         vi15,       vi00,    6
-quad_ptrs:
-    iaddiu         vi02,       vi00,    32
-    iadd           vi03,       vi02,    vi04
-    iaddiu         vi12,       vi00,    3
-    iaddiu         vi01,       vi00,    6
-    ibne           vi15,       vi01,    off3_ready
-    nop
-    iaddiu         vi12,       vi00,    5
-off3_ready:
-    isw.x          vi12,       915(vi00)
-quad_loop:
-    iblez          vi04,       prog_end
-    nop
-    ; slot 0
-    lq             vf21,       0(vi02)
-    mul            acc,        vf01,    vf21[x]
-    madd           acc,        vf02,    vf21[y]
-    madd           acc,        vf03,    vf21[z]
-    madd           vf21,       vf04,    vf21[w]
-    iaddiu         vi05,       vi00,    830
-    sq             vf21,       0(vi05)
-    lq             vf22,       0(vi03)
-    iaddiu         vi05,       vi00,    842
-    sq             vf22,       0(vi05)
-    ; slot 1
-    lq             vf21,       1(vi02)
-    mul            acc,        vf01,    vf21[x]
-    madd           acc,        vf02,    vf21[y]
-    madd           acc,        vf03,    vf21[z]
-    madd           vf21,       vf04,    vf21[w]
-    iaddiu         vi05,       vi00,    831
-    sq             vf21,       0(vi05)
-    lq             vf22,       1(vi03)
-    iaddiu         vi05,       vi00,    843
-    sq             vf22,       0(vi05)
-    ; slot 2
-    lq             vf21,       2(vi02)
-    mul            acc,        vf01,    vf21[x]
-    madd           acc,        vf02,    vf21[y]
-    madd           acc,        vf03,    vf21[z]
-    madd           vf21,       vf04,    vf21[w]
-    iaddiu         vi05,       vi00,    832
-    sq             vf21,       0(vi05)
-    lq             vf22,       2(vi03)
-    iaddiu         vi05,       vi00,    844
-    sq             vf22,       0(vi05)
-    ; slot 3 (offset 3, or 5 when the quad is stored as 6 verts)
-    ilw.x          vi01,       915(vi00)
-    iadd           vi06,       vi02,    vi01
-    lq             vf21,       0(vi06)
-    mul            acc,        vf01,    vf21[x]
-    madd           acc,        vf02,    vf21[y]
-    madd           acc,        vf03,    vf21[z]
-    madd           vf21,       vf04,    vf21[w]
-    iaddiu         vi05,       vi00,    833
-    sq             vf21,       0(vi05)
-    iadd           vi06,       vi03,    vi01
-    lq             vf22,       0(vi06)
-    iaddiu         vi05,       vi00,    845
-    sq             vf22,       0(vi05)
-    fcset          0x000000
-    iaddiu         vi12,       vi00,    830
-    lq             vf06,       0(vi12)
-    clipw.xyz      vf06,       vf06
-    lq             vf06,       1(vi12)
-    clipw.xyz      vf06,       vf06
-    lq             vf06,       2(vi12)
-    clipw.xyz      vf06,       vf06
-    lq             vf06,       3(vi12)
-    clipw.xyz      vf06,       vf06
-    nop
-    nop
-    nop
-    nop
-    fcand          vi01,       0xFFFFFF
-    isw.x          vi03,       901(vi00)
-    isw.x          vi04,       902(vi00)
-    isw.x          vi01,       913(vi00)
-    iaddiu         vi06,       vi00,    2
-    isw.x          vi06,       908(vi00)
-    ilw.x          vi01,       913(vi00)
-    ibeq           vi01,       vi00,    quad_emit_inside
-    nop
-    b              do_clip
-    nop
-quad_emit_inside:
-    iaddiu         vi03,       vi00,    830
-    iaddiu         vi04,       vi00,    842
-    iaddiu         vi11,       vi00,    4
-    b              emit_fan
-    nop
-quad_resume:
-    ilw.x          vi03,       901(vi00)
-    ilw.x          vi04,       902(vi00)
-    iadd           vi02,       vi02,    vi15
-    iadd           vi03,       vi03,    vi15
-    isub           vi04,       vi04,    vi15
-    b              quad_loop
-    nop
-
-    ; ---- 17x17 grid ----
-grid_begin:
-    iaddiu         vi12,       vi00,    32
-    iaddiu         vi06,       vi00,    289
+grid_plain:
+    iaddiu         plain,      vi00,    1
+    b              grid_xform
+grid_clip:
+    iadd           plain,      vi00,    vi00
 grid_xform:
-    lq             vf21,       0(vi12)
-    mul            acc,        vf01,    vf21[x]
-    madd           acc,        vf02,    vf21[y]
-    madd           acc,        vf03,    vf21[z]
-    madd           vf21,       vf04,    vf21[w]
-    sq             vf21,       0(vi12)
-    iaddiu         vi12,       vi12,    1
-    iaddi          vi06,       vi06,    -1
-    ibne           vi06,       vi00,    grid_xform
-    nop
-    iaddiu         vi09,       vi00,    0
-    iaddiu         vi02,       vi00,    32
+    iaddiu         np,         vi00,    32
+    iaddiu         left,       vi00,    289
+xform:
+    lq             vert,       0(np)
+    Xform{ }
+    sq             vert,       0(np)
+    iaddiu         np,         np,      1
+    iaddi          left,       left,    -1
+    ibne           left,       vi00,    xform
+    iadd           row,        vi00,    vi00
+    iaddiu         rowBase,    vi00,    32
 row_loop:
-    iaddiu         vi15,       vi00,    760
-    iadd           vi01,       vi09,    vi09
-    iadd           vi01,       vi01,    vi01
-    iadd           vi15,       vi15,    vi01
-    iadd           vi08,       vi00,    vi00
-    iadd           vi07,       vi00,    vi00
-    iadd           vi13,       vi00,    vi00
-column_loop:
-    ibeq           vi07,       vi00,    mask_x
-    nop
-    iaddiu         vi12,       vi00,    1
-    ibeq           vi07,       vi12,    mask_y
-    nop
-    iaddiu         vi12,       vi00,    2
-    ibeq           vi07,       vi12,    mask_z
-    nop
-    ilw.w          vi01,       0(vi15)
+    iadd           inRun,      vi00,    vi00
+    iadd           run0,       vi00,    vi00
+    iadd           col,        vi00,    vi00
+    iadd           mcomp,      vi00,    vi00
+    iaddiu         maskq,      vi00,    760
+    iadd           tmp,        row,     row
+    iadd           tmp,        tmp,     tmp
+    iadd           maskq,      maskq,   tmp
+col_loop:
+    ibeq           col,        sixteen, row_done
+    ibeq           plain,      one,     quad_good
+    ibeq           mcomp,      vi00,    mask_x
+    ibeq           mcomp,      one,     mask_y
+    ibeq           mcomp,      three,   mask_w
+    iaddiu         tmp,        vi00,    2
+    ibeq           mcomp,      tmp,     mask_z
+    ilw.w          mbit,       0(maskq)
     b              mask_got
-    nop
 mask_x:
-    ilw.x          vi01,       0(vi15)
+    ilw.x          mbit,       0(maskq)
     b              mask_got
-    nop
 mask_y:
-    ilw.y          vi01,       0(vi15)
+    ilw.y          mbit,       0(maskq)
     b              mask_got
-    nop
 mask_z:
-    ilw.z          vi01,       0(vi15)
+    ilw.z          mbit,       0(maskq)
+    b              mask_got
+mask_w:
+    ilw.w          mbit,       0(maskq)
 mask_got:
-    ibeq           vi01,       vi00,    mask_clear
-    nop
-    isw.x          vi01,       914(vi00)
-    b              bad_quad
-    nop
-mask_clear:
-    iadd           vi12,       vi02,    vi08
+    ibne           mbit,       vi00,    bad_mask
+    iadd           adr,        rowBase, col
     fcset          0x000000
-    lq             vf06,       0(vi12)
-    clipw.xyz      vf06,       vf06
-    lq             vf06,       1(vi12)
-    clipw.xyz      vf06,       vf06
-    iaddiu         vi12,       vi12,    17
-    lq             vf06,       0(vi12)
-    clipw.xyz      vf06,       vf06
-    lq             vf06,       1(vi12)
-    clipw.xyz      vf06,       vf06
-    nop
-    nop
-    nop
-    nop
-    fcand          vi01,       0xFFFFFF
-    ibeq           vi01,       vi00,    quad_good
-    nop
-    isw.x          vi00,       914(vi00)
-    b              bad_quad
-    nop
+    lq             vert,       0(adr)
+    clipw.xyz      vert,       vert
+    lq             vert,       1(adr)
+    clipw.xyz      vert,       vert
+    iaddiu         adr,        adr,     17
+    lq             vert,       0(adr)
+    clipw.xyz      vert,       vert
+    lq             vert,       1(adr)
+    clipw.xyz      vert,       vert
+    fcand          flags,      0xFFFFFF
+    ibne           flags,      vi00,    bad_out
 quad_good:
-    ibne           vi13,       vi00,    column_advance
-    nop
-    iadd           vi10,       vi00,    vi08
-    iaddiu         vi13,       vi00,    1
-    b              column_advance
-    nop
-bad_quad:
-    ibeq           vi13,       vi00,    bad_no_strip
-    nop
-    iadd           vi03,       vi00,    vi10
-    iadd           vi04,       vi00,    vi08
-    iadd           vi13,       vi00,    vi00
-    iaddiu         vi01,       vi00,    1
-    isw.x          vi01,       909(vi00)
+    ibne           inRun,      vi00,    col_next
+    iadd           run0,       col,     vi00
+    iaddiu         inRun,      vi00,    1
+    b              col_next
+bad_mask:
+    ibeq           inRun,      vi00,    col_next
+    iadd           inRun,      vi00,    vi00
+    SaveGrid{ }
+    iadd           sBase,      rowBase, vi00
+    iadd           sFirst,     run0,    vi00
+    iadd           sLast,      col,     vi00
+    iaddiu         retid,      vi00,    1
+    isw.x          retid,      909(vi00)
     b              emit_strip
-    nop
-bad_after_strip:
-bad_no_strip:
-    ilw.x          vi01,       914(vi00)
-    ibne           vi01,       vi00,    column_advance
-    nop
-grid_clip_this:
-    iadd           vi01,       vi02,    vi08
-    lq             vf21,       0(vi01)
-    iaddiu         vi05,       vi00,    830
-    sq             vf21,       0(vi05)
-    iaddiu         vi06,       vi01,    289
-    lq             vf22,       0(vi06)
-    iaddiu         vi05,       vi00,    842
-    sq             vf22,       0(vi05)
-    lq             vf21,       1(vi01)
-    iaddiu         vi05,       vi00,    831
-    sq             vf21,       0(vi05)
-    lq             vf22,       1(vi06)
-    iaddiu         vi05,       vi00,    843
-    sq             vf22,       0(vi05)
-    iaddiu         vi01,       vi01,    17
-    iaddiu         vi06,       vi06,    17
-    lq             vf21,       1(vi01)
-    iaddiu         vi05,       vi00,    832
-    sq             vf21,       0(vi05)
-    lq             vf22,       1(vi06)
-    iaddiu         vi05,       vi00,    844
-    sq             vf22,       0(vi05)
-    lq             vf21,       0(vi01)
-    iaddiu         vi05,       vi00,    833
-    sq             vf21,       0(vi05)
-    lq             vf22,       0(vi06)
-    iaddiu         vi05,       vi00,    845
-    sq             vf22,       0(vi05)
-    iaddiu         vi01,       vi00,    1
-    isw.x          vi01,       908(vi00)
-    b              do_clip
-    nop
-grid_resume:
-column_advance:
-    iaddiu         vi08,       vi08,    1
-    iaddiu         vi07,       vi07,    1
-    iaddiu         vi01,       vi00,    4
-    ibne           vi07,       vi01,    comp_ok
-    nop
-    iadd           vi07,       vi00,    vi00
-    iaddiu         vi15,       vi15,    1
-comp_ok:
-    iaddiu         vi01,       vi00,    16
-    ibeq           vi08,       vi01,    row_done
-    nop
-    b              column_loop
-    nop
+bad_out:
+    iadd           had,        inRun,   vi00
+    iadd           inRun,      vi00,    vi00
+    SaveGrid{ }
+    ibeq           had,        vi00,    grid_clip_then
+    iadd           sBase,      rowBase, vi00
+    iadd           sFirst,     run0,    vi00
+    iadd           sLast,      col,     vi00
+    iaddiu         retid,      vi00,    4
+    isw.x          retid,      909(vi00)
+    b              emit_strip
 row_done:
-    ibeq           vi13,       vi00,    row_next
-    nop
-    iadd           vi03,       vi00,    vi10
-    iaddiu         vi04,       vi00,    16
-    iaddiu         vi01,       vi00,    2
-    isw.x          vi01,       909(vi00)
+    ibeq           inRun,      vi00,    row_advance
+    SaveGrid{ }
+    iadd           sBase,      rowBase, vi00
+    iadd           sFirst,     run0,    vi00
+    iadd           sLast,      sixteen, vi00
+    iaddiu         retid,      vi00,    3
+    isw.x          retid,      909(vi00)
     b              emit_strip
-    nop
-row_after_strip:
-row_next:
-    iaddiu         vi09,       vi09,    1
-    iaddiu         vi02,       vi02,    17
-    iaddiu         vi01,       vi00,    16
-    ibeq           vi09,       vi01,    prog_end
-    nop
-    b              row_loop
-    nop
+row_advance:
+    iaddiu         row,        row,     1
+    iaddiu         rowBase,    rowBase, 17
+    ibne           row,        sixteen, row_loop
+    b              prog_end
+col_next:
+    iaddiu         col,        col,     1
+    iaddiu         mcomp,      mcomp,   1
+    iaddiu         tmp,        vi00,    4
+    ibne           mcomp,      tmp,     col_loop
+    iadd           mcomp,      vi00,    vi00
+    iaddiu         maskq,      maskq,   1
+    b              col_loop
 
-    ; vi03 = first corner, vi04 = last corner, vi02 = row position base.
+quad_begin:
+    iaddiu         stride,     vi00,    4
+    iaddiu         off3,       vi00,    3
+    ibeq           mode,       one,     quad_set
+    iaddiu         stride,     vi00,    6
+    iaddiu         off3,       vi00,    5
+quad_set:
+    iaddiu         src,        vi00,    32
+    iadd           colp,       src,     count
+quad_loop:
+    iblez          count,      prog_end
+    lq             vert,       0(src)
+    Xform{ }
+    iaddiu         adr,        vi00,    830
+    sq             vert,       0(adr)
+    lq             rgba,       0(colp)
+    iaddiu         adr,        vi00,    842
+    sq             rgba,       0(adr)
+    lq             vert,       1(src)
+    Xform{ }
+    iaddiu         adr,        vi00,    831
+    sq             vert,       0(adr)
+    lq             rgba,       1(colp)
+    iaddiu         adr,        vi00,    843
+    sq             rgba,       0(adr)
+    lq             vert,       2(src)
+    Xform{ }
+    iaddiu         adr,        vi00,    832
+    sq             vert,       0(adr)
+    lq             rgba,       2(colp)
+    iaddiu         adr,        vi00,    844
+    sq             rgba,       0(adr)
+    iadd           adr,        src,     off3
+    lq             vert,       0(adr)
+    Xform{ }
+    iaddiu         adr,        vi00,    833
+    sq             vert,       0(adr)
+    iadd           adr,        colp,    off3
+    lq             rgba,       0(adr)
+    iaddiu         adr,        vi00,    845
+    sq             rgba,       0(adr)
+    fcset          0x000000
+    iaddiu         adr,        vi00,    830
+    lq             vert,       0(adr)
+    clipw.xyz      vert,       vert
+    lq             vert,       1(adr)
+    clipw.xyz      vert,       vert
+    lq             vert,       2(adr)
+    clipw.xyz      vert,       vert
+    lq             vert,       3(adr)
+    clipw.xyz      vert,       vert
+    fcand          flags,      0xFFFFFF
+    SaveQuad{ }
+    iaddiu         retid,      vi00,    2
+    isw.x          retid,      909(vi00)
+    ibne           flags,      vi00,    do_clip
+    iaddiu         fPos,       vi00,    830
+    iaddiu         fCol,       vi00,    842
+    iaddiu         fN,         vi00,    4
+    b              emit_fan
+
+; ---- emit a row strip. sBase/sFirst/sLast set by the caller. ----
 emit_strip:
-    isub           vi06,       vi04,    vi03
-    iaddiu         vi06,       vi06,    1
-    iadd           vi06,       vi06,    vi06
-    isw.x          vi06,       918(vi00)
-    ilw.x          vi01,       917(vi00)
-    iadd           vi12,       vi01,    vi01
-    iadd           vi12,       vi12,    vi12
-    iadd           vi11,       vi12,    vi12
-    iadd           vi11,       vi11,    vi11
-    iadd           vi11,       vi11,    vi11
-    iadd           vi11,       vi11,    vi11
-    iadd           vi11,       vi11,    vi12
-    iadd           vi11,       vi11,    vi01
-    iadd           vi11,       vi11,    vi01
-    iaddiu         vi11,       vi11,    610
-    iaddiu         vi12,       vi00,    1
-    isub           vi12,       vi12,    vi01
-    isw.x          vi12,       917(vi00)
-    ilw.x          vi06,       918(vi00)
-    lq             vf06,       5(vi00)
-    sq             vf06,       0(vi11)
-    ilw.x          vi01,       5(vi00)
-    iadd           vi01,       vi01,    vi06
-    isw.x          vi01,       0(vi11)
-    iaddiu         vi12,       vi11,    1
-    iadd           vi05,       vi00,    vi03
-emit_strip_c:
-    iadd           vi01,       vi02,    vi05
-    lq             vf21,       0(vi01)
-    iaddiu         vi06,       vi01,    289
-    lq             vf22,       0(vi06)
-    div            q,          vf00[w], vf21[w]
-    mul.xyz        vf21,       vf21,    q
-    mula.xyz       acc,        vf05,    vf00[w]
-    madd.xyz       vf21,       vf21,    vf05
-    ftoi4.xyz      vf21,       vf21
-    loi            255
-    mini.xyz       vf22,       vf22,    I
-    max.xyz        vf22,       vf22,    vf00[x]
-    ftoi0          vf22,       vf22
-    sq             vf22,       0(vi12)
-    sq.xyz         vf21,       1(vi12)
-    iaddiu         vi01,       vi00,    0x7FFF
-    isw.w          vi01,       1(vi12)
-    iaddiu         vi12,       vi12,    2
-    iadd           vi01,       vi02,    vi05
-    iaddiu         vi01,       vi01,    17
-    lq             vf21,       0(vi01)
-    iaddiu         vi06,       vi01,    289
-    lq             vf22,       0(vi06)
-    div            q,          vf00[w], vf21[w]
-    mul.xyz        vf21,       vf21,    q
-    mula.xyz       acc,        vf05,    vf00[w]
-    madd.xyz       vf21,       vf21,    vf05
-    ftoi4.xyz      vf21,       vf21
-    loi            255
-    mini.xyz       vf22,       vf22,    I
-    max.xyz        vf22,       vf22,    vf00[x]
-    ftoi0          vf22,       vf22
-    sq             vf22,       0(vi12)
-    sq.xyz         vf21,       1(vi12)
-    iaddiu         vi01,       vi00,    0x7FFF
-    isw.w          vi01,       1(vi12)
-    iaddiu         vi12,       vi12,    2
-    ibeq           vi05,       vi04,    emit_strip_kick
-    nop
-    iaddiu         vi05,       vi05,    1
-    b              emit_strip_c
-    nop
-emit_strip_kick:
-    xgkick         vi11
+    isub           span,       sLast,   sFirst
+    iaddiu         span,       span,    1
+    iadd           nvert,      span,    span
+    iaddiu         kick,       vi00,    610
+    ibeq           bufsel,     vi00,    strip_fill
+    iaddiu         kick,       vi00,    680
+strip_fill:
+    lq             gt,         5(vi00)
+    sq             gt,         0(kick)
+    ilw.x          lo,         5(vi00)
+    iadd           lo,         lo,      nvert
+    isw.x          lo,         0(kick)
+    iaddiu         dst,        kick,    1
+    iadd           slot,       sFirst,  vi00
+strip_v:
+    iadd           adr,        sBase,   slot
+    lq             vert,       0(adr)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    ShadeStore{ dst }
+    iaddiu         dst,        dst,     2
+    iadd           adr,        sBase,   slot
+    iaddiu         adr,        adr,     17
+    lq             vert,       0(adr)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    ShadeStore{ dst }
+    iaddiu         dst,        dst,     2
+    ibeq           slot,       sLast,   strip_kick
+    iaddiu         slot,       slot,    1
+    b              strip_v
+strip_kick:
+    xgkick         kick
 --barrier
-    ilw.x          vi01,       909(vi00)
-    iaddiu         vi12,       vi00,    1
-    ibeq           vi01,       vi12,    bad_after_strip
-    nop
-    b              row_after_strip
-    nop
+    ibeq           bufsel,     vi00,    strip_set1
+    iadd           bufsel,     vi00,    vi00
+    b              emit_return
+strip_set1:
+    iaddiu         bufsel,     vi00,    1
+    b              emit_return
 
-    ; Polygon A already holds 4 clip-space corners.
-do_clip:
-    iaddiu         vi03,       vi00,    830
-    iaddiu         vi04,       vi00,    842
-    iaddiu         vi05,       vi00,    854
-    iaddiu         vi06,       vi00,    866
-    iaddiu         vi11,       vi00,    4
-    isw.x          vi00,       910(vi00)
-plane_loop:
-    ilw.x          vi01,       910(vi00)
-    iaddiu         vi12,       vi00,    6
-    ibeq           vi01,       vi12,    planes_done
-    nop
-    iaddi          vi12,       vi11,    -3
-    ibltz          vi12,       planes_empty
-    nop
-    iaddiu         vi12,       vi00,    20
-    iadd           vi12,       vi12,    vi01
-    lq             vf09,       0(vi12)
-    iadd           vi14,       vi00,    vi00
-    iadd           vi12,       vi00,    vi00
-edge_loop:
-    iadd           vi01,       vi03,    vi12
-    lq             vf11,       0(vi01)
-    iadd           vi01,       vi04,    vi12
-    lq             vf13,       0(vi01)
-    iaddiu         vi01,       vi12,    1
-    ibne           vi01,       vi11,    have_j
-    nop
-    iadd           vi01,       vi00,    vi00
-have_j:
-    isw.x          vi01,       911(vi00)
-    iadd           vi01,       vi03,    vi01
-    lq             vf12,       0(vi01)
-    ilw.x          vi01,       911(vi00)
-    iadd           vi01,       vi04,    vi01
-    lq             vf14,       0(vi01)
-    mul            vf15,       vf11,    vf09
-    add.x          vf15,       vf15,    vf15[y]
-    add.x          vf15,       vf15,    vf15[z]
-    add.x          vf15,       vf15,    vf15[w]
-    mul            vf16,       vf12,    vf09
-    add.x          vf16,       vf16,    vf16[y]
-    add.x          vf16,       vf16,    vf16[z]
-    add.x          vf16,       vf16,    vf16[w]
-    sq             vf15,       900(vi00)
-    nop
-    ilw.x          vi01,       900(vi00)
-    isw.x          vi01,       912(vi00)
-    sq             vf16,       900(vi00)
-    nop
-    ilw.x          vi01,       900(vi00)
-    ibltz          vi01,       j_is_out
-    nop
-    ilw.x          vi01,       912(vi00)
-    ibltz          vi01,       case_out_in
-    nop
-    b              store_j_only
-    nop
-j_is_out:
-    ilw.x          vi01,       912(vi00)
-    ibltz          vi01,       edge_next
-    nop
-    b              store_x_only
-    nop
-case_out_in:
-    b              store_x_then_j
-    nop
-store_j_only:
-    add            vf19,       vf12,    vf00[x]
-    add            vf20,       vf14,    vf00[x]
-    isw.x          vi00,       916(vi00)
-    b              store_one
-    nop
-store_x_only:
-    sub.x          vf10,       vf15,    vf16
-    div            q,          vf15[x], vf10[x]
-    sub            vf17,       vf12,    vf11
-    sub            vf18,       vf14,    vf13
-    mul            vf17,       vf17,    q
-    mul            vf18,       vf18,    q
-    add            vf19,       vf11,    vf17
-    add            vf20,       vf13,    vf18
-    iaddiu         vi01,       vi00,    0
-    isw.x          vi01,       916(vi00)
-    b              store_one
-    nop
-store_x_then_j:
-    sub.x          vf10,       vf15,    vf16
-    div            q,          vf15[x], vf10[x]
-    sub            vf17,       vf12,    vf11
-    sub            vf18,       vf14,    vf13
-    mul            vf17,       vf17,    q
-    mul            vf18,       vf18,    q
-    add            vf19,       vf11,    vf17
-    add            vf20,       vf13,    vf18
-    iaddiu         vi01,       vi00,    1
-    isw.x          vi01,       916(vi00)
-    b              store_one
-    nop
-store_one:
-    iaddi          vi01,       vi14,    -12
-    ibgez          vi01,       store_one_done
-    nop
-    iadd           vi01,       vi05,    vi14
-    sq             vf19,       0(vi01)
-    iadd           vi01,       vi06,    vi14
-    sq             vf20,       0(vi01)
-    iaddiu         vi14,       vi14,    1
-store_one_done:
-    ilw.x          vi01,       916(vi00)
-    ibeq           vi01,       vi00,    edge_next
-    nop
-    isw.x          vi00,       916(vi00)
-    add            vf19,       vf12,    vf00[x]
-    add            vf20,       vf14,    vf00[x]
-    b              store_one
-    nop
-edge_next:
-    iaddiu         vi12,       vi12,    1
-    ibne           vi12,       vi11,    edge_loop
-    nop
-    iadd           vi01,       vi00,    vi03
-    iadd           vi03,       vi00,    vi05
-    iadd           vi05,       vi00,    vi01
-    iadd           vi01,       vi00,    vi04
-    iadd           vi04,       vi00,    vi06
-    iadd           vi06,       vi00,    vi01
-    iadd           vi11,       vi00,    vi14
-    ilw.x          vi01,       910(vi00)
-    iaddiu         vi01,       vi01,    1
-    isw.x          vi01,       910(vi00)
-    b              plane_loop
-    nop
-planes_empty:
-    iadd           vi11,       vi00,    vi00
-    b              emit_fan
-    nop
-planes_done:
-    b              emit_fan
-    nop
-
-    ; vi03 positions, vi04 colours, vi11 count. Fan giftag at qword 6.
+; ---- emit a fan. fPos, fCol, fN set by the caller. ----
 emit_fan:
-    iaddi          vi01,       vi11,    -3
-    ibltz          vi01,       fan_done
-    nop
-    ilw.x          vi01,       917(vi00)
-    iadd           vi12,       vi01,    vi01
-    iadd           vi12,       vi12,    vi12
-    iadd           vi06,       vi12,    vi12
-    iadd           vi06,       vi06,    vi06
-    iadd           vi06,       vi06,    vi06
-    iadd           vi06,       vi06,    vi06
-    iadd           vi06,       vi06,    vi12
-    iadd           vi06,       vi06,    vi01
-    iadd           vi06,       vi06,    vi01
-    iaddiu         vi06,       vi06,    610
-    iaddiu         vi12,       vi00,    1
-    isub           vi12,       vi12,    vi01
-    isw.x          vi12,       917(vi00)
-    lq             vf06,       6(vi00)
-    sq             vf06,       0(vi06)
-    ilw.x          vi01,       6(vi00)
-    iadd           vi01,       vi01,    vi11
-    isw.x          vi01,       0(vi06)
-    iaddiu         vi12,       vi06,    1
-    iadd           vi05,       vi00,    vi00
-emit_fan_v:
-    iadd           vi01,       vi03,    vi05
-    lq             vf21,       0(vi01)
-    iadd           vi01,       vi04,    vi05
-    lq             vf22,       0(vi01)
-    div            q,          vf00[w], vf21[w]
-    mul.xyz        vf21,       vf21,    q
-    mula.xyz       acc,        vf05,    vf00[w]
-    madd.xyz       vf21,       vf21,    vf05
-    ftoi4.xyz      vf21,       vf21
-    loi            255
-    mini.xyz       vf22,       vf22,    I
-    max.xyz        vf22,       vf22,    vf00[x]
-    ftoi0          vf22,       vf22
-    sq             vf22,       0(vi12)
-    sq.xyz         vf21,       1(vi12)
-    iaddiu         vi01,       vi00,    0x7FFF
-    isw.w          vi01,       1(vi12)
-    iaddiu         vi12,       vi12,    2
-    iaddiu         vi05,       vi05,    1
-    ibne           vi05,       vi11,    emit_fan_v
-    nop
-    xgkick         vi06
+    iaddi          tmp,        fN,      -3
+    ibltz          tmp,        emit_return
+    iaddiu         kick,       vi00,    610
+    ibeq           bufsel,     vi00,    fan_fill
+    iaddiu         kick,       vi00,    680
+fan_fill:
+    lq             gt,         6(vi00)
+    sq             gt,         0(kick)
+    ilw.x          lo,         6(vi00)
+    iadd           lo,         lo,      fN
+    isw.x          lo,         0(kick)
+    iaddiu         dst,        kick,    1
+    iadd           slot,       vi00,    vi00
+fan_v:
+    iadd           adr,        fPos,    slot
+    lq             vert,       0(adr)
+    iadd           adr,        fCol,    slot
+    lq             rgba,       0(adr)
+    ShadeStore{ dst }
+    iaddiu         dst,        dst,     2
+    iaddiu         slot,       slot,    1
+    ibne           slot,       fN,      fan_v
+    xgkick         kick
 --barrier
-fan_done:
-    ilw.x          vi01,       908(vi00)
-    iaddiu         vi12,       vi00,    1
-    ibeq           vi01,       vi12,    grid_resume
-    nop
+    ibeq           bufsel,     vi00,    fan_set1
+    iadd           bufsel,     vi00,    vi00
+    b              emit_return
+fan_set1:
+    iaddiu         bufsel,     vi00,    1
+
+emit_return:
+    ilw.x          retid,      909(vi00)
+    ibeq           retid,      one,     grid_col_resume
+    ibeq           retid,      three,   grid_row_resume
+    iaddiu         tmp,        vi00,    4
+    ibeq           retid,      tmp,     grid_clip_then
     b              quad_resume
-    nop
+
+grid_col_resume:
+    LoadGrid{ }
+    b              col_next
+grid_row_resume:
+    LoadGrid{ }
+    b              row_advance
+grid_clip_then:
+    LoadGrid{ }
+    iadd           adr,        rowBase, col
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    830
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    842
+    sq             rgba,       0(dp)
+    iadd           adr,        rowBase, col
+    iaddiu         adr,        adr,     1
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    831
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    843
+    sq             rgba,       0(dp)
+    iadd           adr,        rowBase, col
+    iaddiu         adr,        adr,     18
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    832
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    844
+    sq             rgba,       0(dp)
+    iadd           adr,        rowBase, col
+    iaddiu         adr,        adr,     17
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    833
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    845
+    sq             rgba,       0(dp)
+    iaddiu         retid,      vi00,    1
+    isw.x          retid,      909(vi00)
+    b              do_clip
+
+quad_resume:
+    LoadQuad{ }
+quad_advance:
+    iadd           src,        src,     stride
+    iadd           colp,       colp,    stride
+    isub           count,      count,   stride
+    b              quad_loop
+
+; Polygon A already holds the quad as p00, p10, p11, p01.
+do_clip:
+    iaddiu         sp,         vi00,    830
+    iaddiu         sc,         vi00,    842
+    iaddiu         dp,         vi00,    854
+    iaddiu         dc,         vi00,    866
+    iaddiu         nv,         vi00,    4
+    iadd           pl,         vi00,    vi00
+plane_loop:
+    iaddiu         six,        vi00,    6
+    ibeq           pl,         six,     planes_done
+    iaddi          tmp,        nv,      -3
+    ibltz          tmp,        emit_return
+    iaddiu         adr,        vi00,    20
+    iadd           adr,        adr,     pl
+    lq             pln,        0(adr)
+    iadd           outn,       vi00,    vi00
+    iadd           edge,       vi00,    vi00
+edge_loop:
+    iadd           adr,        sp,      edge
+    lq             ipos,       0(adr)
+    iadd           adr,        sc,      edge
+    lq             icol,       0(adr)
+    iaddiu         jdx,        edge,    1
+    ibne           jdx,        nv,      j_ready
+    iadd           jdx,        vi00,    vi00
+j_ready:
+    iadd           adr,        sp,      jdx
+    lq             jpos,       0(adr)
+    iadd           adr,        sc,      jdx
+    lq             jcol,       0(adr)
+    Dot{ di, ipos, pln }
+    Dot{ dj, jpos, pln }
+    sq             di,         900(vi00)
+--barrier
+    ilw.x          sI,         900(vi00)
+    sq             dj,         900(vi00)
+--barrier
+    ilw.x          sJ,         900(vi00)
+    ibltz          sJ,         j_out
+    ibltz          sI,         cross_in
+    add            opos,       jpos,    vf00[x]
+    add            ocol,       jcol,    vf00[x]
+    StoreIf{ edge_next }
+    b              edge_next
+cross_in:
+    LerpIJ{ }
+    StoreIf{ edge_next }
+    add            opos,       jpos,    vf00[x]
+    add            ocol,       jcol,    vf00[x]
+    StoreIf{ edge_next }
+    b              edge_next
+j_out:
+    ibltz          sI,         edge_next
+    LerpIJ{ }
+    StoreIf{ edge_next }
+    b              edge_next
+edge_next:
+    iaddiu         edge,       edge,    1
+    ibne           edge,       nv,      edge_loop
+    iadd           tmp,        sp,      vi00
+    iadd           sp,         dp,      vi00
+    iadd           dp,         tmp,     vi00
+    iadd           tmp,        sc,      vi00
+    iadd           sc,         dc,      vi00
+    iadd           dc,         tmp,     vi00
+    iadd           nv,         outn,    vi00
+    iaddiu         pl,         pl,      1
+    b              plane_loop
+planes_done:
+    iaddi          tmp,        nv,      -3
+    ibltz          tmp,        emit_return
+    iadd           fPos,       sp,      vi00
+    iadd           fCol,       sc,      vi00
+    iadd           fN,         nv,      vi00
+    b              emit_fan
 
 prog_end:
-    nop
+    iadd           tmp,        vi00,    vi00
 
 #endvuprog
 

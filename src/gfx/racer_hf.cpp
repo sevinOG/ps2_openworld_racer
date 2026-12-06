@@ -151,7 +151,7 @@ void fillGrid(packet2_t* packet, Mesh& m) {
   // Flush before the unpacks so a previous chain's program is done
   // before those addresses are overwritten.
   addFlush(packet);
-  addHeader(packet, Grid, kGridN);
+  addHeader(packet, static_cast<unsigned>(m.kind), kGridN);
   refUnpack(packet, kMask, const_cast<unsigned int*>(m.mask), 64);
   refUnpack(packet, kPos, m.verts, kGridN);
   refUnpack(packet, kPos + kGridN, m.colors, kGridN);
