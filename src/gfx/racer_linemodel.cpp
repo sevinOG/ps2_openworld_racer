@@ -1,0 +1,389 @@
+#include "racer_linemodel.hpp"
+
+#include <draw.h>
+#include <dma.h>
+#include <kernel.h>
+#include <math3d.h>
+#include <packet2.h>
+#include <packet2_chain.h>
+#include <stdio.h>
+
+// World lines, then the HUD. Each REF is at most 1024 qwords (4 of header
+// and 340 lines * 3). The tag packet that points at them stays under that
+// cap too. 8192 world segments plus 2048 screen segments is one chain:
+// 10240 * 3 + the headers fit in the payload below.
+
+namespace Racer {
+namespace Lines {
+namespace {
+
+constexpr int kMaxSeg = 8192;
+constexpr int kMaxScreen = 2048;
+constexpr int kMaxParts = 16;
+constexpr int kLinesPerRef = 340;
+constexpr unsigned kPayloadQw = 32 * 1024;
+constexpr unsigned kTagQw = 128;
+
+struct Seg {
+  Tyra::Vec4 a;
+  Tyra::Vec4 b;
+  Tyra::Color c;
+  int part;
+};
+
+struct Pix {
+  float x0, y0, x1, y1;
+  Tyra::Color c;
+};
+
+Seg segs[kMaxSeg];
+int nSeg = 0;
+Pix pix[kMaxScreen];
+int nPix = 0;
+Tyra::M4x4 parts[kMaxParts];
+int nParts = 0;
+int curPart = 0;
+Tyra::M4x4 view;
+float clipZNear = 0.0F;
+float clipZFar = 0.0F;
+float scrW = 512.0F;
+float scrH = 448.0F;
+bool depthOn = true;
+unsigned zBias = 0;
+Tyra::Renderer3DUtility* stats = nullptr;
+bool begun = false;
+
+alignas(16) u8 payload[kPayloadQw * 16];
+
+void trap(const char* what, unsigned used, unsigned cap) {
+  printf("ASSERT lines %s used=%u cap=%u\n", what, used, cap);
+  for (;;) {
+  }
+}
+
+unsigned eeCycles() {
+  unsigned c;
+  asm volatile("mfc0 %0, $9" : "=r"(c));
+  return c;
+}
+
+void syncRange(const void* p, unsigned bytes) {
+  if (!p || bytes == 0) return;
+  u8* b = const_cast<u8*>(static_cast<const u8*>(p));
+  SyncDCache(b, b + bytes - 1);
+}
+
+u64 packColor(const Tyra::Color& c) {
+  color_t g;
+  g.r = static_cast<u8>(c.r);
+  g.g = static_cast<u8>(c.g);
+  g.b = static_cast<u8>(c.b);
+  g.a = static_cast<u8>(c.a);
+  g.q = 1.0F;
+  return g.rgbaq;
+}
+
+u64 packXyz(u16 x, u16 y, u32 z) {
+  xyz_t p;
+  p.x = x;
+  p.y = y;
+  p.z = z;
+  return p.xyz;
+}
+
+u16 thicken(u16 v) {
+  return static_cast<u16>((static_cast<u32>(v) * 2049U + 1024U) >> 11);
+}
+
+// Same outcode and the same plane order as Renderer3DUtility::calcBatchedLine.
+u32 outcode(const Tyra::Vec4& p) {
+  u32 c = 0;
+  if (!(p.x <= 0.5F * p.w)) c |= 1;
+  if (!(p.x >= -0.5F * p.w)) c |= 2;
+  if (!(p.y <= 0.5F * p.w)) c |= 4;
+  if (!(p.y >= -0.5F * p.w)) c |= 8;
+  if (!(p.z <= clipZNear)) c |= 16;
+  if (!(p.z >= clipZFar)) c |= 32;
+  return c;
+}
+
+bool clipLine(Tyra::Vec4* pa, Tyra::Vec4* pb) {
+  u32 ca = outcode(*pa);
+  u32 cb = outcode(*pb);
+  if (ca & cb) return false;
+  if (ca | cb) {
+    const float limits[6] = {0.5F, -0.5F, 0.5F, -0.5F, clipZNear, clipZFar};
+    for (int plane = 0; plane < 6; plane++) {
+      u32 bit = 1U << plane;
+      bool aIn = (ca & bit) == 0;
+      bool bIn = (cb & bit) == 0;
+      if (aIn && bIn) continue;
+      if (!aIn && !bIn) return false;
+      float lim = limits[plane];
+      float p;
+      if (plane >= 4) {
+        p = (lim - pa->z) / (pb->z - pa->z);
+      } else {
+        float av = plane < 2 ? pa->x : pa->y;
+        float bv = plane < 2 ? pb->x : pb->y;
+        p = (-pa->w * lim + av) / ((pb->w - pa->w) * lim - (bv - av));
+      }
+      Tyra::Vec4 q = Tyra::Vec4::getByLerp(*pa, *pb, p);
+      u32 done = (bit << 1) - 1;
+      if (aIn) {
+        *pb = q;
+        cb = outcode(*pb) & ~done;
+      } else {
+        *pa = q;
+        ca = outcode(*pa) & ~done;
+      }
+      ca &= ~done;
+      if (ca & cb) return false;
+    }
+  }
+
+  // Perspective divide and the same screen scale as convertVertices().
+  // The memory clobber keeps GCC from reading the outputs early.
+  const Tyra::Vec4 scale(2048.0F, 2048.0F, static_cast<float>(0xFFFFFF) / 32.0F, 1.0F);
+  Tyra::Vec4 c1, c2;
+  asm volatile(
+      "lqc2       $vf5, 0x0(%4)         \n\t"
+      "lqc2       $vf4, 0x0(%2)         \n\t"
+      "vdiv       $Q,   $vf0w,  $vf4w   \n\t"
+      "vwaitq                           \n\t"
+      "vmulq.xyz  $vf4, $vf4,   $Q      \n\t"
+      "vmulaw.xyz $ACC, $vf5,   $vf0w   \n\t"
+      "vmadd.xyz  $vf4, $vf4,   $vf5    \n\t"
+      "sqc2       $vf4, 0x0(%0)         \n\t"
+      "lqc2       $vf6, 0x0(%3)         \n\t"
+      "vdiv       $Q,   $vf0w,  $vf6w   \n\t"
+      "vwaitq                           \n\t"
+      "vmulq.xyz  $vf6, $vf6,   $Q      \n\t"
+      "vmulaw.xyz $ACC, $vf5,   $vf0w   \n\t"
+      "vmadd.xyz  $vf6, $vf6,   $vf5    \n\t"
+      "sqc2       $vf6, 0x0(%1)         \n\t"
+      :
+      : "r"(c1.xyzw), "r"(c2.xyzw), "r"(pa->xyzw), "r"(pb->xyzw), "r"(scale.xyzw)
+      : "memory");
+  *pa = c1;
+  *pb = c2;
+  return true;
+}
+
+struct Ref {
+  unsigned qw;
+  unsigned n;
+};
+
+Ref refs[48];
+int nRefs = 0;
+unsigned payloadQw = 0;
+
+u64* at(unsigned qw) { return reinterpret_cast<u64*>(payload + qw * 16); }
+
+void writeHeader(unsigned qw, bool depth, u64** nloopAt) {
+  u64* p = at(qw);
+  p[0] = GIF_SET_TAG(2, 0, 0, 0, GIF_FLG_PACKED, 1);
+  p[1] = GIF_REG_AD;
+  if (depth) {
+    p[2] = GS_SET_TEST(DRAW_ENABLE, ATEST_METHOD_NOTEQUAL, 0x00, ATEST_KEEP_FRAMEBUFFER,
+                       DRAW_DISABLE, DRAW_DISABLE, DRAW_ENABLE, ZTEST_METHOD_GREATER_EQUAL);
+  } else {
+    p[2] = GS_SET_TEST(0, 0, 0, 0, 0, 0, DRAW_ENABLE, ZTEST_METHOD_ALLPASS);
+  }
+  p[3] = GS_REG_TEST;
+  p[4] = GS_SET_PRIM(PRIM_LINE, PRIM_SHADE_FLAT, DRAW_DISABLE, DRAW_DISABLE, DRAW_DISABLE,
+                     DRAW_ENABLE, PRIM_MAP_ST, 0, PRIM_UNFIXED);
+  p[5] = GS_REG_PRIM;
+  p[6] = GIF_SET_TAG(0, 1, 0, 0, GIF_FLG_REGLIST, 3);
+  p[7] = (static_cast<u64>(GIF_REG_RGBAQ) << 0) | (static_cast<u64>(GIF_REG_XYZ2) << 4) |
+         (static_cast<u64>(GIF_REG_XYZ2) << 8);
+  *nloopAt = p + 6;
+}
+
+void emitSeg(u64*& p, u64 color, u16 ax, u16 ay, u32 az, u16 bx, u16 by, u32 bz) {
+  *p++ = color;
+  *p++ = packXyz(ax, ay, az);
+  *p++ = packXyz(bx, by, bz);
+  *p++ = color;
+  *p++ = packXyz(thicken(ax), thicken(ay), az);
+  *p++ = packXyz(thicken(bx), thicken(by), bz);
+}
+
+// Pack one depth class. Returns how many lines were written.
+int packClass(bool depth, int kind) {
+  int written = 0;
+  int pending = 0;
+  u64* nloopAt = nullptr;
+  u64* dst = nullptr;
+  unsigned chunkQw = 0;
+
+  auto close = [&]() {
+    if (pending == 0) return;
+    // Replace the whole giftag. Writing only the nloop field would drop
+    // REGLIST and nreg, which live in the high bits of the same word.
+    *nloopAt = GIF_SET_TAG(static_cast<u64>(pending) * 2ULL, 1, 0, 0, GIF_FLG_REGLIST, 3);
+    if (nRefs >= 48) trap("refs", static_cast<unsigned>(nRefs), 48);
+    refs[nRefs].qw = chunkQw;
+    refs[nRefs].n = 4u + static_cast<unsigned>(pending) * 3u;
+    if (refs[nRefs].n > 1024) trap("ref qwords", refs[nRefs].n, 1024);
+    nRefs++;
+    payloadQw = chunkQw + refs[nRefs - 1].n;
+    pending = 0;
+  };
+
+  auto open = [&]() {
+    chunkQw = payloadQw;
+    if (chunkQw + 1024 > kPayloadQw) trap("payload", chunkQw + 1024, kPayloadQw);
+    writeHeader(chunkQw, depth, &nloopAt);
+    dst = at(chunkQw + 4);
+    pending = 0;
+  };
+
+  if (kind == 0) {
+    for (int i = 0; i < nSeg; i++) {
+      // Two vector multiplies, not one combined matrix. Tyra's matrix
+      // product is not associative with its vector product.
+      const Tyra::M4x4& part = parts[segs[i].part];
+      Tyra::Vec4 a = view * (part * segs[i].a);
+      Tyra::Vec4 b = view * (part * segs[i].b);
+      if (!clipLine(&a, &b)) continue;
+      if (pending == 0) open();
+      if (pending == kLinesPerRef) {
+        close();
+        open();
+      }
+      u32 za = static_cast<u32>(ftoi4(a.z)) + zBias;
+      u32 zb = static_cast<u32>(ftoi4(b.z)) + zBias;
+      emitSeg(dst, packColor(segs[i].c), static_cast<u16>(ftoi4(a.x)), static_cast<u16>(ftoi4(a.y)),
+              za, static_cast<u16>(ftoi4(b.x)), static_cast<u16>(ftoi4(b.y)), zb);
+      pending++;
+      written++;
+    }
+  } else {
+    float left = 2048.0F - scrW * 0.5F;
+    float top = 2048.0F - scrH * 0.5F;
+    for (int i = 0; i < nPix; i++) {
+      if (pending == 0) open();
+      if (pending == kLinesPerRef) {
+        close();
+        open();
+      }
+      u16 ax = static_cast<u16>(ftoi4(left + pix[i].x0));
+      u16 ay = static_cast<u16>(ftoi4(top + pix[i].y0));
+      u16 bx = static_cast<u16>(ftoi4(left + pix[i].x1));
+      u16 by = static_cast<u16>(ftoi4(top + pix[i].y1));
+      emitSeg(dst, packColor(pix[i].c), ax, ay, 0, bx, by, 0);
+      pending++;
+      written++;
+    }
+  }
+  close();
+  return written;
+}
+
+void send(bool frameEnd, unsigned pushed) {
+  unsigned t0 = eeCycles();
+  nRefs = 0;
+  payloadQw = 0;
+  int visible = 0;
+  if (nSeg > 0) visible += packClass(depthOn, 0);
+  if (nPix > 0) visible += packClass(false, 1);
+
+  static packet2_t* tag = nullptr;
+  if (nRefs > 0) {
+    if (!tag) tag = packet2_create(kTagQw, P2_TYPE_NORMAL, P2_MODE_CHAIN, false);
+    if (!tag) trap("tag alloc", kTagQw, 0);
+    packet2_reset(tag, false);
+    for (int i = 0; i < nRefs; i++) {
+      // The bytes named here are what the GIF DMAC reads. Write them back
+      // before the REF tag is followed. PCSX2 will not catch a miss.
+      syncRange(payload + refs[i].qw * 16, refs[i].n * 16);
+      packet2_chain_ref(tag, payload + refs[i].qw * 16, refs[i].n, 0, 0, 0);
+    }
+    packet2_chain_open_end(tag, 0, 0);
+    packet2_update(tag, draw_finish(tag->next));
+    packet2_chain_close_tag(tag);
+    unsigned used = packet2_get_qw_count(tag);
+    if (used > kTagQw) trap("tag", used, kTagQw);
+    syncRange(tag->base, used << 4);
+    dma_channel_wait(DMA_CHANNEL_GIF, 0);
+    dma_channel_send_packet2(tag, DMA_CHANNEL_GIF, true);
+    dma_channel_wait(DMA_CHANNEL_GIF, 0);
+  } else if (frameEnd) {
+    dma_channel_wait(DMA_CHANNEL_GIF, 0);
+  }
+
+  if (stats && pushed > 0) {
+    stats->statFlushes++;
+    stats->statLinesPushed += pushed;
+    stats->statLinesVisible += static_cast<unsigned>(visible);
+    stats->statFlushCycles += eeCycles() - t0;
+  }
+  nSeg = 0;
+  nPix = 0;
+}
+
+}  // namespace
+
+void begin(const Tyra::M4x4& viewProj, float zNear, float zFar, bool depth, unsigned bias,
+           float screenW, float screenH, Tyra::Renderer3DUtility* st) {
+  view = viewProj;
+  clipZNear = zNear;
+  clipZFar = zFar;
+  depthOn = depth;
+  zBias = bias;
+  scrW = screenW;
+  scrH = screenH;
+  stats = st;
+  nSeg = 0;
+  nPix = 0;
+  parts[0] = Tyra::M4x4::Identity;
+  nParts = 1;
+  curPart = 0;
+  begun = true;
+}
+
+void push(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Color& c) {
+  if (!begun) return;
+  if (nSeg >= kMaxSeg) send(false, static_cast<unsigned>(nSeg + nPix));
+  Seg& s = segs[nSeg++];
+  s.a = a;
+  s.b = b;
+  s.c = c;
+  s.part = curPart;
+}
+
+void pushScreen(float x0, float y0, float x1, float y1, const Tyra::Color& c) {
+  if (!begun) return;
+  if (nPix >= kMaxScreen) send(false, static_cast<unsigned>(nSeg + nPix));
+  Pix& s = pix[nPix++];
+  s.x0 = x0;
+  s.y0 = y0;
+  s.x1 = x1;
+  s.y1 = y1;
+  s.c = c;
+}
+
+void beginPart(const Tyra::M4x4& localToWorld) {
+  if (!begun) return;
+  if (nParts >= kMaxParts) {
+    send(false, static_cast<unsigned>(nSeg + nPix));
+    parts[0] = Tyra::M4x4::Identity;
+    nParts = 1;
+    curPart = 0;
+  }
+  parts[nParts] = localToWorld;
+  curPart = nParts;
+  nParts++;
+}
+
+void endPart() { curPart = 0; }
+
+void flush() {
+  if (!begun) return;
+  send(true, static_cast<unsigned>(nSeg + nPix));
+}
+
+}  // namespace Lines
+}  // namespace Racer

@@ -1,5 +1,6 @@
 #include "racer_game.hpp"
 #include "bench_trace.hpp"
+#include "gfx/racer_linemodel.hpp"
 #include "racer_profile.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_cooling.hpp"
@@ -56,9 +57,9 @@ constexpr float kFpYawRate = 2.6F;
 constexpr float kFpPitchRate = 1.9F;
 constexpr float kFpPitchMax = 1.4835F;
 constexpr float kFpDeadzone = 0.12F;
-// Tyra's line clipper puts the near plane ~10 units out (clipMargin -10),
-// which would cut away everything around a first-person eye. While in first
-// person it is pulled in to ~0.5 units; third person keeps the stock value.
+// Tyra's line clipper puts the near plane ~10 units out (clipMargin -10).
+// Machine lines use the first-person margin in every camera, so a chase
+// view still draws the hood. RACER_EE_LINES keeps the old split.
 constexpr float kFpClipMargin = -0.4F;
 constexpr float kTpClipMargin = -10.0F;
 constexpr float kEnterDist = 3.0F;  // from the car centre (cab)
@@ -701,7 +702,11 @@ Tyra::Vec4 RacerGame::rotateYaw(const Vec4& local, float yaw,
 
 void RacerGame::line(const Vec4& a, const Vec4& b, const Color& c) {
   PROF_LINE();
+#ifdef RACER_EE_LINES
   engine->renderer.renderer3D.utility.pushLine(a, b, c);
+#else
+  Lines::push(a, b, c);
+#endif
 }
 
 void RacerGame::ink(const Vec4& a, const Vec4& b, const Color& c) {
@@ -3929,7 +3934,10 @@ void RacerGame::drawHelp(float dt) {
     return;
   }
 
-  // Debug lines closer than about 10 units are rejected by Tyra's near clip.
+  // The card is laid out on a plane 13 units out so the old clipper would
+  // keep it. The default path turns those strokes into screen pixels and
+  // draws them after the z-tested world, so a hill cannot cover the text.
+  // RACER_EE_LINES still submits the plane.
   const float dist = 13.0F;
   float fov = engine->renderer.core.renderer3D.getFov();
   const auto& rs = engine->renderer.core.getSettings();
@@ -3949,6 +3957,26 @@ void RacerGame::drawHelp(float dt) {
   right.normalize();
   Vec4 up = back.cross(right);
   up.normalize();
+  Vec4 plane = camPos - back * dist;
+  auto stroke = [&](const Vec4& a, const Vec4& b, const Color& col) {
+#ifdef RACER_EE_LINES
+    line(a, b, col);
+#else
+    auto pxOf = [&](const Vec4& p, float* sx, float* sy) {
+      float dx = p.x - plane.x;
+      float dy = p.y - plane.y;
+      float dz = p.z - plane.z;
+      float wx = dx * right.x + dy * right.y + dz * right.z;
+      float wy = dx * up.x + dy * up.y + dz * up.z;
+      *sx = screenW * 0.5F + wx / px;
+      *sy = screenH * 0.5F - wy / px;
+    };
+    float x0, y0, x1, y1;
+    pxOf(a, &x0, &y0);
+    pxOf(b, &x1, &y1);
+    Lines::pushScreen(x0, y0, x1, y1, col);
+#endif
+  };
 
   Color inkc(255.0F, 236.0F, 214.0F);
   auto paint = [&](const char* s, Vec4 pen, float advance, float cell) {
@@ -3979,7 +4007,7 @@ void RacerGame::drawHelp(float dt) {
           Vec4 b = glyph + right * x1 + up * y;
           a.w = 1.0F;
           b.w = 1.0F;
-          line(a, b, inkc);
+          stroke(a, b, inkc);
           col = run;
         }
       }
@@ -4044,7 +4072,7 @@ void RacerGame::drawHelp(float dt) {
       Vec4 r = b.mid + right * b.halfW + up * y;
       l.w = 1.0F;
       r.w = 1.0F;
-      line(l, r, band);
+      stroke(l, r, band);
     }
   };
   auto rules = [&](const Bar& b) {
@@ -4056,8 +4084,8 @@ void RacerGame::drawHelp(float dt) {
     topB.w = 1.0F;
     botA.w = 1.0F;
     botB.w = 1.0F;
-    line(topA, topB, inkc);
-    line(botA, botB, inkc);
+    stroke(topA, topB, inkc);
+    stroke(botA, botB, inkc);
   };
 
   bool sheet = atBench && helpVisible;
@@ -4283,8 +4311,12 @@ void RacerGame::loop() {
 #endif
   PROF_LAP(ProfUpdate);
 
+#ifdef RACER_EE_LINES
   Tyra::PlanesClipAlgorithm::clipMargin =
       (firstPerson && !atBench) ? kFpClipMargin : kTpClipMargin;
+#else
+  Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
+#endif
 #ifdef RACER_PROFILE
   unsigned int beginMark = eeCycles();
 #endif
@@ -4331,6 +4363,22 @@ void RacerGame::loop() {
     for (int i = 0; i < 5; i++) testCurPhase[i] = ground.lastPhase(i);
 #endif
     Tyra::PlanesClipAlgorithm::clipMargin = margin;
+  }
+#endif
+#ifndef RACER_EE_LINES
+  {
+    bool depth = false;
+#ifndef RACER_LINES_NO_DEPTH
+    depth = true;
+#ifdef RACER_LOADER_TEST
+    if (testLinesNoDepth) depth = false;
+#endif
+#endif
+    const auto& rs = engine->renderer.core.getSettings();
+    Lines::begin(engine->renderer.core.renderer3D.getViewProj(),
+                 rs.getNear() + Tyra::PlanesClipAlgorithm::clipMargin, -rs.getFar(), depth,
+                 kLineDepthBias, rs.getWidth(), rs.getHeight(),
+                 &engine->renderer.renderer3D.utility);
   }
 #endif
   TCOST(3);
@@ -4387,7 +4435,11 @@ void RacerGame::loop() {
   // is left, not the ground rebuild. kLineDepthBias is unchanged.
   tyra_prof_wait_vif1();
 #endif
+#ifdef RACER_EE_LINES
   engine->renderer.renderer3D.utility.flushLines();
+#else
+  Lines::flush();
+#endif
   TCOST(8);
   PROF_LAP(ProfFlush);
 #ifdef RACER_CAP_FIELDS
@@ -4445,6 +4497,9 @@ void RacerGame::loop() {
   testCostStamp = eeCycles();
 #endif
   PROF_LAP(ProfVsync);
+#ifdef RACER_PROFILE
+  gProf.noteLattice(RACER_GROUND_LINES);
+#endif
   PROF_END_FRAME();
 }
 

@@ -82,6 +82,11 @@ class Profiler {
   // so it is not a now[] slot.
   void noteChains(unsigned int n) { chainsCur = n; }
 
+  // 1 when this binary was built with RACER_GROUND_LINES. The flush number
+  // to record is `flush` on the PROF line: once with lattice=0 (the
+  // default) and once with lattice=1.
+  void noteLattice(unsigned int on) { latticeOn = on; }
+
   // Call once per frame right after the vsync/flip lap.
   void endFrame() {
     samplePlumb();
@@ -132,6 +137,7 @@ class Profiler {
   unsigned int frames = 0, reports = 0;
   unsigned int linesThisFrame = 0, mxLines = 0;
   unsigned int chainsCur = 0;
+  unsigned int latticeOn = 0;
   unsigned long long sumLines = 0, sumFlushes = 0, sumVisible = 0;
   unsigned long long sumChains = 0;
   unsigned int lastFlushes = 0, lastVisible = 0;
@@ -207,14 +213,15 @@ class Profiler {
     unsigned int n = frames;
     printf("PROF #%u frames=%u avg=%d.%02dms max=%d.%02dms work avg=%d.%02d max=%d.%02d"
            " vsyncs[1]=%u [2]=%u [3]=%u [4+]=%u lines=%u max=%u visible=%u flushes=%u"
-           " tyraFps=%u..%u\n",
+           " tyraFps=%u..%u lattice=%u\n",
            reports, n, ms100(sumFrame, n) / 100, ms100(sumFrame, n) % 100,
            ms100(mxFrame, 1) / 100, ms100(mxFrame, 1) % 100,
            ms100(sumWork, n) / 100, ms100(sumWork, n) % 100,
            ms100(mxWork, 1) / 100, ms100(mxWork, 1) % 100, hist[0], hist[1],
            hist[2], hist[3], static_cast<unsigned int>(sumLines / n), mxLines,
            static_cast<unsigned int>(sumVisible / n),
-           static_cast<unsigned int>(sumFlushes / n), tyraFpsMin, tyraFpsMax);
+           static_cast<unsigned int>(sumFlushes / n), tyraFpsMin, tyraFpsMax,
+           latticeOn);
     printf("PROF #%u ms avg/max:", reports);
     for (int i = 0; i < ProfCount; i++) {
       int a = ms100(sum[i], n), m = ms100(mx[i], 1);
