@@ -5,7 +5,9 @@
 
 #include <tyra>
 
-struct packet2_t;
+// packet2_t is a typedef of an untagged struct in the SDK. A forward
+// `struct packet2_t` is a different type and the EE compiler rejects it.
+#include <packet2.h>
 
 namespace Racer {
 namespace Gfx {
@@ -27,7 +29,9 @@ int chainUpdate(void** slot, Tyra::Vec4* verts, Tyra::Color* colors,
                 unsigned count, unsigned reserveVerts, bool quads,
                 unsigned program, unsigned maxVerts, bool dirty);
 
-// One DMA list: MVP unpack, then a CALL to each cached chain, then END.
+// One DMA list: MVP unpack (the 4 matrix qwords copied into the packet),
+// the same options/GS TEST StaPip's sendObjectData uploads, a CALL to each
+// cached chain, a VIF FLUSH so the last xgkick has reached the GIF, then END.
 // chains[i] is the pointer stored in the slot by chainUpdate.
 void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains,
                int nChains);

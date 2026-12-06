@@ -309,7 +309,13 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
     if (!s->detailStale) s->staleSince = frame;
     s->detailStale = true;
     // A buffer just taken over still holds another patch's spans.
-    if (s->dbuf != dbuf0) s->detailVerts = 0;
+    // Drop the count so this frame does not draw them, and mark the
+    // chain so the next fill cannot reuse the previous owner's tags
+    // (same vertex count, different mesh).
+    if (s->dbuf != dbuf0) {
+      s->detailVerts = 0;
+      if (s->dbuf >= 0) dbufs[s->dbuf].chainDirty = true;
+    }
   }
   phase[3] += cyc() - t3;
 }
@@ -360,6 +366,8 @@ bool GroundRenderer::acquireDetail(FineSlot* s) {
     if (!o || o->dbuf != i ||
         (o->detailQuads <= 0 && pendingDetailQuads[o - fine] <= 0) || !o->valid) {
       if (o && o->dbuf == i) o->dbuf = -1;
+      // The next fill replaces whatever this chain REFs.
+      dbufs[i].chainDirty = true;
       dbufs[i].owner = s;
       s->dbuf = i;
       return true;
@@ -398,7 +406,10 @@ bool GroundRenderer::buildDetail(FineSlot* s) {
   int si = slotIndex(s);
   s->detailVerts = 0;
   if (pendingDetailQuads[si] <= 0 && s->detailQuads <= 0) {
-    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) {
+      dbufs[s->dbuf].chainDirty = true;
+      dbufs[s->dbuf].owner = nullptr;
+    }
     s->dbuf = -1;
     clearPendingDetail(s);
     return true;
@@ -416,12 +427,12 @@ bool GroundRenderer::buildDetail(FineSlot* s) {
       }
     }
   }
-  DetailBuf& b = dbufs[s->dbuf];
-  if (s->detailVerts > 0) {
-    Gfx::syncRange(b.v, static_cast<unsigned>(s->detailVerts) * sizeof(Vec4));
-    Gfx::syncRange(b.c, static_cast<unsigned>(s->detailVerts) * sizeof(Color));
-  }
-  b.chainDirty = true;
+  // The 2 ms budget below times this function. SyncDCache of the span
+  // buffer (up to 6144 qwords, twice) was inside that window, so a dig
+  // rebuilt one slot a frame where package B rebuilt several and the
+  // tris counter stayed low after the edit. chainUpdate writebacks the
+  // same bytes before the REF DMA, on the frame the chain is rebuilt.
+  dbufs[s->dbuf].chainDirty = true;
   clearPendingDetail(s);
   return true;
 }
@@ -641,8 +652,12 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       s->detailQuads = 0;
       s->detailVerts = 0;
       s->detailStale = false;
+      s->chainDirty = true;
       clearPendingDetail(s);
-      if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+      if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) {
+        dbufs[s->dbuf].chainDirty = true;
+        dbufs[s->dbuf].owner = nullptr;
+      }
       s->dbuf = -1;
       s->used = frame;
       newBuilt = true;
@@ -674,6 +689,9 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     bool dirty = Terrain::takeChunkDirty(s->cx, s->cz, box);
     {
       // A neighbour patch came or went: only that edge's band re-snaps.
+      // updateSlot marks the fine chain dirty, and the detail chain when
+      // the band overlaps a span quad. An apron edit arrives as `dirty`
+      // (Terrain::markDirty fans the cell into the neighbour chunk).
       int changed = mask ^ s->mask;
       s->mask = mask;
       if (dirty) updateSlot(s, box, false);
@@ -831,6 +849,12 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   gProf.noteChains(0);
 #endif
 #else
+  // buildNearCoarse reads only the eye and the ring quads. A dig updates
+  // fine slots (chainDirty above) and, through the apron, their neighbours;
+  // it does not write ring quads. Recompute near when either input changed
+  // so nearN in the tris counter matches the every-frame call on the
+  // StaPip path. A still camera with a clean ring keeps the cached count
+  // and does not rebuild the ring chain.
   bool eyeMoved = !chainEyeValid || eyePos.x != chainEye.x || eyePos.y != chainEye.y ||
                   eyePos.z != chainEye.z || eyeLook.x != chainLook.x ||
                   eyeLook.y != chainLook.y || eyeLook.z != chainLook.z;

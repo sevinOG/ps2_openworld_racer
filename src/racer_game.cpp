@@ -1,6 +1,7 @@
 #include "racer_game.hpp"
 #include "bench_trace.hpp"
 #include "racer_profile.hpp"
+#include "debug/tyra_prof.hpp"
 #include "racer_cooling.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
@@ -4277,6 +4278,14 @@ void RacerGame::loop() {
   drawHelp(dt);
   PROF_LAP(ProfHelp);
   TCOST(7);
+#ifndef RACER_TYRA_DRAW
+  // Ground kicks one VIF1 chain and returns while the VU is still
+  // xgkicking. The chain ends in a VIF FLUSH, so this wait means PATH1
+  // has the whole ground in the GIF before the line batch (PATH3) starts.
+  // Line recording above overlaps that VU work, so the stall is whatever
+  // is left, not the ground rebuild. kLineDepthBias is unchanged.
+  tyra_prof_wait_vif1();
+#endif
   engine->renderer.renderer3D.utility.flushLines();
   TCOST(8);
   PROF_LAP(ProfFlush);
