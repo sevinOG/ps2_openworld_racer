@@ -6,6 +6,8 @@
 #include "racer_terrain.hpp"
 
 #include <math.h>
+#include <new>
+#include <stdio.h>
 #if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP) || \
     defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
 #include <stdio.h>
@@ -187,6 +189,20 @@ inline float gridHeight(int ix, int iz) {
 }
 }  // namespace
 
+// GroundRenderer's mesh buffers are ~2.4MB. RacerGame is an automatic in
+// main(), so a value member put them in main's stack frame. The bytes are
+// .bss. init() placement-news the object (not a global constructor) before
+// Terrain::init(); ground.init() stays after Terrain::init(). The reference
+// is bound to that storage; no method runs until after the placement new.
+namespace {
+alignas(GroundRenderer) unsigned char gGroundMem[sizeof(GroundRenderer)];
+int gGroundBuilt = 0;
+
+GroundRenderer& groundAlias() {
+  return *reinterpret_cast<GroundRenderer*>(gGroundMem);
+}
+}  // namespace
+
 RacerGame::RacerGame(Engine* t_engine)
     : engine(t_engine),
       inCar(false),
@@ -205,7 +221,8 @@ RacerGame::RacerGame(Engine* t_engine)
       playerPos(0.0F, 0.0F, -20.0F),
       carPos(5.0F, 0.0F, 3.0F),
       camPos(0.0F, 12.0F, -40.0F),
-      camLook(0.0F, 2.0F, 0.0F) {}
+      camLook(0.0F, 2.0F, 0.0F),
+      ground(groundAlias()) {}
 
 void RacerGame::initCubes() {
   const float s = 1.5F;
@@ -236,6 +253,10 @@ void RacerGame::initCubes() {
 }
 
 void RacerGame::init() {
+  if (!gGroundBuilt) {
+    new (gGroundMem) GroundRenderer();
+    gGroundBuilt = 1;
+  }
   engine->renderer.setClearScreenColor(Color(206.0F, 186.0F, 222.0F));
   engine->renderer.core.renderer3D.setFov(62.0F);
   // usePipeline() uploads VU1 programs on the first frame. Without this
@@ -3925,6 +3946,12 @@ void RacerGame::drawHelp(float dt) {
 }
 
 void RacerGame::loop() {
+  // First local. The EE stack grows down, so this word is above the rest of
+  // the frame. Checked when endFrame returns; logged once if it changed.
+  volatile unsigned int stackCanary = 0xC0FFEE11u;
+  static volatile unsigned int* stackCanarySlot = nullptr;
+  stackCanarySlot = &stackCanary;
+
   PROF_LAP(ProfEngine);
   PROF_NOTE_TYRA_FPS(engine->info.getFps());
   // Frame time from the EE clock, snapped to whole fields. The old dt came
@@ -4022,7 +4049,13 @@ void RacerGame::loop() {
 
   Tyra::PlanesClipAlgorithm::clipMargin =
       (firstPerson && !atBench) ? kFpClipMargin : kTpClipMargin;
+#ifdef RACER_PROFILE
+  unsigned int beginMark = eeCycles();
+#endif
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
+#ifdef RACER_PROFILE
+  gProf.noteBeginFrame(eeCycles() - beginMark);
+#endif
 #ifndef RACER_LINES_NO_DEPTH
   // Crayon lines z-test against the filled ground (and write z), pulled a
   // little toward the camera so lines lying on the ground stay solid.
@@ -4105,7 +4138,21 @@ void RacerGame::loop() {
 #ifdef RACER_LOADER_TEST
   unsigned int cpuCycles = eeCycles() - nowCycles;
 #endif
+#ifdef RACER_PROFILE
+  unsigned int endMark = eeCycles();
+#endif
   engine->renderer.endFrame();
+#ifdef RACER_PROFILE
+  gProf.noteEndFrame(eeCycles() - endMark);
+#endif
+  if (*stackCanarySlot != 0xC0FFEE11u) {
+    static int stackCanaryLogged = 0;
+    if (!stackCanaryLogged) {
+      stackCanaryLogged = 1;
+      printf("STACK CANARY HIT above RacerGame::loop\n");
+      fflush(stdout);
+    }
+  }
 #ifdef RACER_LOADER_TEST
   // Frame = this loop start to the next (includes the vsync wait);
   // cpu = this loop start to just before endFrame (EE work only).

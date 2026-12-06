@@ -30,15 +30,30 @@ if ! grep -q 'quadInput' "$BAG"; then
     vendor/tyra/$SS/programs/cull/stapip_cull_cq_vu1.vclpp \
     vendor/tyra/$SS/programs/cull/stapip_cull_cq_vu1_program.cpp
   git -C vendor/tyra apply --whitespace=nowarn "$PWD/patches/tyra-quad-cull.patch"
-  rm -f vendor/tyra/engine/bin/libtyra.a
+  rm -f vendor/tyra/engine/bin/libtyra.a \
+    vendor/tyra/engine/bin/extra_cflags.stamp
+fi
+# Third patch: RACER_PROFILE plumbing counters. The header is the marker.
+# A normal build leaves the counters compiled out.
+PROF=vendor/tyra/engine/inc/debug/tyra_prof.hpp
+if ! grep -q 'tyra_prof_vif1_wait' "$PROF" 2>/dev/null; then
+  git -C vendor/tyra apply --whitespace=nowarn "$PWD/patches/tyra-instrument.patch"
+  rm -f vendor/tyra/engine/bin/libtyra.a \
+    vendor/tyra/engine/bin/extra_cflags.stamp
 fi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e EXTRA_CFLAGS="${EXTRA_CFLAGS:-}" \
   -v "$(pwd)":/src -w /src "$IMAGE" \
   bash -lc 'set -e
-    if [ ! -f vendor/tyra/engine/bin/libtyra.a ]; then
+    WANT="${EXTRA_CFLAGS:-}"
+    STAMP=vendor/tyra/engine/bin/extra_cflags.stamp
+    HAVE=""
+    if [ -f "$STAMP" ]; then HAVE="$(cat "$STAMP")"; fi
+    if [ ! -f vendor/tyra/engine/bin/libtyra.a ] || [ "$HAVE" != "$WANT" ]; then
       echo "==> engine"
       make build-engine
+      mkdir -p vendor/tyra/engine/bin
+      printf "%s\n" "$WANT" > "$STAMP"
     fi
     echo "==> game"
     make

@@ -242,7 +242,10 @@ class RacerGame : public Tyra::Game {
   // Wheel loader (plan M1): parked near spawn, R3 on foot summons it,
   // Triangle at its cab door gets in and out.
   WheelLoader loader;
-  GroundRenderer ground;  // filled ground (plan M3 step 1)
+  // Static .bss (see racer_game.cpp), not a value member: the mesh buffers
+  // are ~2.4MB and used to sit in main's stack frame. Placement-new runs
+  // in init(), not as a global constructor.
+  GroundRenderer& ground;
   bool inLoader = false;
   Tyra::Vec4 loaderDoorPoint() const;
   bool nearLoader() const;

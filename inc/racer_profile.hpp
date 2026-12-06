@@ -9,11 +9,14 @@
 // Logging > EE Console, ends up in emulog.txt).
 //
 // Times are EE cycles (COP0 Count, 294.912 MHz) printed as milliseconds.
+// With the same flag, Tyra's plumbing counters (patches/tyra-instrument.patch)
+// are sampled into a second line, PROF2, once per window.
 
 #ifdef RACER_PROFILE
 
 #include <stdio.h>
 #include <tyra>
+#include "debug/tyra_prof.hpp"
 
 namespace Racer {
 
@@ -68,8 +71,13 @@ class Profiler {
     if (f > tyraFpsMax) tyraFpsMax = f;
   }
 
+  // EE cycles inside renderer.beginFrame / endFrame this frame.
+  void noteBeginFrame(unsigned int cycles) { beginCur += cycles; }
+  void noteEndFrame(unsigned int cycles) { endCur += cycles; }
+
   // Call once per frame right after the vsync/flip lap.
   void endFrame() {
+    samplePlumb();
     unsigned int frame = 0;
     for (int i = 0; i < ProfCount; i++) frame += cur[i];
     unsigned int work = frame - cur[ProfVsync];
@@ -119,6 +127,49 @@ class Profiler {
   bool started = false;
   unsigned int tyraFpsMin = 1000, tyraFpsMax = 0;
 
+  // Deltas of the engine's monotonic counters, plus the begin/end laps.
+  struct Plumb {
+    unsigned long long vif1 = 0, gif = 0, flushN = 0, flushC = 0;
+    unsigned long long draw = 0, clearW = 0, sleepC = 0;
+    unsigned long long kicks = 0, pkgs = 0, renders = 0, bytes = 0;
+    unsigned long long begin = 0, end = 0;
+  };
+  Plumb plumb;
+  unsigned int baseP[11] = {};
+  unsigned int beginCur = 0, endCur = 0;
+
+  void samplePlumb() {
+    unsigned int now[11] = {tyra_prof_vif1_wait,
+                            tyra_prof_gif_wait,
+                            tyra_prof_flushcache_n,
+                            tyra_prof_flushcache_cycles,
+                            tyra_prof_draw_finish_wait,
+                            tyra_prof_clear_wait,
+                            tyra_prof_sleep_cycles,
+                            tyra_prof_kicks,
+                            tyra_prof_packages,
+                            tyra_prof_render_calls,
+                            tyra_prof_bytes_dma};
+    if (started) {
+      plumb.vif1 += now[0] - baseP[0];
+      plumb.gif += now[1] - baseP[1];
+      plumb.flushN += now[2] - baseP[2];
+      plumb.flushC += now[3] - baseP[3];
+      plumb.draw += now[4] - baseP[4];
+      plumb.clearW += now[5] - baseP[5];
+      plumb.sleepC += now[6] - baseP[6];
+      plumb.kicks += now[7] - baseP[7];
+      plumb.pkgs += now[8] - baseP[8];
+      plumb.renders += now[9] - baseP[9];
+      plumb.bytes += now[10] - baseP[10];
+      plumb.begin += beginCur;
+      plumb.end += endCur;
+    }
+    for (int i = 0; i < 11; i++) baseP[i] = now[i];
+    beginCur = 0;
+    endCur = 0;
+  }
+
   static int ms100(unsigned long long cyc, unsigned int n) {
     // hundredths of a millisecond, integer printf only
     return static_cast<int>((cyc * 100ULL) / (294912ULL * n));
@@ -146,6 +197,28 @@ class Profiler {
              m % 100);
     }
     printf("\n");
+    unsigned long long dma = plumb.vif1 + plumb.gif;
+    int bf = ms100(plumb.begin, n);
+    int sl = ms100(plumb.sleepC, n);
+    int cw = ms100(plumb.clearW, n);
+    int dw = ms100(dma, n);
+    int v1 = ms100(plumb.vif1, n);
+    int gf = ms100(plumb.gif, n);
+    int fc = ms100(plumb.flushC, n);
+    int df = ms100(plumb.draw, n);
+    int ef = ms100(plumb.end, n);
+    printf(
+        "PROF2 #%u beginframe=%d.%02d sleep=%d.%02d clear_wait=%d.%02d "
+        "dma_wait=%d.%02d (vif1=%d.%02d gif=%d.%02d) flushcache_n=%u "
+        "flushcache=%d.%02d draw_finish_wait=%d.%02d kicks=%u packages=%u "
+        "render_calls=%u bytes_dma=%u endframe=%d.%02d\n",
+        reports, bf / 100, bf % 100, sl / 100, sl % 100, cw / 100, cw % 100,
+        dw / 100, dw % 100, v1 / 100, v1 % 100, gf / 100, gf % 100,
+        static_cast<unsigned int>(plumb.flushN / n), fc / 100, fc % 100,
+        df / 100, df % 100, static_cast<unsigned int>(plumb.kicks / n),
+        static_cast<unsigned int>(plumb.pkgs / n),
+        static_cast<unsigned int>(plumb.renders / n),
+        static_cast<unsigned int>(plumb.bytes / n), ef / 100, ef % 100);
     fflush(stdout);
     reports++;
     frames = 0;
@@ -157,6 +230,7 @@ class Profiler {
     tyraFpsMax = 0;
     for (int i = 0; i < ProfCount; i++) sum[i] = mx[i] = 0;
     for (int i = 0; i < 4; i++) hist[i] = 0;
+    plumb = Plumb();
   }
 };
 

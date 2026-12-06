@@ -1,0 +1,336 @@
+diff --git a/engine/Makefile b/engine/Makefile
+index a0bb104..823d700 100644
+--- a/engine/Makefile
++++ b/engine/Makefile
+@@ -22,5 +22,9 @@ INCDEP      := -I$(INCDIR)
+ 
+ include ../Makefile.base
+ 
++# EXTRA_CFLAGS comes from the environment (scripts/build.sh passes
++# -DRACER_PROFILE this way). Appending keeps -D_EE -Wall -O3.
++CFLAGS += $(EXTRA_CFLAGS)
++
+ $(TARGET): $(OBJECTS) $(VCL_OBJECTS) $(VU_OBJECTS_VCL) $(VU_OBJECTS_VSM) $(IRXEM_OBJECTS)
+ 	$(AR) rcs $(TARGETDIR)/$(TARGET) $(OBJECTS) $(VCL_OBJECTS) $(VU_OBJECTS_VCL) $(VU_OBJECTS_VSM) $(IRXEM_OBJECTS)
+diff --git a/engine/inc/debug/tyra_prof.hpp b/engine/inc/debug/tyra_prof.hpp
+new file mode 100644
+index 0000000..fb20d40
+--- /dev/null
++++ b/engine/inc/debug/tyra_prof.hpp
+@@ -0,0 +1,88 @@
++#pragma once
++// Per-frame plumbing counters. Compiled in only with -DRACER_PROFILE, the
++// same flag as the game profiler. Without it, the wait helpers are the
++// original dma_channel_wait calls and the kick/package macros compile out,
++// so a normal build does not change behaviour.
++//
++// Globals are plain monotonic u32s. The game samples deltas once a frame.
++// Tyra never calls FlushCache, so tyra_prof_flushcache_n and
++// tyra_prof_flushcache_cycles stay 0. crt0's one FlushCache runs before
++// main and is not wrapped here.
++
++#include <dma.h>
++#include <tamtypes.h>
++
++#ifdef RACER_PROFILE
++
++extern volatile u32 tyra_prof_vif1_wait;
++extern volatile u32 tyra_prof_gif_wait;
++extern volatile u32 tyra_prof_flushcache_n;
++extern volatile u32 tyra_prof_flushcache_cycles;
++extern volatile u32 tyra_prof_draw_finish_wait;
++extern volatile u32 tyra_prof_clear_wait;
++extern volatile u32 tyra_prof_sleep_n;
++extern volatile u32 tyra_prof_sleep_cycles;
++extern volatile u32 tyra_prof_kicks;
++extern volatile u32 tyra_prof_packages;
++extern volatile u32 tyra_prof_render_calls;
++extern volatile u32 tyra_prof_bytes_dma;
++
++static inline u32 tyra_prof_ee_cycles() {
++  u32 c;
++  asm volatile("mfc0 %0, $9" : "=r"(c));
++  return c;
++}
++
++#define TYRA_PROF_KICK(bytes)                       \
++  do {                                              \
++    tyra_prof_kicks += 1;                           \
++    tyra_prof_bytes_dma += static_cast<u32>(bytes); \
++  } while (0)
++#define TYRA_PROF_PACKAGES(n)                    \
++  do {                                           \
++    tyra_prof_packages += static_cast<u32>(n);   \
++  } while (0)
++#define TYRA_PROF_RENDER() \
++  do {                     \
++    tyra_prof_render_calls += 1; \
++  } while (0)
++
++#else
++
++#define TYRA_PROF_KICK(bytes) ((void)0)
++#define TYRA_PROF_PACKAGES(n) ((void)0)
++#define TYRA_PROF_RENDER() ((void)0)
++
++#endif
++
++static inline void tyra_prof_wait_vif1() {
++#ifdef RACER_PROFILE
++  u32 a = tyra_prof_ee_cycles();
++  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
++  tyra_prof_vif1_wait += tyra_prof_ee_cycles() - a;
++#else
++  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
++#endif
++}
++
++static inline void tyra_prof_wait_gif() {
++#ifdef RACER_PROFILE
++  u32 a = tyra_prof_ee_cycles();
++  dma_channel_wait(DMA_CHANNEL_GIF, 0);
++  tyra_prof_gif_wait += tyra_prof_ee_cycles() - a;
++#else
++  dma_channel_wait(DMA_CHANNEL_GIF, 0);
++#endif
++}
++
++// Path3::clearScreen's GIF wait. Kept out of tyra_prof_gif_wait so
++// clear_wait_ms and dma_wait_ms do not count the same stall twice.
++static inline void tyra_prof_wait_gif_clear() {
++#ifdef RACER_PROFILE
++  u32 a = tyra_prof_ee_cycles();
++  dma_channel_wait(DMA_CHANNEL_GIF, 0);
++  tyra_prof_clear_wait += tyra_prof_ee_cycles() - a;
++#else
++  dma_channel_wait(DMA_CHANNEL_GIF, 0);
++#endif
++}
+diff --git a/engine/src/debug/tyra_prof.cpp b/engine/src/debug/tyra_prof.cpp
+new file mode 100644
+index 0000000..925a610
+--- /dev/null
++++ b/engine/src/debug/tyra_prof.cpp
+@@ -0,0 +1,16 @@
++#include "debug/tyra_prof.hpp"
++
++#ifdef RACER_PROFILE
++volatile u32 tyra_prof_vif1_wait = 0;
++volatile u32 tyra_prof_gif_wait = 0;
++volatile u32 tyra_prof_flushcache_n = 0;
++volatile u32 tyra_prof_flushcache_cycles = 0;
++volatile u32 tyra_prof_draw_finish_wait = 0;
++volatile u32 tyra_prof_clear_wait = 0;
++volatile u32 tyra_prof_sleep_n = 0;
++volatile u32 tyra_prof_sleep_cycles = 0;
++volatile u32 tyra_prof_kicks = 0;
++volatile u32 tyra_prof_packages = 0;
++volatile u32 tyra_prof_render_calls = 0;
++volatile u32 tyra_prof_bytes_dma = 0;
++#endif
+diff --git a/engine/src/renderer/3d/pipeline/static/core/bag/packaging/stapip_bag_packager.cpp b/engine/src/renderer/3d/pipeline/static/core/bag/packaging/stapip_bag_packager.cpp
+index b8044a6..84ffe1a 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/bag/packaging/stapip_bag_packager.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/bag/packaging/stapip_bag_packager.cpp
+@@ -11,6 +11,7 @@
+ #include <tamtypes.h>
+ #include <math.h>
+ #include "debug/debug.hpp"
++#include "debug/tyra_prof.hpp"
+ #include "renderer/3d/pipeline/static/core/bag/packaging/stapip_bag_packager.hpp"
+ 
+ namespace Tyra {
+@@ -59,6 +60,7 @@ StaPipBagPackage* StaPipBagPackager::create(u16* o_size, StaPipBag* data,
+     result[i].isInFrustum = checkFrustum(result[i]);
+   }
+ 
++  TYRA_PROF_PACKAGES(*o_size);
+   return result;
+ }
+ 
+@@ -98,6 +100,7 @@ StaPipBagPackage* StaPipBagPackager::create(u16* o_count,
+     result[i].isInFrustum = checkFrustum(result[i]);
+   }
+ 
++  TYRA_PROF_PACKAGES(*o_count);
+   return result;
+ }
+ 
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp
+index b394292..c6b2d15 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp
+@@ -11,6 +11,7 @@
+ #include "renderer/3d/pipeline/static/core/stapip_core.hpp"
+ #include "renderer/core/renderer_core.hpp"
+ #include "thread/threading.hpp"
++#include "debug/tyra_prof.hpp"
+ 
+ // #define TYRA_RENDERER_VERBOSE_LOG 1
+ 
+@@ -76,6 +77,7 @@ u32 StaPipCore::getMaxVertCountByParams(const bool& isSingleColor,
+ 
+ void StaPipCore::render(StaPipBag* bag) {
+   if (bag->count <= 0) return;
++  TYRA_PROF_RENDER();
+ 
+   bool frustumCull =
+       bag->info->frustumCulling == PipelineInfoBagFrustumCulling_Precise;
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
+index 37db3a6..171e947 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
+@@ -11,6 +11,7 @@
+ #include "renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.hpp"
+ #include "renderer/3d/pipeline/static/core/programs/stapip_vu1_shared_defines.h"
+ #include "packet2/packet2_tyra_utils.hpp"
++#include "debug/tyra_prof.hpp"
+ 
+ // #define TYRA_QBUFF_RENDERER_VERBOSE_LOG 1
+ 
+@@ -172,8 +173,9 @@ void StaPipQBufferRenderer::sendObjectData(
+   packet2_utils_vu_close_unpack(objectDataPacket);
+ 
+   packet2_utils_vu_add_end_tag(objectDataPacket);
+-  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
++  tyra_prof_wait_vif1();
+   dma_channel_send_packet2(objectDataPacket, DMA_CHANNEL_VIF1, true);
++  TYRA_PROF_KICK(packet2_get_qw_count(objectDataPacket) << 4);
+ }
+ 
+ void StaPipQBufferRenderer::setInfo(PipelineInfoBag* bag) {
+@@ -278,10 +280,25 @@ void StaPipQBufferRenderer::flushBuffers() {
+   Verbose("End flush - zeroing buffer indices.");
+ }
+ 
++#ifdef RACER_PROFILE
++// REF payload queued for the next sendPacket. The packet itself is tags;
++// vertices (and colors / normals / sts) live outside it.
++static void tyraProfMeshBytes(const StaPipQBuffer* buffer) {
++  u32 bytes = buffer->size << 4;
++  tyra_prof_bytes_dma += bytes;
++  if (buffer->bag->color->single == nullptr) tyra_prof_bytes_dma += bytes;
++  if (buffer->bag->lighting != nullptr) tyra_prof_bytes_dma += bytes;
++  if (buffer->bag->texture != nullptr) tyra_prof_bytes_dma += bytes;
++}
++#endif
++
+ void StaPipQBufferRenderer::cull(StaPipQBuffer* buffer) {
+   if (buffer->size == 0) {
+     return;
+   }
++#ifdef RACER_PROFILE
++  tyraProfMeshBytes(buffer);
++#endif
+ 
+   dBufferPrograms[getQBufferIndex(buffer)] = getCullProgramByBag(buffer->bag);
+ 
+@@ -306,6 +323,9 @@ void StaPipQBufferRenderer::clip(StaPipQBuffer* buffer) {
+   if (buffer->size == 0) {
+     return;
+   }
++#ifdef RACER_PROFILE
++  tyraProfMeshBytes(buffer);
++#endif
+ 
+   dBufferPrograms[getQBufferIndex(buffer)] = getAsIsProgramByBag(buffer->bag);
+ 
+@@ -364,12 +384,13 @@ void StaPipQBufferRenderer::sendPacket() {
+   TYRA_ASSERT(packet2_get_qw_count(currentPacket) <= qbuffersPacketSize,
+               "Packet is too big. Internal error");
+ 
+-  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+-  dma_channel_wait(DMA_CHANNEL_GIF, 0);  // Wait for texture. Issue #182.
++  tyra_prof_wait_vif1();
++  tyra_prof_wait_gif();  // Wait for texture. Issue #182.
+ 
+   // dma_wait_fast(); // This have no impact on performance
+ 
+   dma_channel_send_packet2(currentPacket, DMA_CHANNEL_VIF1, true);
++  TYRA_PROF_KICK(packet2_get_qw_count(currentPacket) << 4);
+ 
+   // Switch packet, so we can proceed during DMA transfer
+   context = !context;
+diff --git a/engine/src/renderer/core/gs/renderer_core_gs.cpp b/engine/src/renderer/core/gs/renderer_core_gs.cpp
+index 583df96..6a4e385 100644
+--- a/engine/src/renderer/core/gs/renderer_core_gs.cpp
++++ b/engine/src/renderer/core/gs/renderer_core_gs.cpp
+@@ -16,6 +16,7 @@
+ #include <gs_psm.h>
+ #include <packet2_utils.h>
+ #include "debug/debug.hpp"
++#include "debug/tyra_prof.hpp"
+ #include "renderer/core/gs/renderer_core_gs.hpp"
+ 
+ namespace Tyra {
+@@ -146,9 +147,18 @@ void RendererCoreGS::flipBuffers() {
+   //                 screenCenter - (settings->getInterlacedHeightF() / 2.0F)));
+ 
+   packet2_update(flipPacket, draw_finish(flipPacket->next));
+-  dma_channel_wait(DMA_CHANNEL_GIF, 0);
++  tyra_prof_wait_gif();
+   dma_channel_send_packet2(flipPacket, DMA_CHANNEL_GIF, true);
++  TYRA_PROF_KICK(packet2_get_qw_count(flipPacket) << 4);
++#ifdef RACER_PROFILE
++  {
++    u32 a = tyra_prof_ee_cycles();
++    draw_wait_finish();
++    tyra_prof_draw_finish_wait += tyra_prof_ee_cycles() - a;
++  }
++#else
+   draw_wait_finish();
++#endif
+ 
+   // Interlacing test
+   // updateCurrentField();
+diff --git a/engine/src/renderer/core/paths/path3/path3.cpp b/engine/src/renderer/core/paths/path3/path3.cpp
+index 83431a3..ed14fe8 100644
+--- a/engine/src/renderer/core/paths/path3/path3.cpp
++++ b/engine/src/renderer/core/paths/path3/path3.cpp
+@@ -9,6 +9,7 @@
+ */
+ 
+ #include "renderer/core/paths/path3/path3.hpp"
++#include "debug/tyra_prof.hpp"
+ 
+ namespace Tyra {
+ 
+@@ -57,8 +58,9 @@ void Path3::clearScreen(zbuffer_t* z, const Color& color) {
+                  draw_enable_tests(clearScreenPacket->next, 0, z));
+   packet2_update(clearScreenPacket, draw_finish(clearScreenPacket->next));
+   packet2_chain_close_tag(clearScreenPacket);
+-  dma_channel_wait(DMA_CHANNEL_GIF, 0);
++  tyra_prof_wait_gif_clear();
+   dma_channel_send_packet2(clearScreenPacket, DMA_CHANNEL_GIF, true);
++  TYRA_PROF_KICK(packet2_get_qw_count(clearScreenPacket) << 4);
+ }
+ 
+ void Path3::sendTexture(const Texture* texture,
+diff --git a/engine/src/thread/threading.cpp b/engine/src/thread/threading.cpp
+index ffee60b..4a50e43 100644
+--- a/engine/src/thread/threading.cpp
++++ b/engine/src/thread/threading.cpp
+@@ -9,6 +9,7 @@
+ */
+ 
+ #include "thread/threading.hpp"
++#include "debug/tyra_prof.hpp"
+ #include <time.h>
+ 
+ namespace Tyra {
+@@ -26,7 +27,14 @@ void Threading::sleep(const timespec& t_tv) { nanosleep(&t_tv, nullptr); }
+ void Threading::switchThread() {
+   tv.tv_sec = 0;
+   tv.tv_nsec = 500000;  // 1/2ms
++#ifdef RACER_PROFILE
++  u32 a = tyra_prof_ee_cycles();
+   nanosleep(&tv, nullptr);
++  tyra_prof_sleep_cycles += tyra_prof_ee_cycles() - a;
++  tyra_prof_sleep_n += 1;
++#else
++  nanosleep(&tv, nullptr);
++#endif
+ }
+ 
+ }  // Namespace Tyra
+\ No newline at end of file
