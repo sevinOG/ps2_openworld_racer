@@ -281,6 +281,9 @@ void RacerGame::init() {
   }
   benchPos = Vec4(-8.0F, 0.0F, -18.0F);
   benchPos.y = Terrain::heightAt(benchPos.x, benchPos.z);
+  // M10 depot bay, beside the bench, open at its -z end (driven in going +z).
+  bayPos = Vec4(benchPos.x + 8.0F, 0.0F, benchPos.z + 3.0F);
+  bayPos.y = Terrain::heightAt(bayPos.x, bayPos.z);
   carPos.y = Terrain::heightAt(carPos.x, carPos.z) + kWheelRadius + kStrut -
              kDesignSag;
   playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
@@ -327,6 +330,14 @@ void RacerGame::init() {
   enterExcav();
   helpHold = 0.0F;
   excav.oilC = 40.0F;
+#elif defined(RACER_TEST_DEPOT)
+  // Test-only build: the loader parked 9 units short of the depot bay,
+  // facing it; testDepotScript() breaks it, drives it in and services it.
+  loader.place(bayPos.x, bayPos.z - 10.5F, 0.0F, corners[2].tire.radius);
+  enterLoader();
+  helpHold = 0.0F;
+  loader.hyd.setOilC(40.0F);
+  testWax0 = wax;
 #elif defined(RACER_TEST_DOZER)
   // Test-only build: seated in the dozer; testDozerInput() runs the passes.
   enterDozer();
@@ -698,6 +709,9 @@ void RacerGame::drawBoxYaw(const Vec4& center, float yaw, float hx, float hy,
 
 void RacerGame::enterBench() {
   atBench = true;
+  // M10: a machine in the depot bay turns the bench into its service table.
+  serviceMode = loaderInBay();
+  serviceSel = 0;
   helpVisible = true;
   helpHold = 0.0F;
   cursorX = 0.0F;
@@ -781,6 +795,7 @@ void RacerGame::tryEnterExit() {
 
   if (atBench) {
     atBench = false;
+    serviceMode = false;
     helpHold = 0.0F;
     camYaw = playerYaw;
     camPitch = 0.42F;
@@ -3376,6 +3391,18 @@ void RacerGame::updateCraft(float dt) {
   }
   const auto& click = engine->pad.getClicked();
 
+  if (atBench && serviceMode) {
+#ifdef RACER_TEST_DEPOT
+    updateService(dt, svcIn.up, svcIn.down, svcIn.act, svcIn.hold);
+    svcIn = SvcInput{};
+#else
+    if (click.Start) helpVisible = !helpVisible;
+    updateService(dt, click.DpadUp != 0, click.DpadDown != 0, click.Square != 0,
+                  engine->pad.getPressed().Square != 0);
+#endif
+    return;
+  }
+
   if (atBench) {
     const auto& move = engine->pad.getLeftJoyPad();
     const auto& look = engine->pad.getRightJoyPad();
@@ -3796,6 +3823,16 @@ static void glyphRows(char ch, unsigned char out[7]) {
       g = r;
       break;
     }
+    case '>': {
+      static const unsigned char r[7] = {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08};
+      g = r;
+      break;
+    }
+    case '-': {
+      static const unsigned char r[7] = {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+      g = r;
+      break;
+    }
     default:
       break;
   }
@@ -3955,7 +3992,21 @@ void RacerGame::drawHelp(float dt) {
   float sheetCell = sheetAdvance * 0.16F;
 
   // Top: the help sheet, or a one-line message bar.
-  if (sheet) {
+  if (atBench && serviceMode) {
+    // M10 service table: the machine's parts, the selected one marked.
+    char rowsTxt[6][28];
+    int nRows = serviceRows(rowsTxt);
+    Bar b = makeBar(nRows + (flash ? 1 : 0), sheetHalfW, sheetAdvance, sheetCell, true);
+    backing(b);
+    int row = 0;
+    if (flash) center(b, helpMsg, row++);
+    for (int i = 0; i < nRows; i++) {
+      Vec4 pen = b.mid - right * (b.halfW - 0.15F) + up * rowY(b, row++);
+      pen.w = 1.0F;
+      paint(rowsTxt[i], pen, b.advance, b.cell);
+    }
+    rules(b);
+  } else if (sheet) {
     const char* lefts[4] = {"LEFT STICK CURSOR", "HOLD SQUARE TRACE",
                             "CIRCLE COPIES 2", "L1 PUTS BACK"};
     const char* rights[4] = {"RIGHT STICK ORBITS", "DPAD UP DOWN ARM",
@@ -4099,6 +4150,12 @@ void RacerGame::loop() {
   } else if (!atBench) {
     updateOnFoot(dt);
   }
+#ifdef RACER_TEST_DEPOT
+  if (atBench) {
+    LoaderInput idle{};
+    testLoaderInput(dt, &idle);
+  }
+#endif
   if (!inCar && !inLoader && !inExcav && !inDozer) updateCraft(dt);
   // Terrain streaming: finish the chunk being filled, bring back evicted
   // edits near whoever is active.
@@ -4201,6 +4258,7 @@ void RacerGame::loop() {
   TCOST(6);
   PROF_LAP(ProfWorld);
   drawBench();
+  drawDepot();
   PROF_LAP(ProfBench);
   TCOST(7);
   drawCubes();

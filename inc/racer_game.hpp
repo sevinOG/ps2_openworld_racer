@@ -9,7 +9,8 @@
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
-    defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE)
+    defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE) || \
+    defined(RACER_TEST_DEPOT)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -246,6 +247,21 @@ class RacerGame : public Tyra::Game {
   // Triangle at its cab door gets in and out.
   WheelLoader loader;
   bool loaderCavWarned = false;
+  // M10 parts depot: a drive-in bay beside the bench; with a machine in it
+  // the bench is its service table (unlimited catalog, nothing spent).
+  Tyra::Vec4 bayPos;
+  static constexpr float kBayHalfX = 2.4F, kBayHalfZ = 3.6F;
+  bool serviceMode = false;
+  int serviceSel = 0;
+  float servicePourMl = 0.0F;
+  bool serviceFullSaid = false;
+  struct SvcInput {
+    bool up, down, act, hold;
+  } svcIn{};
+  bool loaderInBay() const;
+  void drawDepot();
+  void updateService(float dt, bool up, bool down, bool act, bool hold);
+  int serviceRows(char rows[6][28]) const;
   // Static .bss (see racer_game.cpp), not a value member: the mesh buffers
   // are ~2.4MB and used to sit in main's stack frame. Placement-new runs
   // in init(), not as a global constructor.
@@ -433,6 +449,13 @@ class RacerGame : public Tyra::Game {
   void testBuildBridges();
   long long testBridgeBoxMass();
   long long testSoilBoxMass(int cx, int cz);
+  // M10 RACER_TEST_DEPOT.
+  void testDepotScript(LoaderInput* in);
+  float testWax0 = 0.0F, dpPeakP = 0.0F, dpLiftHold0 = 0.0F, dpLast = 0.0F, dpDrift = 0.0F;
+  float dpLeakMax = 0.0F;
+  int dpRefillMl = 0, dpTankBefore = 0;
+  bool dpBookOk = true, dpCavSeen = false, dpInBay = false, dpBroken = false, dpRemovedOpen = false;
+  bool dpFixedOk = false, dpTopReached = false, dpActed = false;
   // M9 RACER_TEST_DAMAGE.
   void testDamageScript(LoaderInput* in);
   void testDamageLine(const char* tag);

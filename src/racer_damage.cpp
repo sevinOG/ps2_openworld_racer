@@ -40,7 +40,7 @@ void Damage::init() {
     float s = i == 0 ? -1.0F : 1.0F;
     hose[i] = Hose{i == 0 ? "left lift cap" : "right lift cap",
                    0.20F, 0.40F, 0.60F * s, 1.10F, 0.22F, 0.70F * s,
-                   0.0127F * 0.5F * u + 0.02F, 1.0F, HoseOk};
+                   0.0127F * 0.5F * u + 0.02F, 1.0F, HoseOk, false};
   }
   rock = Rock{};
   lastHitNs = 0.0F;
@@ -79,7 +79,7 @@ void Damage::fatigue(float dt, float capPa, float reliefPa) {
   if (r < 0.0F) r = 0.0F;
   for (int i = 0; i < kHoseN; i++) {
     Hose& h = hose[i];
-    if (h.health >= kFatigueBelow || h.health <= 0.0F) continue;
+    if (h.removed || h.health >= kFatigueBelow || h.health <= 0.0F) continue;
     h.health -= kFatigueRate * r * r * dt;
     if (h.health < 0.0F) h.health = 0.0F;
     int s = stageFor(h.health);
@@ -93,6 +93,10 @@ void Damage::fatigue(float dt, float capPa, float reliefPa) {
 float Damage::liftCapLeakCdA() const {
   float a = 0.0F;
   for (int i = 0; i < kHoseN; i++) {
+    if (hose[i].removed) {
+      a += kOpenLineCdA;
+      continue;
+    }
     switch (hose[i].stage) {
       case HoseWeep: a += kWeepCdA; break;
       case HosePinhole: a += kPinholeCdA; break;
@@ -109,6 +113,18 @@ int Damage::worstStage() const {
     if (hose[i].stage > s) s = hose[i].stage;
   }
   return s;
+}
+
+void Damage::removeHose(int i) {
+  hose[i].removed = true;
+  stageChanged = i;
+}
+
+void Damage::installHose(int i) {
+  hose[i].removed = false;
+  hose[i].health = 1.0F;
+  hose[i].stage = HoseOk;
+  stageChanged = i;
 }
 
 void Damage::dropRock(const Vec4& pos, float radiusU, float massKg) {

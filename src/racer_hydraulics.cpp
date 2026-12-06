@@ -97,11 +97,34 @@ float Hydraulics::viscosityCst(float c) {
 }
 
 void Hydraulics::init(float tireRadiusM, float ambient, float oil) {
+  // The oil books belong to the machine, not to where it is put down: a
+  // re-place (summon) keeps the tank level and what has leaked (M10).
+  const HydraulicsState keep = st;
   st = HydraulicsState{};
+  if (booksInit) {
+    st.tankMl = keep.tankMl;
+    st.leakedMl = keep.leakedMl;
+    st.refilledMl = keep.refilledMl;
+    st.leakFracMl = keep.leakFracMl;
+  }
+  booksInit = true;
   ambC = ambient;
   // Both motors in parallel: flow per metre of travel.
   kMotor = 2.0F * kMotorDispM3 * kDiffRatio / (2.0F * kPi * tireRadiusM);
   setOilC(oil);
+}
+
+int Hydraulics::refill(int ml) {
+  int room = kTankMl - st.tankMl;
+  if (ml > room) ml = room;
+  if (ml <= 0) return 0;
+  st.tankMl += ml;
+  st.refilledMl += ml;
+  // The inlet state follows the level now, not at the next step.
+  float f = static_cast<float>(st.tankMl - kTankDryMl) / static_cast<float>(kTankLowMl - kTankDryMl);
+  st.tankFill = f < 0.0F ? 0.0F : (f > 1.0F ? 1.0F : f);
+  st.cavitating = st.tankFill < 1.0F;
+  return ml;
 }
 
 void Hydraulics::setOilC(float c) {

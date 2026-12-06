@@ -20,6 +20,7 @@ struct Hose {
   float radiusU;
   float health;
   int stage;
+  bool removed;  // M10: taken off at the bench, the line is open
 };
 
 // A loose rock (sphere) falling under gravity.
@@ -46,6 +47,7 @@ class Damage {
   static constexpr float kWeepCdA = 2.0e-8F;
   static constexpr float kPinholeCdA = 3.0e-7F;
   static constexpr float kBurstCdA = 2.5e-5F;
+  static constexpr float kOpenLineCdA = 6.0e-5F;  // M10: hose off, fitting open
   // Oil film the leak leaves in the snow: mL per stained cell (0.01 m^2 x 2 mm).
   static constexpr int kStainMlPerCell = 20;
   static constexpr int kStainMax = 1024;
@@ -72,6 +74,10 @@ class Damage {
   // Combined leak area of the lift cap lines (m^2 CdA).
   float liftCapLeakCdA() const;
   int worstStage() const;
+  // M10 bench service: take a hose off (the line is open), fit a new one
+  // from the catalog (health 1, OK).
+  void removeHose(int i);
+  void installHose(int i);
   // Drop a rock (world units, kg).
   void dropRock(const Tyra::Vec4& pos, float radiusU, float massKg);
   // Step the rock against the ground and the hoses (world ends a/b each).

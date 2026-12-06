@@ -693,7 +693,10 @@ void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
            Terrain::kCellM, Terrain::kSimDiscRadius);
     testPhaseTo(0, "SETTLE");
   }
-#if defined(RACER_TEST_DAMAGE)
+#if defined(RACER_TEST_DEPOT)
+  testDepotScript(in);
+  bool done = testPhase >= 20;
+#elif defined(RACER_TEST_DAMAGE)
   testDamageScript(in);
   bool done = testPhase >= 20;
 #elif defined(RACER_TEST_LOADER)
@@ -1958,7 +1961,7 @@ void RacerGame::testDamageLine(const char* tag) {
   testSkipNext = true;
   const WheelLoader& L = loader;
   const HydraulicsState& h = L.hyd.state();
-  bool book = h.tankMl + h.leakedMl == Hydraulics::kTankMl && h.tankMl >= 0;
+  bool book = h.tankMl + h.leakedMl == Hydraulics::kTankMl + h.refilledMl && h.tankMl >= 0;
   if (!book) dmBookOk = false;
   printf("DMG %s t=%.2f lift %.4f rad work %.1f bar cap %.1f bar (load %.1f) leak %.2f L/min%s "
          "tank %d mL leaked %lld mL book %s fill %.2f%s hose L %s %.3f R %s %.3f stain %d cells "

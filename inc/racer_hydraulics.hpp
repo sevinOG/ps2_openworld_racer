@@ -61,6 +61,7 @@ struct HydraulicsState {
   bool capSink = false;      // arms on their stop, pump flow all out the leak
   int tankMl = 12000;
   long long leakedMl = 0;
+  long long refilledMl = 0;  // M10: poured in at the bench (tank + leaked = fill + refilled)
   float leakFracMl = 0.0F;
   float tankFill = 1.0F;     // pump inlet covered (1) .. dry (0)
   bool cavitating = false;
@@ -85,6 +86,8 @@ class Hydraulics {
   void step(float dt, const HydraulicsInput& in);
   const HydraulicsState& state() const { return st; }
   void setOilC(float c);
+  // M10: pour oil into the tank (whole mL, up to the fill); returns mL taken.
+  int refill(int ml);
   // Engine off / machine left: the loop relaxes and the machine stands.
   void halt() { st.speedMs = 0.0F; st.driveP = 0.0F; }
   float ambientC() const { return ambC; }
@@ -93,6 +96,7 @@ class Hydraulics {
 
  private:
   HydraulicsState st;
+  bool booksInit = false;
   float ambC = -10.0F;
   float kMotor = 0.0F;   // m^3 of motor flow per metre travelled (both motors)
   float walA = 0.0F, walB = 0.0F;
