@@ -5,6 +5,7 @@
 #include "racer_ground.hpp"
 #include "racer_dozer.hpp"
 #include "racer_skid.hpp"
+#include "racer_grader.hpp"
 #include "racer_excavator.hpp"
 #include "racer_loader.hpp"
 
@@ -12,7 +13,7 @@
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
     defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE) || \
     defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT) || defined(RACER_TEST_STREAM) || \
-    defined(RACER_TEST_SKID)
+    defined(RACER_TEST_SKID) || defined(RACER_TEST_GRADER)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -327,6 +328,21 @@ class RacerGame : public Tyra::Game {
 #ifdef RACER_TEST_SKID
   void testSkidInput(float dt, SkidInput* in);
   void testSkidReport(const char* tag);
+#endif
+  // Motor grader (plan M13b): parked behind the skid steer.
+  Grader grader;
+  bool inGrader = false;
+  Tyra::Vec4 graderDoorPoint() const;
+  bool nearGrader() const;
+  void enterGrader();
+  void exitGrader();
+  void updateInGrader(float dt);
+  void updateGraderCamera(float dt);
+  void keepGraderOutOfNearClip();
+  void drawGrader();
+#ifdef RACER_TEST_GRADER
+  void testGraderInput(float dt, GraderInput* in);
+  void testGraderReport(const char* tag);
 #endif
 #ifdef RACER_TEST_DOZER
   static constexpr int kDzSamples = 241;  // pass centre line, every 0.1 m over 24 m
