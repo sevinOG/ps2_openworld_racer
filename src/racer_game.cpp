@@ -308,6 +308,8 @@ void RacerGame::init() {
   excav.place(20.0F, -8.0F, 0.0F);
   // The dozer (M8) parks right of the loader, facing the same way.
   dozer.place(34.0F, -8.0F, 0.0F);
+  // The skid steer (M13a) parks left of the excavator, facing the same way.
+  skid.place(13.0F, -8.0F, 0.0F);
   // The dump truck (M11) parks right of the dozer, facing the same way.
   adt.place(42.0F, -8.0F, 0.0F, corners[2].tire.radius);
   loader.bed = &adt;
@@ -363,6 +365,14 @@ void RacerGame::init() {
   helpHold = 0.0F;
   loader.hyd.setOilC(40.0F);
   testWax0 = wax;
+#elif defined(RACER_TEST_SKID)
+  // Test-only build: seated in the skid steer; testSkidInput() runs the script.
+  // The pass runs on the dozer's flat ground; the dozer and truck move off it.
+  skid.place(34.0F, -8.0F, 0.0F);
+  dozer.place(52.0F, -34.0F, 0.0F);
+  adt.place(60.0F, -34.0F, 0.0F, corners[2].tire.radius);
+  enterSkid();
+  helpHold = 0.0F;
 #elif defined(RACER_TEST_DOZER)
   // Test-only build: seated in the dozer; testDozerInput() runs the passes.
   enterDozer();
@@ -796,6 +806,10 @@ void RacerGame::tryEnterExit() {
     exitDozer();
     return;
   }
+  if (inSkid) {
+    exitSkid();
+    return;
+  }
   if (inAdt) {
     exitAdt();
     return;
@@ -849,6 +863,11 @@ void RacerGame::tryEnterExit() {
 
   if (nearDozer()) {
     enterDozer();
+    return;
+  }
+
+  if (nearSkid()) {
+    enterSkid();
     return;
   }
 
@@ -1102,6 +1121,10 @@ void RacerGame::updateCamera(float dt) {
   }
   if (inDozer) {
     updateDozerCamera(dt);
+    return;
+  }
+  if (inSkid) {
+    updateSkidCamera(dt);
     return;
   }
   if (inAdt) {
@@ -1531,6 +1554,12 @@ void RacerGame::drawPlayer() {
     const DumpTruck& T = adt;
     Vec4 seat = T.cabPoint(0.85F, 0.70F, -0.45F);
     drawPenguin(seat, T.cF * 0.8F, T.cR * 0.8F, T.cU * 0.62F);
+    return;
+  }
+  if (inSkid) {
+    const SkidSteer& D = skid;
+    Vec4 seat = D.trackPoint(-0.2F, 1.40F, 0.0F);
+    drawPenguin(seat, D.tF * 0.8F, D.tR * 0.8F, D.tU * 0.62F);
     return;
   }
   if (inDozer) {
@@ -3895,7 +3924,7 @@ static int textLen(const char* s) {
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
   bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
-  bool seated = inCar || inLoader || inExcav || inDozer || inAdt;
+  bool seated = inCar || inLoader || inExcav || inDozer || inAdt || inSkid;
   if ((seated && !msgUp) || (!seated && !atBench && !nearBench() && !msgUp)) {
     return;
   }
@@ -4171,7 +4200,7 @@ void RacerGame::loop() {
   testFpCarView(dt);
 #endif
   // In the loader the right stick runs the arms, so it does not look.
-  if (!atBench && !inLoader && !inExcav && !inDozer && !inAdt) {
+  if (!atBench && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid) {
     if (firstPerson) {
       updateFirstPersonLook(dt);
     } else {
@@ -4181,7 +4210,7 @@ void RacerGame::loop() {
   tryEnterExit();
 #ifndef RACER_LOADER_TEST
   // R3 on foot: bring the wheel loader over.
-  if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt && !atBench && engine->pad.getClicked().R3) {
+  if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid && !atBench && engine->pad.getClicked().R3) {
     summonLoader();
   }
 #endif
@@ -4207,6 +4236,12 @@ void RacerGame::loop() {
     updateInDozer(dt);
     TCOST(1);
     PROF_LAP(ProfPhysics);
+  } else if (inSkid) {
+    PROF_LAP(ProfUpdate);
+    TCOST(0);
+    updateInSkid(dt);
+    TCOST(1);
+    PROF_LAP(ProfPhysics);
   } else if (inAdt) {
     PROF_LAP(ProfUpdate);
     TCOST(0);
@@ -4222,11 +4257,11 @@ void RacerGame::loop() {
     testLoaderInput(dt, &idle);
   }
 #endif
-  if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt) updateCraft(dt);
+  if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid) updateCraft(dt);
   // Terrain streaming: finish the chunk being filled, bring back evicted
   // edits near whoever is active.
   {
-    const Vec4& f = inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
+    const Vec4& f = inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
     TCOST(0);
     Terrain::service(f.x, f.z, 10.0F);
     Terrain::updateFalling(1.0F / 60.0F);
@@ -4275,7 +4310,7 @@ void RacerGame::loop() {
     // the ground uses the first-person margin.
     float margin = Tyra::PlanesClipAlgorithm::clipMargin;
     Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
-    const Vec4& f = inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
+    const Vec4& f = inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
     TCOST(3);
     ground.setEye(camPos, camLook);
 #ifdef RACER_LOADER_TEST
@@ -4335,6 +4370,7 @@ void RacerGame::loop() {
   drawLoader();
   drawExcavator();
   drawDozer();
+  drawSkid();
   drawAdt();
   TCOST(11);
   PROF_LAP(ProfCar);
@@ -4398,8 +4434,8 @@ void RacerGame::loop() {
   }
   testPrevFrameCycles = nowCycles;
   testPrevCpuCycles = cpuCycles;
-  for (int i = 0; i < 4; i++) testLoaderPrev[i] = inAdt ? adt.costCyc[i] : (inDozer ? dozer.costCyc[i] : (inExcav ? excav.costCyc[i] : loader.costCyc[i]));
-  testLoaderPrev[4] = (inExcav || inDozer) ? 0u : (inAdt ? adt.hyd.state().stepCycles : loader.hyd.state().stepCycles);
+  for (int i = 0; i < 4; i++) testLoaderPrev[i] = inSkid ? skid.costCyc[i] : inAdt ? adt.costCyc[i] : (inDozer ? dozer.costCyc[i] : (inExcav ? excav.costCyc[i] : loader.costCyc[i]));
+  testLoaderPrev[4] = (inExcav || inDozer || inSkid) ? 0u : (inAdt ? adt.hyd.state().stepCycles : loader.hyd.state().stepCycles);
   testPrevQuads = testCurQuads;
   for (int i = 0; i < 5; i++) testPrevPhase[i] = testCurPhase[i];
   for (int i = 0; i < kCostN; i++) {

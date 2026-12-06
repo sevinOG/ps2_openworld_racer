@@ -4,13 +4,15 @@
 
 #include "racer_ground.hpp"
 #include "racer_dozer.hpp"
+#include "racer_skid.hpp"
 #include "racer_excavator.hpp"
 #include "racer_loader.hpp"
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
     defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE) || \
-    defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT) || defined(RACER_TEST_STREAM)
+    defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT) || defined(RACER_TEST_STREAM) || \
+    defined(RACER_TEST_SKID)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -308,6 +310,21 @@ class RacerGame : public Tyra::Game {
   void updateDozerCamera(float dt);
   void keepDozerOutOfNearClip();
   void drawDozer();
+  // Skid steer / compact track loader (plan M13a): parked beside the dozer.
+  SkidSteer skid;
+  bool inSkid = false;
+  Tyra::Vec4 skidDoorPoint() const;
+  bool nearSkid() const;
+  void enterSkid();
+  void exitSkid();
+  void updateInSkid(float dt);
+  void updateSkidCamera(float dt);
+  void keepSkidOutOfNearClip();
+  void drawSkid();
+#ifdef RACER_TEST_SKID
+  void testSkidInput(float dt, SkidInput* in);
+  void testSkidReport(const char* tag);
+#endif
 #ifdef RACER_TEST_DOZER
   static constexpr int kDzSamples = 241;  // pass centre line, every 0.1 m over 24 m
   int dzStep = -1;
