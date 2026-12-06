@@ -6,6 +6,7 @@
 #include "racer_dozer.hpp"
 #include "racer_skid.hpp"
 #include "racer_grader.hpp"
+#include "racer_crane.hpp"
 #include "racer_excavator.hpp"
 #include "racer_loader.hpp"
 
@@ -13,7 +14,7 @@
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
     defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE) || \
     defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT) || defined(RACER_TEST_STREAM) || \
-    defined(RACER_TEST_SKID) || defined(RACER_TEST_GRADER)
+    defined(RACER_TEST_SKID) || defined(RACER_TEST_GRADER) || defined(RACER_TEST_CRANE)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -343,6 +344,23 @@ class RacerGame : public Tyra::Game {
 #ifdef RACER_TEST_GRADER
   void testGraderInput(float dt, GraderInput* in);
   void testGraderReport(const char* tag);
+#endif
+  // Crane service truck (plan M13c): parked beside the grader.
+  CraneTruck crane;
+  bool inCrane = false;
+  bool craneHookClick = false;
+  float craneTestLoadKg = 0.0F;  // extra mass the load-limiter test hangs on the hook
+  Tyra::Vec4 craneDoorPoint() const;
+  bool nearCrane() const;
+  void enterCrane();
+  void exitCrane();
+  void updateInCrane(float dt);
+  void updateCraneCamera(float dt);
+  void keepCraneOutOfNearClip();
+  void drawCrane();
+#ifdef RACER_TEST_CRANE
+  void testCraneInput(float dt, CraneInput* in);
+  void testCraneReport(const char* tag);
 #endif
 #ifdef RACER_TEST_DOZER
   static constexpr int kDzSamples = 241;  // pass centre line, every 0.1 m over 24 m

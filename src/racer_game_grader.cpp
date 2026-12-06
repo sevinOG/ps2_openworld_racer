@@ -271,7 +271,7 @@ void RacerGame::drawGrader() {
     line(TP(3.6F, 1.30F, 0.0F), t0, dark);
     line(TP(3.6F, 1.30F, 0.3F), TP(Grader::kWingF, D.wingH + 0.4F, 1.05F), dark);
   }
-  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !atBench && nearGrader()) {
+  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !inCrane && !atBench && nearGrader()) {
     Vec4 d = graderDoorPoint();
     Color hint(255.0F, 210.0F, 140.0F);
     const float r = 0.9F;

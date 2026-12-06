@@ -280,7 +280,7 @@ void RacerGame::drawSkid() {
       line(B(-0.05F, hgt, -hw + 0.15F), B(-0.05F, hgt, hw - 0.15F), lc);
     }
   }
-  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !atBench && nearSkid()) {
+  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !inCrane && !atBench && nearSkid()) {
     Vec4 d = skidDoorPoint();
     Color hint(255.0F, 210.0F, 140.0F);
     const float r = 0.9F;
