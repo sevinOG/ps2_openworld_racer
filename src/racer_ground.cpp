@@ -100,6 +100,9 @@ void GroundRenderer::init() {
       for (int b = 0; b < kFineQuads; b++) {
         fine[i].detail[a][b] = 0;
         pendingDetail[i][a][b] = 0;
+#ifdef RACER_HF
+        fine[i].hfMask[a * kFineQuads + b] = 0;
+#endif
       }
     }
   }
@@ -267,6 +270,30 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       if (s->detail[j][i] || want) detailTouched = true;
     }
   }
+#ifdef RACER_HF
+  // Corners only. The VU expands a row into a 34-vertex strip. Heights are
+  // already seam-snapped in h[][]. Colours stay in col[][]; the chain REFs
+  // that grid. Span quads are masked out, not collapsed to a point.
+  {
+    constexpr int side = kFineQuads + 1;
+    int i0 = hi0 < 0 ? 0 : hi0;
+    int i1 = hi1 > kFineQuads ? kFineQuads : hi1;
+    int j0 = hj0 < 0 ? 0 : hj0;
+    int j1 = hj1 > kFineQuads ? kFineQuads : hj1;
+    for (int j = j0; j <= j1; j++) {
+      for (int i = i0; i <= i1; i++) {
+        s->v[j * side + i] =
+            Vec4(bx + static_cast<float>(i) * d, s->h[j + 1][i + 1], bz + static_cast<float>(j) * d, 1.0F);
+      }
+    }
+    for (int j = qj0; j <= qj1; j++) {
+      for (int i = qi0; i <= qi1; i++) {
+        s->hfMask[j * kFineQuads + i] = s->detail[j][i] ? 1u : 0u;
+        quadUpdates++;
+      }
+    }
+  }
+#else
   for (int j = qj0; j <= qj1; j++) {
     for (int i = qi0; i <= qi1; i++) {
       if (s->detail[j][i]) {
@@ -304,6 +331,7 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
     Gfx::syncRange(s->v + first, n * sizeof(Vec4));
     Gfx::syncRange(s->c + first, n * sizeof(Color));
   }
+#endif
   s->chainDirty = true;
   if (detailTouched) {
     // Rebuilt later this frame or a following one, within the budget.
@@ -648,7 +676,12 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       s->valid = true;
       s->buildRow = 0;
       for (int a = 0; a < kFineQuads; a++) {
-        for (int b = 0; b < kFineQuads; b++) s->detail[a][b] = 0;
+        for (int b = 0; b < kFineQuads; b++) {
+          s->detail[a][b] = 0;
+#ifdef RACER_HF
+          s->hfMask[a * kFineQuads + b] = 0;
+#endif
+        }
       }
       s->detailQuads = 0;
       s->detailVerts = 0;
@@ -850,6 +883,52 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   gProf.noteChains(0);
 #endif
 #else
+#ifdef RACER_HF
+  // The microprogram clips. buildNearCoarse stays for the reject fallbacks.
+  // tris is short of that path by whatever near re-tessellation it would
+  // have added (nearN/3 there); fine, detail, ring and outer counts match.
+  (void)stapip;
+  int nearN = 0;
+  constexpr unsigned kGridVerts = (kFineQuads + 1) * (kFineQuads + 1);
+  static_assert(kGridVerts == 289, "VU grid is 17x17");
+  Hf::Mesh meshes[kFineSlots + kDetailBufs + 1];
+  int nMeshes = 0;
+  for (int k = 0; k < sel; k++) {
+    FineSlot* s = selS[k];
+    Hf::Mesh& fm = meshes[nMeshes++];
+    fm.chain = &s->chain;
+    fm.verts = s->v;
+    fm.colors = &s->col[0][0];
+    fm.mask = s->hfMask;
+    fm.count = kGridVerts;
+    fm.reserve = kGridVerts;
+    fm.kind = Hf::Grid;
+    fm.dirty = &s->chainDirty;
+    if (s->detailVerts > 0 && s->dbuf >= 0) {
+      DetailBuf& b = dbufs[s->dbuf];
+      Hf::Mesh& dm = meshes[nMeshes++];
+      dm.chain = &b.chain;
+      dm.verts = b.v;
+      dm.colors = b.c;
+      dm.mask = nullptr;
+      dm.count = static_cast<unsigned>(s->detailVerts);
+      dm.reserve = kDetailVerts;
+      dm.kind = Hf::Quads4;
+      dm.dirty = &b.chainDirty;
+    }
+  }
+  unsigned ringVerts = static_cast<unsigned>(base + outerN);
+  unsigned ringReserve = static_cast<unsigned>(kRingSlots * kRingSlots * 6 + kOuterVerts);
+  Hf::Mesh& rm = meshes[nMeshes++];
+  rm.chain = &ringChain;
+  rm.verts = ringTriV;
+  rm.colors = ringTriC;
+  rm.mask = nullptr;
+  rm.count = ringVerts;
+  rm.reserve = ringReserve;
+  rm.kind = Hf::Quads6;
+  rm.dirty = &ringChainDirty;
+#else
   // buildNearCoarse reads only the eye and the ring quads. A dig updates
   // fine slots (chainDirty above) and, through the apron, their neighbours;
   // it does not write ring quads. Recompute near when either input changed
@@ -912,14 +991,19 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   rb.reserve = ringReserve;
   rb.quads = false;
   rb.dirty = &ringChainDirty;
+#endif
   if (!renderer) {
     printf("ASSERT ground chain: bindCore was not called\n");
     for (;;) {
     }
   }
   Tyra::M4x4 mvp = renderer->renderer3D.getViewProj() * model;
+#ifdef RACER_HF
+  int rebuilt = Hf::send(mvp, renderer->gs.zBuffer.method, meshes, nMeshes);
+#else
   int rebuilt = Hf::sendReject(mvp, renderer->gs.zBuffer.method, batches, nBatches, progQuad,
                                progTri, maxQuad, maxTri);
+#endif
 #ifdef RACER_PROFILE
   gProf.noteChains(static_cast<unsigned>(rebuilt));
 #else

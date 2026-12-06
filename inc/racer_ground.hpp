@@ -15,6 +15,13 @@
 
 #include <tyra>
 
+// Default path is the terrain VU1 program (17x17 corners, row strips, clip).
+// RACER_HF_OFF keeps the expanded mesh and the reject program. RACER_GROUND_TRIS
+// and RACER_TYRA_DRAW keep that mesh too.
+#if !defined(RACER_TYRA_DRAW) && !defined(RACER_HF_OFF) && !defined(RACER_GROUND_TRIS)
+#define RACER_HF 1
+#endif
+
 namespace Racer {
 
 class GroundRenderer {
@@ -91,6 +98,11 @@ class GroundRenderer {
     // Span detail (undercuts, roofs, cliffs): quads flagged here are left out
     // of the height field and their cells drawn as spans instead.
     unsigned char detail[kFineQuads][kFineQuads];
+#ifdef RACER_HF
+    // One word per quad, 0 draw / 1 span-detail. The VU reads it as 64
+    // qwords (x,y,z,w = four quads). Not part of the M8 slot prefix.
+    alignas(16) unsigned int hfMask[kFineQuads * kFineQuads];
+#endif
     int detailQuads;
     int detailVerts;
     int dbuf;           // detail buffer in use, -1 none

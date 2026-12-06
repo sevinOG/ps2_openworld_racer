@@ -1,8 +1,21 @@
 #include "gfx/racer_hf.hpp"
 
+#include <new>
+#include <kernel.h>
+#include <packet2.h>
+#include <packet2_chain.h>
+#include <packet2_utils.h>
 #include <stdio.h>
 
+#include "debug/debug.hpp"
+#include "debug/tyra_prof.hpp"
 #include "gfx/racer_gfx.hpp"
+
+// Same objects the assembler emits for .name RacerHfVU1 / VU1DrawFinish.
+extern u32 RacerHfVU1_CodeStart __attribute__((section(".vudata")));
+extern u32 RacerHfVU1_CodeEnd __attribute__((section(".vudata")));
+extern u32 VU1DrawFinish_CodeStart __attribute__((section(".vudata")));
+extern u32 VU1DrawFinish_CodeEnd __attribute__((section(".vudata")));
 
 namespace Racer {
 namespace Hf {
@@ -36,6 +49,280 @@ int sendReject(const Tyra::M4x4& mvp, unsigned zMethod, Batch* batches,
     list[nlist++] = *b.chain;
   }
   if (nlist > 0) Gfx::sendFrame(mvp, zMethod, list, nlist);
+  return rebuilt;
+}
+
+// VU data layout. The microprogram uses the same numbers.
+constexpr u32 kScale = 4;
+constexpr u32 kPrimStrip = 5;
+constexpr u32 kPrimFan = 6;
+constexpr u32 kHeader = 16;
+constexpr u32 kPlanes = 20;
+constexpr u32 kTestPkt = 26;
+constexpr u32 kPos = 32;
+constexpr unsigned kGridN = 289;
+constexpr u32 kMask = 760;
+constexpr unsigned kProg = 0;
+
+struct Chain {
+  packet2_t* pkt;
+  unsigned capQw;
+  unsigned built;
+};
+
+unsigned progWords(u32* start, u32* end) {
+  unsigned count = static_cast<unsigned>(end - start) / 2;
+  if (count & 1) count++;
+  return count;
+}
+
+void syncPacket(packet2_t* packet) {
+  unsigned bytes = packet2_get_qw_count(packet) << 4;
+  if (bytes == 0) return;
+  u8* b = reinterpret_cast<u8*>(packet->base);
+  SyncDCache(b, b + bytes - 1);
+}
+
+void refUnpack(packet2_t* packet, u32 addr, void* data, unsigned qwords) {
+  auto* bytes = static_cast<unsigned char*>(data);
+  unsigned done = 0;
+  while (done < qwords) {
+    unsigned n = qwords - done;
+    if (n > 128) n = 128;
+    packet2_utils_vu_add_unpack_data(packet, addr + done,
+                                     reinterpret_cast<Tyra::Vec4*>(bytes + done * 16), n, false);
+    done += n;
+  }
+}
+
+void addHeader(packet2_t* packet, unsigned mode, unsigned count) {
+  packet2_utils_vu_open_unpack(packet, kHeader, false);
+  packet2_add_u32(packet, mode);
+  packet2_add_u32(packet, count);
+  packet2_add_u32(packet, 0);
+  packet2_add_u32(packet, 0);
+  packet2_utils_vu_close_unpack(packet);
+}
+
+void addFlush(packet2_t* packet) {
+  // Its own CNT, same shape as the frame-packet flush. A bare VIF FLUSH
+  // with no open tag is not a DMA packet.
+  packet2_chain_open_cnt(packet, 0, 0, 0);
+  packet2_vif_flush(packet, 0);
+  packet2_vif_nop(packet, 0);
+  packet2_chain_close_tag(packet);
+}
+
+void addMscal(packet2_t* packet) { packet2_utils_vu_add_start_program(packet, kProg); }
+
+void uploadProgram() {
+  static int done = 0;
+  if (done) return;
+  unsigned mine = progWords(&RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
+  unsigned finish = progWords(&VU1DrawFinish_CodeStart, &VU1DrawFinish_CodeEnd);
+  unsigned finishAt = 1000 - finish;
+  if (mine == 0 || mine >= finishAt) trap("vu program", mine, finishAt);
+  u32 qw = packet2_utils_get_packet_size_for_program(&RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
+  if (qw + 2 > 65535u) trap("vu packet", qw, 65535u);
+  packet2_t* pkt = packet2_create(static_cast<u16>(qw + 2), P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+  if (!pkt) trap("vu alloc", qw, 0);
+  packet2_vif_add_micro_program(pkt, kProg, &RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
+  packet2_utils_vu_add_end_tag(pkt);
+  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+  dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, true);
+  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+  packet2_free(pkt);
+  done = 1;
+}
+
+unsigned qwordBudget(Kind kind, unsigned reserve) {
+  unsigned pkg = kind == Quads4 ? 128u : (kind == Quads6 ? 120u : reserve);
+  if (pkg == 0) pkg = 1;
+  unsigned pkgs = (reserve + pkg - 1) / pkg;
+  if (pkgs < 1) pkgs = 1;
+  unsigned qw = pkgs * 16u + 16u;
+  if (qw > 65535u) trap("packet qwords", qw, 65535u);
+  return qw;
+}
+
+void fillGrid(packet2_t* packet, Mesh& m) {
+  if (m.count != kGridN) trap("grid count", m.count, kGridN);
+  if (!m.mask) trap("grid mask", 0, 1);
+  // Flush before the unpacks so a previous chain's program is done
+  // before those addresses are overwritten.
+  addFlush(packet);
+  addHeader(packet, Grid, kGridN);
+  refUnpack(packet, kMask, const_cast<unsigned int*>(m.mask), 64);
+  refUnpack(packet, kPos, m.verts, kGridN);
+  refUnpack(packet, kPos + kGridN, m.colors, kGridN);
+  addMscal(packet);
+}
+
+void fillQuads(packet2_t* packet, Mesh& m) {
+  unsigned stride = m.kind == Quads4 ? 4u : 6u;
+  unsigned pkg = m.kind == Quads4 ? 128u : 120u;
+  if (stride == 0 || (m.count % stride) != 0) trap("quad count", m.count, stride);
+  unsigned done = 0;
+  auto* verts = reinterpret_cast<unsigned char*>(m.verts);
+  auto* colors = reinterpret_cast<unsigned char*>(m.colors);
+  while (done < m.count) {
+    unsigned n = pkg;
+    if (done + n > m.count) n = m.count - done;
+    addFlush(packet);
+    addHeader(packet, static_cast<unsigned>(m.kind), n);
+    refUnpack(packet, kPos, verts + done * 16, n);
+    refUnpack(packet, kPos + n, colors + done * 16, n);
+    addMscal(packet);
+    done += n;
+  }
+}
+
+void fillChain(packet2_t* packet, Mesh& m) {
+  if (m.kind == Grid) fillGrid(packet, m);
+  else fillQuads(packet, m);
+  packet2_chain_ret(packet, 0, 0);
+  packet2_vif_nop(packet, 0);
+  packet2_vif_nop(packet, 0);
+  packet2_chain_close_tag(packet);
+}
+
+Chain* asChain(void* slot) { return static_cast<Chain*>(slot); }
+
+int updateChain(Mesh& m) {
+  if (m.count == 0 || m.reserve == 0) return 0;
+  bool dirty = m.dirty ? *m.dirty : true;
+  Chain* c = asChain(*m.chain);
+  if (!dirty && c && c->pkt && c->built == m.count) return 0;
+  if ((reinterpret_cast<u32>(m.verts) & 15) != 0 || (reinterpret_cast<u32>(m.colors) & 15) != 0)
+    trap("align", 0, 16);
+  if (m.mask && (reinterpret_cast<u32>(m.mask) & 15) != 0) trap("mask align", 0, 16);
+  if (m.count > m.reserve) trap("count", m.count, m.reserve);
+  Gfx::syncRange(m.verts, m.count * sizeof(Tyra::Vec4));
+  Gfx::syncRange(m.colors, m.count * sizeof(Tyra::Color));
+  if (m.mask) Gfx::syncRange(m.mask, 256u * sizeof(unsigned int));
+  unsigned cap = qwordBudget(m.kind, m.reserve);
+  if (!c) {
+    c = new Chain();
+    c->pkt = nullptr;
+    c->capQw = 0;
+    c->built = 0;
+    *m.chain = c;
+  }
+  if (!c->pkt || c->capQw < cap) {
+    if (c->pkt) packet2_free(c->pkt);
+    c->pkt = packet2_create(static_cast<u16>(cap), P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+    c->capQw = cap;
+    if (!c->pkt) trap("alloc", cap, 0);
+  } else {
+    packet2_reset(c->pkt, false);
+  }
+  fillChain(c->pkt, m);
+  c->built = m.count;
+  unsigned used = packet2_get_qw_count(c->pkt);
+  if (used > c->capQw) trap("overflow", used, c->capQw);
+  syncPacket(c->pkt);
+  return 1;
+}
+
+void addPrim(packet2_t* packet, u32 addr, u32 hi) {
+  packet2_utils_vu_open_unpack(packet, addr, false);
+  packet2_add_u32(packet, 0x8000);      // nloop 0, EOP
+  packet2_add_u32(packet, hi);          // PRE, PRIM, nreg
+  packet2_add_u32(packet, 0x51);        // RGBAQ, XYZ2
+  packet2_add_u32(packet, 0);
+  packet2_utils_vu_close_unpack(packet);
+}
+
+void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChains,
+               unsigned* chainBytes) {
+  static packet2_t* frame = nullptr;
+  if (!frame) frame = packet2_create(160, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+  if (!frame) trap("frame alloc", 0, 160);
+  packet2_reset(frame, false);
+
+  packet2_utils_vu_open_unpack(frame, 0, false);
+  const float* mat = reinterpret_cast<const float*>(mvp.data);
+  for (int i = 0; i < 16; i++) packet2_add_float(frame, mat[i]);
+  packet2_utils_vu_close_unpack(frame);
+
+  packet2_utils_vu_open_unpack(frame, kScale, false);
+  packet2_add_float(frame, 2048.0F);
+  packet2_add_float(frame, 2048.0F);
+  packet2_add_float(frame, static_cast<float>(0xFFFFFF) / 32.0F);
+  packet2_add_float(frame, 0.0F);
+  packet2_utils_vu_close_unpack(frame);
+
+  // PRIM_TRIANGLE_STRIP = 4, PRIM_TRIANGLE_FAN = 5, IIP gouraud. EOP set.
+  // The VU adds the vertex count into the low word.
+  addPrim(frame, kPrimStrip, 0x20064000);
+  addPrim(frame, kPrimFan, 0x2006C000);
+
+  const float planes[6][4] = {
+      {-1, 0, 0, 1}, {1, 0, 0, 1}, {0, -1, 0, 1}, {0, 1, 0, 1}, {0, 0, -1, 1}, {0, 0, 1, 1},
+  };
+  packet2_utils_vu_open_unpack(frame, kPlanes, false);
+  for (int p = 0; p < 6; p++) {
+    for (int k = 0; k < 4; k++) packet2_add_float(frame, planes[p][k]);
+  }
+  packet2_utils_vu_close_unpack(frame);
+
+  // A+D giftag (nloop 1, EOP, nreg 1, REG_AD) then the same TEST the
+  // reject path uploads. ZTST is the GS method, GEQUAL.
+  packet2_utils_vu_open_unpack(frame, kTestPkt, false);
+  packet2_add_u32(frame, 0x8001);
+  packet2_add_u32(frame, 0x10000000);
+  packet2_add_u32(frame, 0x0E);
+  packet2_add_u32(frame, 0);
+  packet2_add_2x_s64(frame,
+                     GS_SET_TEST(DRAW_ENABLE, ATEST_METHOD_NOTEQUAL, 0x00, ATEST_KEEP_FRAMEBUFFER,
+                                 DRAW_DISABLE, DRAW_DISABLE, DRAW_ENABLE, zMethod),
+                     GS_REG_TEST);
+  packet2_utils_vu_close_unpack(frame);
+
+  unsigned bytes = 0;
+  for (int i = 0; i < nChains; i++) {
+    Chain* c = asChain(chains[i]);
+    if (!c || !c->pkt) trap("missing", static_cast<unsigned>(i), static_cast<unsigned>(nChains));
+    bytes += packet2_get_qw_count(c->pkt) << 4;
+    packet2_chain_call(frame, c->pkt->base, 0, 0, 0);
+    packet2_vif_nop(frame, 0);
+    packet2_vif_nop(frame, 0);
+    packet2_chain_close_tag(frame);
+  }
+  packet2_chain_open_cnt(frame, 0, 0, 0);
+  packet2_vif_flush(frame, 0);
+  packet2_vif_nop(frame, 0);
+  packet2_chain_close_tag(frame);
+  packet2_utils_vu_add_end_tag(frame);
+
+  unsigned used = packet2_get_qw_count(frame);
+  if (used > 160) trap("frame", used, 160);
+  syncPacket(frame);
+  *chainBytes = bytes + (used << 4);
+  tyra_prof_wait_vif1();
+  dma_channel_send_packet2(frame, DMA_CHANNEL_VIF1, true);
+  TYRA_PROF_KICK(*chainBytes);
+  TYRA_PROF_RENDER_FLUSH();
+}
+
+int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
+  if (nMeshes < 0 || nMeshes > 24) trap("meshes", static_cast<unsigned>(nMeshes), 24);
+  uploadProgram();
+  void* list[24];
+  int nlist = 0;
+  int rebuilt = 0;
+  for (int i = 0; i < nMeshes; i++) {
+    Mesh& m = meshes[i];
+    if (m.count == 0) continue;
+    rebuilt += updateChain(m);
+    if (m.dirty) *m.dirty = false;
+    if (nlist >= 24) trap("list", static_cast<unsigned>(nlist), 24);
+    list[nlist++] = *m.chain;
+  }
+  if (nlist > 0) {
+    unsigned bytes = 0;
+    sendFrame(mvp, zMethod, list, nlist, &bytes);
+  }
   return rebuilt;
 }
 
