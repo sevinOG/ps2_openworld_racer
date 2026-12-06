@@ -2,6 +2,9 @@
 
 #include <math.h>
 
+#include "debug/tyra_prof.hpp"
+#include "gfx/racer_gfx.hpp"
+#include "racer_profile.hpp"
 #include "racer_terrain.hpp"
 
 namespace Racer {
@@ -82,11 +85,17 @@ void GroundRenderer::init() {
     fine[i].detailStale = false;
     fine[i].staleSince = 0;
     fine[i].dbuf = -1;
+    fine[i].chainDirty = false;
+    fine[i].chain = nullptr;
     for (int a = 0; a < kFineQuads; a++) {
       for (int b = 0; b < kFineQuads; b++) fine[i].detail[a][b] = 0;
     }
   }
-  for (int i = 0; i < kDetailBufs; i++) dbufs[i].owner = nullptr;
+  for (int i = 0; i < kDetailBufs; i++) {
+    dbufs[i].owner = nullptr;
+    dbufs[i].chain = nullptr;
+    dbufs[i].chainDirty = false;
+  }
   for (int j = 0; j < kRingCache; j++) {
     for (int i = 0; i < kRingCache; i++) {
       ringKeyX[j][i] = 0x7fffffff;
@@ -274,12 +283,28 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       quadUpdates++;
     }
   }
+  // REF DMA reads RAM. Write back the rows this edit stored. Not FlushCache.
+  if (qj0 <= qj1) {
+    unsigned first = static_cast<unsigned>(qj0 * kFineQuads * kQV);
+    unsigned last = static_cast<unsigned>((qj1 + 1) * kFineQuads * kQV);
+    if (last > static_cast<unsigned>(kFineVerts)) last = kFineVerts;
+    unsigned n = last - first;
+    Gfx::syncRange(s->v + first, n * sizeof(Vec4));
+    Gfx::syncRange(s->c + first, n * sizeof(Color));
+  }
+  s->chainDirty = true;
   if (detailTouched) {
     // Rebuilt later this frame or a following one, within the budget.
     if (!s->detailStale) s->staleSince = frame;
     s->detailStale = true;
     // A buffer just taken over still holds another patch's spans.
-    if (s->dbuf != dbuf0) s->detailVerts = 0;
+    // Drop the count so this frame does not draw them, and mark the
+    // chain so the next fill cannot reuse the previous owner's tags
+    // (same vertex count, different mesh).
+    if (s->dbuf != dbuf0) {
+      s->detailVerts = 0;
+      if (s->dbuf >= 0) dbufs[s->dbuf].chainDirty = true;
+    }
   }
   phase[3] += cyc() - t3;
 }
@@ -329,6 +354,8 @@ bool GroundRenderer::acquireDetail(FineSlot* s) {
     // Free, or held by a slot that no longer needs it or is not drawn.
     if (!o || o->dbuf != i || o->detailQuads <= 0 || !o->valid) {
       if (o && o->dbuf == i) o->dbuf = -1;
+      // The next fill replaces whatever this chain REFs.
+      dbufs[i].chainDirty = true;
       dbufs[i].owner = s;
       s->dbuf = i;
       return true;
@@ -340,7 +367,10 @@ bool GroundRenderer::acquireDetail(FineSlot* s) {
 void GroundRenderer::buildDetail(FineSlot* s) {
   s->detailVerts = 0;
   if (s->detailQuads <= 0) {
-    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) {
+      dbufs[s->dbuf].chainDirty = true;
+      dbufs[s->dbuf].owner = nullptr;
+    }
     s->dbuf = -1;
     return;
   }
@@ -353,6 +383,12 @@ void GroundRenderer::buildDetail(FineSlot* s) {
       }
     }
   }
+  // The 2 ms budget below times this function. SyncDCache of the span
+  // buffer (up to 6144 qwords, twice) was inside that window, so a dig
+  // rebuilt one slot a frame where package B rebuilt several and the
+  // tris counter stayed low after the edit. chainUpdate writebacks the
+  // same bytes before the REF DMA, on the frame the chain is rebuilt.
+  dbufs[s->dbuf].chainDirty = true;
 }
 
 namespace {
@@ -489,6 +525,12 @@ void GroundRenderer::buildSlice(FineSlot* s) {
 }
 
 void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focusZ) {
+#ifndef RACER_TYRA_DRAW
+  // Last frame's chain REFs these arrays. usePipeline has usually already
+  // drained VIF1; this is the fence so a dig's stores cannot land in a
+  // buffer the DMAC is still reading. An idle channel returns immediately.
+  tyra_prof_wait_vif1();
+#endif
   frame++;
   gDetailDropped = 0;
   tris = 0;
@@ -564,7 +606,11 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       s->detailQuads = 0;
       s->detailVerts = 0;
       s->detailStale = false;
-      if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+      s->chainDirty = true;
+      if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) {
+        dbufs[s->dbuf].chainDirty = true;
+        dbufs[s->dbuf].owner = nullptr;
+      }
       s->dbuf = -1;
       s->used = frame;
       newBuilt = true;
@@ -596,6 +642,9 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     bool dirty = Terrain::takeChunkDirty(s->cx, s->cz, box);
     {
       // A neighbour patch came or went: only that edge's band re-snaps.
+      // updateSlot marks the fine chain dirty, and the detail chain when
+      // the band overlaps a span quad. An apron edit arrives as `dirty`
+      // (Terrain::markDirty fans the cell into the neighbour chunk).
       int changed = mask ^ s->mask;
       s->mask = mask;
       if (dirty) updateSlot(s, box, false);
@@ -630,23 +679,30 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     detailHeld = false;
     phase[4] += cyc() - tb;
   }
-  // One submission for the whole ground draw. render() queues; the
-  // 128-qword packet still sends every 8 qbuffers inside cull().
+  // RACER_TYRA_DRAW keeps package B: one deferred StaPip submission.
+  // The default path records the same triangles here and sends cached
+  // chains after the ring is up to date.
+#ifdef RACER_TYRA_DRAW
   stapip->core.setDeferFlush(true);
+#endif
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
+#ifdef RACER_TYRA_DRAW
     bag.vertices = s->v;
     colorBag.many = s->c;
     colorBag.single = nullptr;
     bag.count = kFineVerts;
     bag.info = &quadInfo;
     stapip->core.render(&bag);
+#endif
     tris += kFineVerts / kQV * 2;
     if (s->detailVerts > 0 && s->dbuf >= 0) {
+#ifdef RACER_TYRA_DRAW
       bag.vertices = dbufs[s->dbuf].v;
       colorBag.many = dbufs[s->dbuf].c;
       bag.count = static_cast<u32>(s->detailVerts);
       stapip->core.render(&bag);
+#endif
       tris += s->detailVerts / kQV * 2;
       detailTris += s->detailVerts / kQV * 2;
       detailQuadsDrawn += s->detailQuads;
@@ -711,6 +767,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 #ifndef RACER_NO_OUTER_LOD
   if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
 #endif
+#ifdef RACER_TYRA_DRAW
+  // The pre-chain path: one deferred StaPip submission per frame.
   int nearN = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
   bag.info = &info;
   bag.vertices = ringTriV;
@@ -718,10 +776,77 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   colorBag.single = nullptr;
   bag.count = static_cast<u32>(base + outerN + nearN);
   stapip->core.render(&bag);
-  // Tail of the fine patches, detail buffers and the ring. Clears defer
-  // so the car and the cubes flush on their own render() calls.
   stapip->core.endRender();
   tris += ringLive * 2 + outerN / 3 + nearN / 3;
+#ifdef RACER_PROFILE
+  gProf.noteChains(0);
+#endif
+#else
+  // buildNearCoarse reads only the eye and the ring quads. A dig updates
+  // fine slots (chainDirty above) and, through the apron, their neighbours;
+  // it does not write ring quads. Recompute near when either input changed
+  // so nearN in the tris counter matches the every-frame call on the
+  // StaPip path. A still camera with a clean ring keeps the cached count
+  // and does not rebuild the ring chain.
+  bool eyeMoved = !chainEyeValid || eyePos.x != chainEye.x || eyePos.y != chainEye.y ||
+                  eyePos.z != chainEye.z || eyeLook.x != chainLook.x ||
+                  eyeLook.y != chainLook.y || eyeLook.z != chainLook.z;
+  if (ringChainDirty || eyeMoved) {
+    nearCount = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
+    ringChainDirty = true;
+    chainEye = eyePos;
+    chainLook = eyeLook;
+    chainEyeValid = true;
+  }
+  int nearN = nearCount;
+  const bool quads = kQV == 4;
+  bag.info = quads ? &quadInfo : &info;
+  colorBag.single = nullptr;
+  colorBag.many = fine[0].c;
+  unsigned maxQuad = stapip->core.getMaxVertCountByBag(&bag);
+  bag.info = &info;
+  colorBag.many = ringTriC;
+  unsigned maxTri = stapip->core.getMaxVertCountByBag(&bag);
+  unsigned progQuad = Gfx::cullProgram(true);
+  unsigned progTri = Gfx::cullProgram(false);
+  void* list[kFineSlots + kDetailBufs + 1];
+  int nlist = 0;
+  int rebuilt = 0;
+  for (int k = 0; k < sel; k++) {
+    FineSlot* s = selS[k];
+    rebuilt += Gfx::chainUpdate(&s->chain, s->v, s->c, kFineVerts, kFineVerts, quads,
+                                quads ? progQuad : progTri, quads ? maxQuad : maxTri,
+                                s->chainDirty);
+    s->chainDirty = false;
+    list[nlist++] = s->chain;
+    if (s->detailVerts > 0 && s->dbuf >= 0) {
+      DetailBuf& b = dbufs[s->dbuf];
+      rebuilt += Gfx::chainUpdate(&b.chain, b.v, b.c,
+                                  static_cast<unsigned>(s->detailVerts), kDetailVerts,
+                                  quads, quads ? progQuad : progTri,
+                                  quads ? maxQuad : maxTri, b.chainDirty);
+      b.chainDirty = false;
+      list[nlist++] = b.chain;
+    }
+  }
+  unsigned ringVerts = static_cast<unsigned>(base + outerN + nearN);
+  unsigned ringReserve = static_cast<unsigned>(kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax);
+  rebuilt += Gfx::chainUpdate(&ringChain, ringTriV, ringTriC, ringVerts, ringReserve, false,
+                              progTri, maxTri, ringChainDirty);
+  ringChainDirty = false;
+  list[nlist++] = ringChain;
+  if (!renderer) {
+    printf("ASSERT ground chain: bindCore was not called\n");
+    for (;;) {
+    }
+  }
+  Tyra::M4x4 mvp = renderer->renderer3D.getViewProj() * model;
+  Gfx::sendFrame(mvp, renderer->gs.zBuffer.method, list, nlist);
+#ifdef RACER_PROFILE
+  gProf.noteChains(static_cast<unsigned>(rebuilt));
+#endif
+  tris += ringLive * 2 + outerN / 3 + nearN / 3;
+#endif
   detailDropped = gDetailDropped;
 }
 
@@ -797,6 +922,11 @@ void GroundRenderer::buildOuter(int fcx, int fcz) {
     }
   }
   outerN = n;
+  if (n > 0) {
+    Gfx::syncRange(v, static_cast<unsigned>(n) * sizeof(Vec4));
+    Gfx::syncRange(c, static_cast<unsigned>(n) * sizeof(Color));
+  }
+  ringChainDirty = true;
 }
 
 int GroundRenderer::buildNearCoarse(Vec4* nearV, Color* nearC) {
@@ -874,6 +1004,10 @@ int GroundRenderer::buildNearCoarse(Vec4* nearV, Color* nearC) {
       }
     }
   }
+  if (n > 0) {
+    Gfx::syncRange(nearV, static_cast<unsigned>(n) * sizeof(Vec4));
+    Gfx::syncRange(nearC, static_cast<unsigned>(n) * sizeof(Color));
+  }
   return n;
 }
 
@@ -890,7 +1024,8 @@ char GroundRenderer::debugChunk(int cx, int cz) const {
 }
 
 void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
-  int k = (sj * kRingSlots + si) * 6;
+  int k0 = (sj * kRingSlots + si) * 6;
+  int k = k0;
   if (ringQMode[sj][si] == 1) ringLive--;
   ringQX[sj][si] = cx;
   ringQZ[sj][si] = cz;
@@ -901,6 +1036,8 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
     // Degenerate: every vertex on one point, nothing reaches the GS.
     Vec4 p(xa, -1000.0F, za);
     for (int q = 0; q < 6; q++) ringTriV[k + q] = p;
+    Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
+    ringChainDirty = true;
     return;
   }
   ringLive++;
@@ -918,6 +1055,9 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringTriV[k] = p00; ringTriC[k++] = a00;
   ringTriV[k] = p11; ringTriC[k++] = a11;
   ringTriV[k] = p01; ringTriC[k++] = a01;
+  Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
+  Gfx::syncRange(&ringTriC[k0], 6 * sizeof(Color));
+  ringChainDirty = true;
 }
 
 }  // namespace Racer
