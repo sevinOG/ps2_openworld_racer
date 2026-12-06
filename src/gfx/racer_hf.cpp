@@ -1,4 +1,4 @@
-#include "gfx/racer_hf.hpp"
+#include "racer_hf.hpp"
 
 #include <new>
 #include <kernel.h>
@@ -9,7 +9,7 @@
 
 #include "debug/debug.hpp"
 #include "debug/tyra_prof.hpp"
-#include "gfx/racer_gfx.hpp"
+#include "racer_gfx.hpp"
 
 // Same objects the assembler emits for .name RacerHfVU1 / VU1DrawFinish.
 extern u32 RacerHfVU1_CodeStart __attribute__((section(".vudata")));
