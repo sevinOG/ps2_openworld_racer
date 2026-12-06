@@ -1017,12 +1017,12 @@ long long snowMassBaseG() {
   return g;
 }
 
-int pack(int ix, int iz, unsigned short dens) {
+int pack(int ix, int iz, unsigned short dens, unsigned short minStep) {
   Column probe;
   columnAt(ix, iz, &probe);
   if (probe.n == 0) return 0;
   const Span& pt = probe.s[probe.n - 1];
-  if (pt.mat != MatSnow || pt.dens >= dens) return 0;
+  if (pt.mat != MatSnow || pt.dens + minStep > dens) return 0;
   Column* c = editColumn(ix, iz);
   if (!c) return 0;
   Span& sp = c->s[c->n - 1];

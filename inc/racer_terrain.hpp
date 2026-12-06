@@ -181,7 +181,9 @@ int lostG();  // grams that could be placed nowhere (should stay 0)
 
 // Compact the top snow span of a cell to `dens` (tires): same mass,
 // thinner. Returns the sinkage in milli-units (0 if already that dense).
-int pack(int ix, int iz, unsigned short dens);
+// Packs the top snow span to dens if that is at least minStep denser
+// (minStep > 1 lets compaction saturate instead of creeping).
+int pack(int ix, int iz, unsigned short dens, unsigned short minStep = 1);
 
 // Chunk streaming. service() runs once a frame: it fills the pending chunk
 // a slice at a time and brings evicted chunks within `restoreR` of the

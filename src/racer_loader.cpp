@@ -211,7 +211,20 @@ void WheelLoader::stepBody(float dt) {
   // Ground under the tires, read once a frame (they move < 5 cm a frame).
   buildPose(0.0F);
   float gH[4];
-  for (int w = 0; w < 4; w++) gH[w] = Terrain::heightAt(wheel[w].x, wheel[w].z);
+  bool parked = fabsf(speed) < 1e-3F && fabsf(swash) < 0.01F;
+  if (!parked) {
+    contactHeld = false;
+  } else if (!contactHeld) {
+    for (int w = 0; w < 4; w++) {
+      contactX[w] = wheel[w].x;
+      contactZ[w] = wheel[w].z;
+    }
+    contactHeld = true;
+  }
+  for (int w = 0; w < 4; w++) {
+    gH[w] = contactHeld ? Terrain::heightAt(contactX[w], contactZ[w])
+                        : Terrain::heightAt(wheel[w].x, wheel[w].z);
+  }
   // A jump in the ground under the tires (chunks evicted and regenerated,
   // a test rebuilding the ground) is not a bump to bounce off: re-seat the
   // body on the new ground.
@@ -229,7 +242,9 @@ void WheelLoader::stepBody(float dt) {
     }
   }
   const float h = dt / static_cast<float>(kSub);
-  const float trac = hyd.state().tractionN;
+  // Braked and parked, whatever pressure is left in the drive loop pushes
+  // against the brake, not the ground: no traction torque on the body.
+  const float trac = parked ? 0.0F : hyd.state().tractionN;
   // The lip only pushes back as hard as the machine pushes on it: the dig
   // resistance is the most the face can take, the drive sets what it gets.
   float lipN = trac - rollResistN;
@@ -305,6 +320,7 @@ void WheelLoader::stepBody(float dt) {
 }
 
 void WheelLoader::settleBody() {
+  contactHeld = false;
   // Start from the tires just touching, then let it settle (2 s).
   buildPose(0.0F);
   float g = 0.0F;
@@ -498,6 +514,7 @@ void WheelLoader::grade() {
 // wide, 0.3 m long) compacts the top snow span to kPackDens, same mass,
 // so the machine settles into its own ruts.
 void WheelLoader::packUnderWheels() {
+  packSinkMilli = 0;
   for (int w = 0; w < 4; w++) {
     // M6: the snow packs until it carries the tire's pressure (load over a
     // ~0.3 x 0.3 m patch): rho = 150 + 400 p / (p + 60 kPa), so a loaded
@@ -517,7 +534,9 @@ void WheelLoader::packUnderWheels() {
         // Only where the ground is already stored (prefetch keeps it so
         // around the machine), so packing never forces a chunk fill.
         if (!Terrain::chunkEdited(ix, iz)) continue;
-        Terrain::pack(ix, iz, dens);
+        // Saturating: a parked machine whose load wobbles by a few newtons
+        // does not keep packing (and sinking) a kg/m^3 at a time.
+        packSinkMilli += Terrain::pack(ix, iz, dens, 8);
       }
     }
   }

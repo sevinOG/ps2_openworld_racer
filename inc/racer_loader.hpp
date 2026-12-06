@@ -108,6 +108,12 @@ class WheelLoader {
   float roll = 0.0F, rollRate = 0.0F;
   float axleRoll = 0.0F;
   float wheelLoadN[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  int packSinkMilli = 0;
+  // Parked with the brake on, the tire patches do not slide: the ground is
+  // read where they stopped, not where a pitching body would put them.
+  bool contactHeld = false;
+  float contactX[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float contactZ[4] = {0.0F, 0.0F, 0.0F, 0.0F};       // tire packing this frame (sinkage, milli-units, all cells)
   Tyra::Vec4 lip;         // bucket lip centre
   Tyra::Vec4 lipPrev;
   bool lipPrevValid = false;

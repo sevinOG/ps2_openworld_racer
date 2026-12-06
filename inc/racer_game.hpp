@@ -204,7 +204,8 @@ class RacerGame : public Tyra::Game {
   void poseCorners(const Tyra::Vec4& origin, const Tyra::Vec4& right,
                    const Tyra::Vec4& up, const Tyra::Vec4& fwd);
   void drawCornerWheelOnly(int i, const Tyra::Vec4& right);
-  static constexpr float kCarDetailDist = 11.0F;  // units: past this a parked ute drops its linkages
+  static constexpr float kCarDetailDist = 11.0F;  // units: past this a parked ute drops drivetrain and arms
+  static constexpr float kCarMidDist = 22.0F;     // units: past this only body and wheels
   void drawCorner(int i, const Tyra::Vec4& origin, const Tyra::Vec4& right,
                   const Tyra::Vec4& up, const Tyra::Vec4& fwd);
   void drawShock(const Tyra::Vec4& top, const Tyra::Vec4& eye,
@@ -332,6 +333,9 @@ class RacerGame : public Tyra::Game {
   int testRutN = 0;
   float testSink0 = 0.0F;
   unsigned int testLoaderPrev[5] = {0, 0, 0, 0, 0};
+  float testStillTilt0 = 0.0F, testStillAxle0 = 0.0F, testStillAxleD = 0.0F;
+  int testStillRelaxFrames = 0;
+  int testStillPackMilli = 0;
   int testStillFlips = 0;
   int testStillSign[2] = {0, 0};
   float testStillSpeed = 0.0F, testStillLift0 = 0.0F, testStillLiftD = 0.0F;

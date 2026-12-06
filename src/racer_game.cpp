@@ -2648,18 +2648,24 @@ void RacerGame::drawCar() {
 
   if (!hideBody) drawUteBody(origin, right, up, fwd);
 
-  // Parked and well away from the camera: the drivetrain, the mounted arms
-  // and the corner linkages are a few pixels under the body, so only the
-  // body and wheels are drawn (about half the lines).
-  bool far = false;
+  // Parked and away from the camera: past kCarMidDist only the body and
+  // wheels are drawn; between kCarDetailDist and kCarMidDist the corner
+  // suspension stays (it reads at that range) but the drivetrain and the
+  // mounted arms under the body are dropped.
+  int lod = 0;
   if (!inCar) {
     Vec4 d = carPos - camPos;
-    far = d.x * d.x + d.y * d.y + d.z * d.z > kCarDetailDist * kCarDetailDist;
+    float d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+    if (d2 > kCarMidDist * kCarMidDist) lod = 2;
+    else if (d2 > kCarDetailDist * kCarDetailDist) lod = 1;
   }
   // Hubs, arms, shocks and wheels all come from one solved pose per corner.
   poseCorners(origin, right, up, fwd);
-  if (far) {
+  if (lod == 2) {
     for (int i = 0; i < 4; i++) drawCornerWheelOnly(i, right);
+    PROF_LAP(ProfCar);
+  } else if (lod == 1) {
+    for (int i = 0; i < 4; i++) drawCorner(i, origin, right, up, fwd);
     PROF_LAP(ProfCar);
   } else {
     for (int i = 0; i < 4; i++) drawCorner(i, origin, right, up, fwd);

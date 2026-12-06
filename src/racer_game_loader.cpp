@@ -1444,15 +1444,7 @@ void RacerGame::testDumpScript(LoaderInput* in) {
         testBridgeOdd = !testBridgeOdd;
         int m = -1;
         if (testBridgeOdd) {
-          unsigned int c0;
-          asm volatile("mfc0 %0, $9" : "=r"(c0));
           m = Terrain::relax(rx0, rz0, rx1, rz1, 1, testBridgeBox);
-          unsigned int c1;
-          asm volatile("mfc0 %0, $9" : "=r"(c1));
-          float ms = static_cast<float>(c1 - c0) * 1000.0F / kEeHzL;
-          if (ms > 3.0F)
-            printf("BRIDGE RELAX %.2fms box %dx%d moved %dg valid %d t=%.2f\n", ms, rx1 - rx0 + 1,
-                   rz1 - rz0 + 1, m, testBridgeBoxValid ? 1 : 0, testBridgeRelaxT);
           testBridgeBoxValid = m > 0;
           testBridgeRelaxG += m;
           ground.holdDetail();
@@ -1616,8 +1608,13 @@ void RacerGame::testStillSample(bool start) {
     testStillRate = 0.0F;
     testStillSpeed = 0.0F;
     testStillFlips = 0;
+    testStillRelaxFrames = 0;
+    testStillPackMilli = 0;
     testStillSign[0] = testStillSign[1] = 0;
     testStillLift0 = L.lift;
+    testStillTilt0 = L.tilt;
+    testStillAxle0 = L.axleRoll;
+    testStillAxleD = 0.0F;
     testStillLiftD = 0.0F;
     return;
   }
@@ -1630,6 +1627,8 @@ void RacerGame::testStillSample(bool start) {
   if (fabsf(L.rollRate) > r) r = fabsf(L.rollRate);
   if (fabsf(L.bodyVy) > r) r = fabsf(L.bodyVy);
   if (r > testStillRate) testStillRate = r;
+  if (L.relaxFrames > 0) testStillRelaxFrames++;
+  testStillPackMilli += L.packSinkMilli;
   if (fabsf(L.speed) > testStillSpeed) testStillSpeed = fabsf(L.speed);
   // Jitter is the body rocking back and forth: count reversals of the
   // pitch or roll rate that are bigger than numerical noise.
@@ -1642,17 +1641,19 @@ void RacerGame::testStillSample(bool start) {
     }
   }
   if (fabsf(L.lift - testStillLift0) > testStillLiftD) testStillLiftD = fabsf(L.lift - testStillLift0);
+  if (fabsf(L.tilt - testStillTilt0) > testStillLiftD) testStillLiftD = fabsf(L.tilt - testStillTilt0);
+  if (fabsf(L.axleRoll - testStillAxle0) > testStillAxleD) testStillAxleD = fabsf(L.axleRoll - testStillAxle0);
   testStillN++;
 }
 
 void RacerGame::testStillReport(const char* tag) {
   printf("STILL %s over %d frames: pitch %.3f..%.3f deg (span %.4f), roll %.3f..%.3f deg (span %.4f), "
-         "height span %.5f m, max rate %.5f (rad/s or m/s), speed max %.4f u/s, arms moved %.5f rad, rate reversals %d -> %s\n",
+         "height span %.5f m, max rate %.5f (rad/s or m/s), speed max %.4f u/s, arms moved %.5f rad, rear axle moved %.5f rad, rate reversals %d, slump-active frames %d, tire packing %d milli-units -> %s\n",
          tag, testStillN, testStillMin[0] * 57.2958F, testStillMax[0] * 57.2958F,
          (testStillMax[0] - testStillMin[0]) * 57.2958F, testStillMin[1] * 57.2958F,
          testStillMax[1] * 57.2958F, (testStillMax[1] - testStillMin[1]) * 57.2958F,
          (testStillMax[2] - testStillMin[2]) / Terrain::kUnitsPerMetre, testStillRate, testStillSpeed,
-         testStillLiftD, testStillFlips,
+         testStillLiftD, testStillAxleD, testStillFlips, testStillRelaxFrames, testStillPackMilli,
          testStillFlips == 0 && testStillRate < 0.001F
              ? ((testStillMax[0] - testStillMin[0]) * 57.2958F < 0.01F ? "NO JITTER, still"
                                                                        : "NO JITTER, settling into the snow")
