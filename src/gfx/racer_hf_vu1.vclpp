@@ -1,0 +1,628 @@
+; Terrain VU1. VCL schedules this. Do not add nop instructions or
+; hand-fill branch delay slots: the line after a branch is the
+; fall-through, and VCL inserts the delay slot itself.
+;
+; Memory, matching racer_hf.cpp:
+;   0..3   MVP columns
+;   4      scale (2048, 2048, 0xFFFFFF/32, 0)
+;   5      triangle-strip giftag, nloop 0, EOP
+;   6      triangle-fan giftag, nloop 0, EOP
+;   16     header: x = mode, y = vertex count
+;          0 grid (mask + clip), 3 grid strips only,
+;          1 stride-4 quads, 2 stride-6 quads
+;   20..26 seven clip planes (plane 0 is w >= 0), inside when the dot is >= 0
+;   27..28 GS TEST giftag then the TEST register
+;   29     guard scale (1.004, 1.004, 1, 1) for the clip pre-test
+;   32     positions. Grid: 289, overwritten with clip space.
+;          Quads: `count` world verts.
+;   colors Grid: 321 (32+289). Quads: 32+count.
+;   610    GS output buffer 0 (giftag + 34 verts * 2 = 69)
+;   680    GS output buffer 1. The next xgkick stalls until the
+;          previous PATH1 transfer finishes, so the buffers alternate.
+;   760    16x16 mask, 256 words. 0 draws, nonzero skips (span detail).
+;   830/842 clip polygon A, 12 verts
+;   854/866 clip polygon B
+;   900    sign scratch
+;   901..908 grid loop state, saved around an emit
+;   909    emit return id
+;   910..914 quad loop state
+;
+; A solid row is one strip of 34 verts (corners 0..16, top then bottom).
+; A detail quad breaks the strip. A quad that is not fully inside is
+; clipped to the six planes and drawn as a fan of p00, p10, p11, p01.
+; vf matrix columns and the scale stay live for the whole program.
+
+.syntax new
+.name RacerHfVU1
+.vu
+.init_vf_all
+.init_vi_all
+
+--enter
+in_hw_clip CLIP
+--endenter
+
+#macro Xform
+    mul            acc,        m0,      vert[x]
+    madd           acc,        m1,      vert[y]
+    madd           acc,        m2,      vert[z]
+    madd           vert,       m3,      vert[w]
+#endmacro
+
+#macro ShadeStore: dest
+    div            q,          vf00[w], vert[w]
+    mul.xyz        vert,       vert,    q
+    mula.xyz       acc,        scale,   vf00[w]
+    madd.xyz       vert,       vert,    scale
+    ftoi4.xyz      vert,       vert
+    loi            255
+    mini.xyz       rgba,       rgba,    i
+    max.xyz        rgba,       rgba,    vf00[x]
+    ftoi0          rgba,       rgba
+    sq             rgba,       0(dest)
+    sq.xyz         vert,       1(dest)
+    iaddiu         adc,        vi00,    0x7FFF
+    isw.w          adc,        1(dest)
+#endmacro
+
+#macro Dot: dst, v, pln
+    mul            dst,        v,       pln
+    add.x          dst,        dst,     dst[y]
+    add.x          dst,        dst,     dst[z]
+    add.x          dst,        dst,     dst[w]
+#endmacro
+
+#macro LerpIJ
+    sub.x          denom,      di,      dj
+    div            q,          di[x],   denom[x]
+    sub            opos,       jpos,    ipos
+    sub            ocol,       jcol,    icol
+    mul            opos,       opos,    q
+    mul            ocol,       ocol,    q
+    add            opos,       ipos,    opos
+    add            ocol,       icol,    ocol
+#endmacro
+
+#macro StoreIf: skip
+    iaddi          tmp,        outn,    -12
+    ibgez          tmp,        skip
+    iadd           adr,        dp,      outn
+    sq             opos,       0(adr)
+    iadd           adr,        dc,      outn
+    sq             ocol,       0(adr)
+    iaddiu         outn,       outn,    1
+#endmacro
+
+#macro SaveGrid
+    isw.x          row,        901(vi00)
+    isw.x          col,        902(vi00)
+    isw.x          inRun,      903(vi00)
+    isw.x          run0,       904(vi00)
+    isw.x          mcomp,      905(vi00)
+    isw.x          maskq,      906(vi00)
+    isw.x          rowBase,    907(vi00)
+    isw.x          plain,      908(vi00)
+#endmacro
+
+#macro LoadGrid
+    ilw.x          row,        901(vi00)
+    ilw.x          col,        902(vi00)
+    ilw.x          inRun,      903(vi00)
+    ilw.x          run0,       904(vi00)
+    ilw.x          mcomp,      905(vi00)
+    ilw.x          maskq,      906(vi00)
+    ilw.x          rowBase,    907(vi00)
+    ilw.x          plain,      908(vi00)
+#endmacro
+
+#macro SaveQuad
+    isw.x          src,        910(vi00)
+    isw.x          colp,       911(vi00)
+    isw.x          count,      912(vi00)
+    isw.x          stride,     913(vi00)
+    isw.x          off3,       914(vi00)
+#endmacro
+
+#macro LoadQuad
+    ilw.x          src,        910(vi00)
+    ilw.x          colp,       911(vi00)
+    ilw.x          count,      912(vi00)
+    ilw.x          stride,     913(vi00)
+    ilw.x          off3,       914(vi00)
+#endmacro
+
+#vuprog RacerHfVU1
+
+    lq             m0,         0(vi00)
+    lq             m1,         1(vi00)
+    lq             m2,         2(vi00)
+    lq             m3,         3(vi00)
+    lq             scale,      4(vi00)
+    lq             guardv,     29(vi00)
+    iadd           bufsel,     vi00,    vi00
+    iaddiu         one,        vi00,    1
+    iaddiu         three,      vi00,    3
+    iaddiu         sixteen,    vi00,    16
+    iaddiu         kick,       vi00,    27
+    xgkick         kick
+--barrier
+    ilw.x          mode,       16(vi00)
+    ilw.y          count,      16(vi00)
+    ibeq           mode,       three,   grid_plain
+    ibeq           mode,       vi00,    grid_clip
+    b              quad_begin
+
+grid_plain:
+    iaddiu         plain,      vi00,    1
+    b              grid_xform
+grid_clip:
+    iadd           plain,      vi00,    vi00
+grid_xform:
+    iaddiu         np,         vi00,    32
+    iaddiu         left,       vi00,    289
+xform:
+    lq             vert,       0(np)
+    Xform{ }
+    sq             vert,       0(np)
+    iaddiu         np,         np,      1
+    iaddi          left,       left,    -1
+    ibne           left,       vi00,    xform
+    iadd           row,        vi00,    vi00
+    iaddiu         rowBase,    vi00,    32
+row_loop:
+    iadd           inRun,      vi00,    vi00
+    iadd           run0,       vi00,    vi00
+    iadd           col,        vi00,    vi00
+    iadd           mcomp,      vi00,    vi00
+    iaddiu         maskq,      vi00,    760
+    iadd           tmp,        row,     row
+    iadd           tmp,        tmp,     tmp
+    iadd           maskq,      maskq,   tmp
+col_loop:
+    ibeq           col,        sixteen, row_done
+    ibeq           plain,      one,     quad_good
+    ibeq           mcomp,      vi00,    mask_x
+    ibeq           mcomp,      one,     mask_y
+    ibeq           mcomp,      three,   mask_w
+    iaddiu         tmp,        vi00,    2
+    ibeq           mcomp,      tmp,     mask_z
+    ilw.w          mbit,       0(maskq)
+    b              mask_got
+mask_x:
+    ilw.x          mbit,       0(maskq)
+    b              mask_got
+mask_y:
+    ilw.y          mbit,       0(maskq)
+    b              mask_got
+mask_z:
+    ilw.z          mbit,       0(maskq)
+    b              mask_got
+mask_w:
+    ilw.w          mbit,       0(maskq)
+mask_got:
+    ibne           mbit,       vi00,    bad_mask
+    iadd           adr,        rowBase, col
+    lq             cv0,        0(adr)
+    lq             cv1,        1(adr)
+    lq             cv2,        17(adr)
+    lq             cv3,        18(adr)
+    sub            wt0,        vf00,    vf00
+    sub            wt1,        vf00,    vf00
+    sub            wt2,        vf00,    vf00
+    sub            wt3,        vf00,    vf00
+    add.x          wt0,        vf00,    cv0[w]
+    add.x          wt1,        vf00,    cv1[w]
+    add.x          wt2,        vf00,    cv2[w]
+    add.x          wt3,        vf00,    cv3[w]
+    ; Test against a box 0.4% inside the GS range: a vertex at x/w = 1
+    ; lands on x = 4096, which wraps the 12.4 XYZ field to 0.
+    mul            gv0,        cv0,     guardv
+    mul            gv1,        cv1,     guardv
+    mul            gv2,        cv2,     guardv
+    mul            gv3,        cv3,     guardv
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      gv0,        gv0
+    clipw.xyz      gv1,        gv1
+    clipw.xyz      gv2,        gv2
+    clipw.xyz      gv3,        gv3
+--barrier
+    fcand          VI01,      0xFFFFFF
+    iadd           chk,        VI01,    vi00
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      wt0,        wt0
+    clipw.xyz      wt1,        wt1
+    clipw.xyz      wt2,        wt2
+    clipw.xyz      wt3,        wt3
+--barrier
+    fcand          VI01,      0x082082
+    ior            chk,        VI01,    chk
+--barrier
+    ibne           chk,       vi00,    bad_out
+quad_good:
+    ibne           inRun,      vi00,    col_next
+    iadd           run0,       col,     vi00
+    iaddiu         inRun,      vi00,    1
+    b              col_next
+bad_mask:
+    ibeq           inRun,      vi00,    col_next
+    iadd           inRun,      vi00,    vi00
+    SaveGrid{ }
+    iadd           sBase,      rowBase, vi00
+    iadd           sFirst,     run0,    vi00
+    iadd           sLast,      col,     vi00
+    iaddiu         retid,      vi00,    1
+    isw.x          retid,      909(vi00)
+    b              emit_strip
+bad_out:
+    iadd           had,        inRun,   vi00
+    iadd           inRun,      vi00,    vi00
+    SaveGrid{ }
+    ibeq           had,        vi00,    grid_clip_then
+    iadd           sBase,      rowBase, vi00
+    iadd           sFirst,     run0,    vi00
+    iadd           sLast,      col,     vi00
+    iaddiu         retid,      vi00,    4
+    isw.x          retid,      909(vi00)
+    b              emit_strip
+row_done:
+    ibeq           inRun,      vi00,    row_advance
+    SaveGrid{ }
+    iadd           sBase,      rowBase, vi00
+    iadd           sFirst,     run0,    vi00
+    iadd           sLast,      sixteen, vi00
+    iaddiu         retid,      vi00,    3
+    isw.x          retid,      909(vi00)
+    b              emit_strip
+row_advance:
+    iaddiu         row,        row,     1
+    iaddiu         rowBase,    rowBase, 17
+    ibne           row,        sixteen, row_loop
+    b              prog_end
+col_next:
+    iaddiu         col,        col,     1
+    iaddiu         mcomp,      mcomp,   1
+    iaddiu         tmp,        vi00,    4
+    ibne           mcomp,      tmp,     col_loop
+    iadd           mcomp,      vi00,    vi00
+    iaddiu         maskq,      maskq,   1
+    b              col_loop
+
+quad_begin:
+    iaddiu         stride,     vi00,    4
+    iaddiu         off3,       vi00,    3
+    ibeq           mode,       one,     quad_set
+    iaddiu         stride,     vi00,    6
+    iaddiu         off3,       vi00,    5
+quad_set:
+    iaddiu         src,        vi00,    32
+    iadd           colp,       src,     count
+quad_loop:
+    iblez          count,      prog_end
+    lq             vert,       0(src)
+    Xform{ }
+    iaddiu         adr,        vi00,    830
+    sq             vert,       0(adr)
+    lq             rgba,       0(colp)
+    iaddiu         adr,        vi00,    842
+    sq             rgba,       0(adr)
+    lq             vert,       1(src)
+    Xform{ }
+    iaddiu         adr,        vi00,    831
+    sq             vert,       0(adr)
+    lq             rgba,       1(colp)
+    iaddiu         adr,        vi00,    843
+    sq             rgba,       0(adr)
+    lq             vert,       2(src)
+    Xform{ }
+    iaddiu         adr,        vi00,    832
+    sq             vert,       0(adr)
+    lq             rgba,       2(colp)
+    iaddiu         adr,        vi00,    844
+    sq             rgba,       0(adr)
+    iadd           adr,        src,     off3
+    lq             vert,       0(adr)
+    Xform{ }
+    iaddiu         adr,        vi00,    833
+    sq             vert,       0(adr)
+    iadd           adr,        colp,    off3
+    lq             rgba,       0(adr)
+    iaddiu         adr,        vi00,    845
+    sq             rgba,       0(adr)
+    ; VCL does not see that 830(vi00) and 0(adr) alias: without this
+    ; barrier it hoisted the loads below above the stores of verts 2, 3,
+    ; so the clip test used the previous quad's corners.
+--barrier
+    ; VCL does not order fcset / clipw / fcand against each other, so
+    ; every clip-flag step sits between barriers.
+    iaddiu         adr,        vi00,    830
+    lq             cv0,        0(adr)
+    lq             cv1,        1(adr)
+    lq             cv2,        2(adr)
+    lq             cv3,        3(adr)
+    ; (w, 0, 0, 0): clipw sets -x (0x2) exactly when w < 0. clipw
+    ; compares against |w|, so a vertex behind the eye can pass the box.
+    sub            wt0,        vf00,    vf00
+    sub            wt1,        vf00,    vf00
+    sub            wt2,        vf00,    vf00
+    sub            wt3,        vf00,    vf00
+    add.x          wt0,        vf00,    cv0[w]
+    add.x          wt1,        vf00,    cv1[w]
+    add.x          wt2,        vf00,    cv2[w]
+    add.x          wt3,        vf00,    cv3[w]
+    ; Test against a box 0.4% inside the GS range: a vertex at x/w = 1
+    ; lands on x = 4096, which wraps the 12.4 XYZ field to 0.
+    mul            gv0,        cv0,     guardv
+    mul            gv1,        cv1,     guardv
+    mul            gv2,        cv2,     guardv
+    mul            gv3,        cv3,     guardv
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      gv0,        gv0
+    clipw.xyz      gv1,        gv1
+    clipw.xyz      gv2,        gv2
+    clipw.xyz      gv3,        gv3
+--barrier
+    fcand          VI01,      0xFFFFFF
+    iadd           chk,        VI01,    vi00
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      wt0,        wt0
+    clipw.xyz      wt1,        wt1
+    clipw.xyz      wt2,        wt2
+    clipw.xyz      wt3,        wt3
+--barrier
+    fcand          VI01,      0x082082
+    ior            chk,        VI01,    chk
+--barrier
+    SaveQuad{ }
+    iaddiu         retid,      vi00,    2
+    isw.x          retid,      909(vi00)
+    ibne           chk,       vi00,    do_clip
+    iaddiu         fPos,       vi00,    830
+    iaddiu         fCol,       vi00,    842
+    iaddiu         fN,         vi00,    4
+    b              emit_fan
+
+; ---- emit a row strip. sBase/sFirst/sLast set by the caller. ----
+emit_strip:
+    isub           span,       sLast,   sFirst
+    iaddiu         span,       span,    1
+    iadd           nvert,      span,    span
+    iaddiu         kick,       vi00,    610
+    ibeq           bufsel,     vi00,    strip_fill
+    iaddiu         kick,       vi00,    680
+strip_fill:
+    lq             gt,         5(vi00)
+    sq             gt,         0(kick)
+    ilw.x          lo,         5(vi00)
+    iadd           lo,         lo,      nvert
+    isw.x          lo,         0(kick)
+    iaddiu         dst,        kick,    1
+    iadd           slot,       sFirst,  vi00
+strip_v:
+    iadd           adr,        sBase,   slot
+    lq             vert,       0(adr)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    ShadeStore{ dst }
+    iaddiu         dst,        dst,     2
+    iadd           adr,        sBase,   slot
+    iaddiu         adr,        adr,     17
+    lq             vert,       0(adr)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    ShadeStore{ dst }
+    iaddiu         dst,        dst,     2
+    ibeq           slot,       sLast,   strip_kick
+    iaddiu         slot,       slot,    1
+    b              strip_v
+strip_kick:
+    xgkick         kick
+--barrier
+    ibeq           bufsel,     vi00,    strip_set1
+    iadd           bufsel,     vi00,    vi00
+    b              emit_return
+strip_set1:
+    iaddiu         bufsel,     vi00,    1
+    b              emit_return
+
+; ---- emit a fan. fPos, fCol, fN set by the caller. ----
+emit_fan:
+    iaddi          tmp,        fN,      -3
+    ibltz          tmp,        emit_return
+    iaddiu         kick,       vi00,    610
+    ibeq           bufsel,     vi00,    fan_fill
+    iaddiu         kick,       vi00,    680
+fan_fill:
+    lq             gt,         6(vi00)
+    sq             gt,         0(kick)
+    ilw.x          lo,         6(vi00)
+    iadd           lo,         lo,      fN
+    isw.x          lo,         0(kick)
+    iaddiu         dst,        kick,    1
+    iadd           slot,       vi00,    vi00
+fan_v:
+    iadd           adr,        fPos,    slot
+    lq             vert,       0(adr)
+    iadd           adr,        fCol,    slot
+    lq             rgba,       0(adr)
+    ShadeStore{ dst }
+    iaddiu         dst,        dst,     2
+    iaddiu         slot,       slot,    1
+    ibne           slot,       fN,      fan_v
+    xgkick         kick
+--barrier
+    ibeq           bufsel,     vi00,    fan_set1
+    iadd           bufsel,     vi00,    vi00
+    b              emit_return
+fan_set1:
+    iaddiu         bufsel,     vi00,    1
+
+emit_return:
+    ilw.x          retid,      909(vi00)
+    ibeq           retid,      one,     grid_col_resume
+    ibeq           retid,      three,   grid_row_resume
+    iaddiu         tmp,        vi00,    4
+    ibeq           retid,      tmp,     grid_clip_then
+    b              quad_resume
+
+grid_col_resume:
+    LoadGrid{ }
+    b              col_next
+grid_row_resume:
+    LoadGrid{ }
+    b              row_advance
+grid_clip_then:
+    LoadGrid{ }
+    iadd           adr,        rowBase, col
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    830
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    842
+    sq             rgba,       0(dp)
+    iadd           adr,        rowBase, col
+    iaddiu         adr,        adr,     1
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    831
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    843
+    sq             rgba,       0(dp)
+    iadd           adr,        rowBase, col
+    iaddiu         adr,        adr,     18
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    832
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    844
+    sq             rgba,       0(dp)
+    iadd           adr,        rowBase, col
+    iaddiu         adr,        adr,     17
+    lq             vert,       0(adr)
+    iaddiu         dp,         vi00,    833
+    sq             vert,       0(dp)
+    iaddiu         adr,        adr,     289
+    lq             rgba,       0(adr)
+    iaddiu         dp,         vi00,    845
+    sq             rgba,       0(dp)
+    iaddiu         retid,      vi00,    1
+    isw.x          retid,      909(vi00)
+    b              do_clip
+
+quad_resume:
+    LoadQuad{ }
+quad_advance:
+    iadd           src,        src,     stride
+    iadd           colp,       colp,    stride
+    isub           count,      count,   stride
+    b              quad_loop
+
+; Polygon A already holds the quad as p00, p10, p11, p01.
+do_clip:
+    iaddiu         sp,         vi00,    830
+    iaddiu         sc,         vi00,    842
+    iaddiu         dp,         vi00,    854
+    iaddiu         dc,         vi00,    866
+    iaddiu         nv,         vi00,    4
+    iadd           pl,         vi00,    vi00
+plane_loop:
+    iaddiu         six,        vi00,    7
+    ibeq           pl,         six,     planes_done
+    iaddi          tmp,        nv,      -3
+    ibltz          tmp,        emit_return
+    iaddiu         adr,        vi00,    20
+    iadd           adr,        adr,     pl
+    lq             pln,        0(adr)
+    iadd           outn,       vi00,    vi00
+    iadd           edge,       vi00,    vi00
+edge_loop:
+    iadd           adr,        sp,      edge
+    lq             ipos,       0(adr)
+    iadd           adr,        sc,      edge
+    lq             icol,       0(adr)
+    iaddiu         jdx,        edge,    1
+    ibne           jdx,        nv,      j_ready
+    iadd           jdx,        vi00,    vi00
+j_ready:
+    iadd           adr,        sp,      jdx
+    lq             jpos,       0(adr)
+    iadd           adr,        sc,      jdx
+    lq             jcol,       0(adr)
+    ; An integer load keeps only the low 16 bits of a float, which drops
+    ; the sign. Read the sign through the clip flags instead: with w = 0,
+    ; clipw sets the -x bit (0x2) exactly when the dot is negative.
+    Dot{ di, ipos, pln }
+    Dot{ dj, jpos, pln }
+    sub            ti,         vf00,    vf00
+    sub            tj,         vf00,    vf00
+    add.x          ti,         vf00,    di[x]
+    add.x          tj,         vf00,    dj[x]
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      ti,         ti
+--barrier
+    clipw.xyz      tj,         tj
+--barrier
+    ; ti was shifted up by one vertex: its -x bit is 0x80, tj's is 0x2.
+    fcand          VI01,       0x000080
+    iadd           sI,         VI01,    vi00
+--barrier
+    fcand          VI01,       0x000002
+    iadd           sJ,         VI01,    vi00
+--barrier
+    ibne           sJ,         vi00,    j_out
+    ibne           sI,         vi00,    cross_in
+    add            opos,       jpos,    vf00[x]
+    add            ocol,       jcol,    vf00[x]
+    StoreIf{ edge_next }
+    b              edge_next
+cross_in:
+    LerpIJ{ }
+    StoreIf{ edge_next }
+    add            opos,       jpos,    vf00[x]
+    add            ocol,       jcol,    vf00[x]
+    StoreIf{ edge_next }
+    b              edge_next
+j_out:
+    ibne           sI,         vi00,    edge_next
+    LerpIJ{ }
+    StoreIf{ edge_next }
+    b              edge_next
+edge_next:
+    iaddiu         edge,       edge,    1
+    ibne           edge,       nv,      edge_loop
+    iadd           tmp,        sp,      vi00
+    iadd           sp,         dp,      vi00
+    iadd           dp,         tmp,     vi00
+    iadd           tmp,        sc,      vi00
+    iadd           sc,         dc,      vi00
+    iadd           dc,         tmp,     vi00
+    iadd           nv,         outn,    vi00
+    iaddiu         pl,         pl,      1
+    b              plane_loop
+planes_done:
+    iaddi          tmp,        nv,      -3
+    ibltz          tmp,        emit_return
+    iadd           fPos,       sp,      vi00
+    iadd           fCol,       sc,      vi00
+    iadd           fN,         nv,      vi00
+    b              emit_fan
+
+prog_end:
+    iadd           tmp,        vi00,    vi00
+
+#endvuprog
+
+--exit
+--endexit
