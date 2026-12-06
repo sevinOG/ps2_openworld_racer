@@ -111,6 +111,12 @@ inline unsigned int eeCycles();
 #else
 #define TCOST(i) ((void)0)
 #endif
+// Ground tile/contour crayon lines (drawWorld). Off by default: they cost
+// about 1.2 ms of EE in the dump test. Vehicle and object lines stay on.
+// Define RACER_GROUND_LINES=1 to bring the lattice back.
+#ifndef RACER_GROUND_LINES
+#define RACER_GROUND_LINES 0
+#endif
 namespace {
 inline unsigned int eeCycles() {
   unsigned int c;
@@ -4106,7 +4112,26 @@ void RacerGame::loop() {
   }
 #endif
   TCOST(3);
+#ifdef RACER_LINECOST
+  unsigned int lineT0 = eeCycles();
+#endif
+#if RACER_GROUND_LINES
   drawWorld();
+#endif
+#ifdef RACER_LINECOST
+  {
+    static unsigned int acc, frames, lastPrint;
+    acc += eeCycles() - lineT0;
+    frames++;
+    if (frames == 60) {
+      printf("LINES ground-tile EE %.2f ms/frame (n=60, RACER_GROUND_LINES=%d)\n",
+             (static_cast<float>(acc) * 1000.0F / 294912000.0F) / 60.0F, RACER_GROUND_LINES);
+      acc = 0;
+      frames = 0;
+    }
+    (void)lastPrint;
+  }
+#endif
   TCOST(5);
   drawTerrainEdits();
   TCOST(6);
