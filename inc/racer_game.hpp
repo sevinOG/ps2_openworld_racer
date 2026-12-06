@@ -10,7 +10,7 @@
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
     defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE) || \
-    defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT)
+    defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT) || defined(RACER_TEST_STREAM)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -458,6 +458,10 @@ class RacerGame : public Tyra::Game {
   void testBuildBridges();
   long long testBridgeBoxMass();
   long long testSoilBoxMass(int cx, int cz);
+  // M12 RACER_TEST_STREAM.
+#ifdef RACER_TEST_STREAM
+  void testStreamScript(LoaderInput* in);
+#endif
   // M11 RACER_TEST_ADT.
   void testAdtScript(LoaderInput* lin, AdtInput* ain, float dt);
   void testAdtReport(const char* tag);

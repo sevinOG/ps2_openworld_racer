@@ -5,6 +5,9 @@
 #include "racer_cooling.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
+#ifdef RACER_TEST_STREAM
+#include "racer_memcard.hpp"
+#endif
 
 #include <math.h>
 #include <new>
@@ -29,7 +32,9 @@ using Tyra::Color;
 using Tyra::Engine;
 using Tyra::Math;
 using Tyra::Vec4;
-constexpr float kWorld = 180.0F;
+// M12: a 2 x 2 km world (+-1000 m). Only edited ground is stored, so the
+// size costs nothing; the ground beyond the first lattice is the generator.
+constexpr float kWorld = 1000.0F * Terrain::kUnitsPerMetre;
 constexpr float kWalk = 9.0F;
 constexpr float kLookYaw = 2.6F;
 constexpr float kLookPitch = 2.0F;
@@ -173,8 +178,9 @@ void RacerGame::carBasis(Vec4* fwd, Vec4* right, Vec4* up) const {
 
 // Heights of the snow grid's vertices, filled once in init(). The grid only
 // ever draws points on a 4-unit lattice (12-unit tiles split in 3), and the
-// focus is clamped to +-kWorld, so x and z stay within +-(kWorld + 5 tiles)
-// = +-240: lattice indices -60..60. Filled from Terrain::generator(), the old
+// focus used to be clamped to +-180, so x and z stayed within +-240: lattice
+// indices -60..60. The world is bigger now: past the lattice gridHeight()
+// reads Terrain::heightAt (the generator plus any edits), same picture. Filled from Terrain::generator(), the old
 // analytic formula, so untouched ground draws bit-identical to before;
 // lattice points inside edited terrain chunks read the live columns.
 namespace {
@@ -271,6 +277,11 @@ void RacerGame::init() {
   // presents a frame after the Tyra splash.
   stapip.setRenderer(&engine->renderer.core);
   equipStockParts();
+#ifdef RACER_TEST_STREAM
+  // Before the first frame: loading the IOP modules takes a while.
+  MemCard::init();
+  if (!MemCard::available() && MemCard::unformatted()) MemCard::formatCard();
+#endif
   Terrain::init();
   ground.init();
   ground.bindCore(&engine->renderer.core);
@@ -4110,6 +4121,19 @@ void RacerGame::loop() {
   // Frame time from the EE clock, snapped to whole fields. The old dt came
   // from info.getFps(), which samples a single frame every fifth frame, so
   // when frames alternated between 2 and 3 fields the motion speed jumped.
+  // First frame: start on a vsync, so it has a whole field. Without this
+  // the first loop gets whatever is left of the field init() returned in
+  // (~9 ms on PCSX2), and a first frame of ~9 ms slips a whole extra field
+  // (a 25 ms hitch). The wait and flip are endFrame()'s own pair, so the
+  // first interval is the same length as every later one.
+  {
+    static bool aligned = false;
+    if (!aligned) {
+      aligned = true;
+      graph_wait_vsync();
+      engine->renderer.core.gs.flipBuffers();
+    }
+  }
   unsigned int nowCycles = eeCycles();
 #ifdef RACER_LOADER_TEST
   testCostStamp = nowCycles;

@@ -163,6 +163,36 @@ int findRec(int cx, int cz) {
 
 constexpr int kSpanBytes = 12;  // bot, massG, dens, mat, flags (top derived)
 
+int editedPayloadBytes(const Chunk& ch) {
+  int bytes = 0;
+  for (int i = 0; i < kCols; i++) {
+    if (ch.col[i].pad[0] & 1) bytes += 4 + kSpanBytes * ch.col[i].n;
+  }
+  return bytes;
+}
+
+int writeEditedPayload(const Chunk& ch, unsigned char* w) {
+  unsigned char* start = w;
+  for (int i = 0; i < kCols; i++) {
+    const Column& c = ch.col[i];
+    if (!(c.pad[0] & 1)) continue;
+    w[0] = static_cast<unsigned char>(i & 0xff);
+    w[1] = static_cast<unsigned char>(i >> 8);
+    w[2] = c.n;
+    w[3] = 0;
+    w += 4;
+    for (int k = 0; k < c.n; k++) {
+      memcpy(w, &c.s[k].bot, 4);
+      memcpy(w + 4, &c.s[k].massG, 4);
+      memcpy(w + 8, &c.s[k].dens, 2);
+      w[10] = c.s[k].mat;
+      w[11] = c.s[k].flags;
+      w += kSpanBytes;
+    }
+  }
+  return static_cast<int>(w - start);
+}
+
 void compactArena() {
   // Records sorted by offset, slid down over the gaps.
   for (int i = 1; i < gRecCount; i++) {
@@ -185,31 +215,11 @@ void compactArena() {
 
 bool evictSlot(int slot) {
   Chunk& ch = gPool[slot];
-  int bytes = 0;
-  for (int i = 0; i < kCols; i++) {
-    if (ch.col[i].pad[0] & 1) bytes += 4 + kSpanBytes * ch.col[i].n;
-  }
+  int bytes = editedPayloadBytes(ch);
   if (gRecCount >= kMaxRecs) return false;
   if (gArenaUsed + bytes > kArenaBytes) compactArena();
   if (gArenaUsed + bytes > kArenaBytes) return false;
-  unsigned char* w = gArena + gArenaUsed;
-  for (int i = 0; i < kCols; i++) {
-    const Column& c = ch.col[i];
-    if (!(c.pad[0] & 1)) continue;
-    w[0] = static_cast<unsigned char>(i & 0xff);
-    w[1] = static_cast<unsigned char>(i >> 8);
-    w[2] = c.n;
-    w[3] = 0;
-    w += 4;
-    for (int k = 0; k < c.n; k++) {
-      memcpy(w, &c.s[k].bot, 4);
-      memcpy(w + 4, &c.s[k].massG, 4);
-      memcpy(w + 8, &c.s[k].dens, 2);
-      w[10] = c.s[k].mat;
-      w[11] = c.s[k].flags;
-      w += kSpanBytes;
-    }
-  }
+  writeEditedPayload(ch, gArena + gArenaUsed);
   Rec& r = gRecs[gRecCount++];
   r.cx = ch.cx;
   r.cz = ch.cz;
@@ -1629,6 +1639,134 @@ bool pendingChunk() { return gPend.active; }
 int chunksInUse() { return gUsed; }
 int refusedEdits() { return gRefused; }
 int lostG() { return gLostG; }
+
+// Packed little-endian edit-delta (M12). Rec payloads use the same
+// column pack as evictSlot.
+namespace {
+constexpr unsigned int kEditMagic = 0x54444552u;  // 'REDT'
+constexpr unsigned short kEditVersion = 1;
+struct EditHdr {
+  unsigned int magic;
+  unsigned short version, reserved;
+  int recs, arenaBytes, lostG, pad;
+};
+struct EditRec {
+  int cx, cz, bytes, off;
+  long long baseG, nowG;
+};
+}  // namespace
+
+int saveEditsBound() {
+  return static_cast<int>(sizeof(EditHdr) + sizeof(EditRec) * (kMaxRecs + kChunkPool) +
+                          kArenaBytes);
+}
+
+int saveEdits(void* buf, int cap) {
+  if (!buf || cap <= 0) return 0;
+  if (gPend.active) stepPending(kCols);
+  compactArena();
+  int live = 0;
+  int liveBytes = 0;
+  int liveI[kChunkPool];
+  int livePay[kChunkPool];
+  for (int i = 0; i < gSlots; i++) {
+    if (!gPool[i].live) continue;
+    liveI[live] = i;
+    livePay[live] = editedPayloadBytes(gPool[i]);
+    liveBytes += livePay[live];
+    live++;
+  }
+  int recs = gRecCount + live;
+  if (recs > kMaxRecs) return 0;
+  int arena = gArenaUsed + liveBytes;
+  if (arena > kArenaBytes) return 0;
+  int bytes = static_cast<int>(sizeof(EditHdr) + sizeof(EditRec) * recs + arena);
+  if (bytes > cap) return 0;
+  unsigned char* p = static_cast<unsigned char*>(buf);
+  EditHdr hdr{};
+  hdr.magic = kEditMagic;
+  hdr.version = kEditVersion;
+  hdr.reserved = 0;
+  hdr.recs = recs;
+  hdr.arenaBytes = arena;
+  hdr.lostG = gLostG;
+  hdr.pad = 0;
+  memcpy(p, &hdr, sizeof(hdr));
+  p += sizeof(hdr);
+  int off = 0;
+  for (int i = 0; i < gRecCount; i++) {
+    EditRec er{};
+    er.cx = gRecs[i].cx;
+    er.cz = gRecs[i].cz;
+    er.bytes = gRecs[i].bytes;
+    er.off = off;
+    er.baseG = gRecs[i].baseG;
+    er.nowG = gRecs[i].nowG;
+    memcpy(p, &er, sizeof(er));
+    p += sizeof(er);
+    off += er.bytes;
+  }
+  for (int n = 0; n < live; n++) {
+    const Chunk& ch = gPool[liveI[n]];
+    EditRec er{};
+    er.cx = ch.cx;
+    er.cz = ch.cz;
+    er.bytes = livePay[n];
+    er.off = off;
+    er.baseG = ch.baseSnowG;
+    er.nowG = chunkSnow(ch);
+    memcpy(p, &er, sizeof(er));
+    p += sizeof(er);
+    off += er.bytes;
+  }
+  for (int i = 0; i < gRecCount; i++) {
+    memcpy(p, gArena + gRecs[i].off, gRecs[i].bytes);
+    p += gRecs[i].bytes;
+  }
+  for (int n = 0; n < live; n++) {
+    writeEditedPayload(gPool[liveI[n]], p);
+    p += livePay[n];
+  }
+  return bytes;
+}
+
+bool loadEdits(const void* buf, int bytes) {
+  if (!buf || bytes < static_cast<int>(sizeof(EditHdr))) return false;
+  const unsigned char* p = static_cast<const unsigned char*>(buf);
+  EditHdr hdr;
+  memcpy(&hdr, p, sizeof(hdr));
+  if (hdr.magic != kEditMagic || hdr.version != kEditVersion) return false;
+  if (hdr.recs < 0 || hdr.recs > kMaxRecs) return false;
+  if (hdr.arenaBytes < 0 || hdr.arenaBytes > kArenaBytes) return false;
+  int need = static_cast<int>(sizeof(EditHdr) + sizeof(EditRec) * hdr.recs + hdr.arenaBytes);
+  if (bytes < need) return false;
+  p += sizeof(hdr);
+  EditRec recs[kMaxRecs];
+  for (int i = 0; i < hdr.recs; i++) {
+    memcpy(&recs[i], p, sizeof(EditRec));
+    p += sizeof(EditRec);
+    if (recs[i].bytes < 0 || recs[i].off < 0) return false;
+    if (recs[i].off + recs[i].bytes > hdr.arenaBytes) return false;
+  }
+  init();
+  memcpy(gArena, p, hdr.arenaBytes);
+  gArenaUsed = hdr.arenaBytes;
+  gRecCount = hdr.recs;
+  gLostG = hdr.lostG;
+  gEvBaseG = 0;
+  gEvNowG = 0;
+  for (int i = 0; i < hdr.recs; i++) {
+    gRecs[i].cx = recs[i].cx;
+    gRecs[i].cz = recs[i].cz;
+    gRecs[i].off = recs[i].off;
+    gRecs[i].bytes = recs[i].bytes;
+    gRecs[i].baseG = recs[i].baseG;
+    gRecs[i].nowG = recs[i].nowG;
+    gEvBaseG += recs[i].baseG;
+    gEvNowG += recs[i].nowG;
+  }
+  return true;
+}
 
 }  // namespace Terrain
 }  // namespace Racer

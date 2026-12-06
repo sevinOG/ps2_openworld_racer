@@ -235,6 +235,17 @@ int evictions();
 int restores();
 int syncFills();  // edits that had to fill a chunk on the spot
 
+// M12 edit-delta save. The blob is the existing evict pack (edited
+// columns plus snow books) for every evicted record and every live
+// chunk, so a load does not depend on what was in the pool. Nearby
+// chunks come back through service() / ensureChunk as usual.
+// saveEdits returns the byte count, or 0 if cap is too small or the
+// pack would overflow the arena / record table. loadEdits wipes
+// Terrain and installs the records; returns false on a bad blob.
+int saveEditsBound();
+int saveEdits(void* buf, int cap);
+bool loadEdits(const void* buf, int bytes);
+
 // Renderer hooks. Chunk coords are cell >> kChunkShift. chunkVersion is 0
 // when the chunk is not stored and changes on every edit inside it.
 unsigned int chunkVersion(int cx, int cz);
