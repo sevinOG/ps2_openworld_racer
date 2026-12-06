@@ -142,7 +142,7 @@ class Profiler {
   unsigned int padMax = 0;
 
   void samplePlumb() {
-    unsigned int now[11] = {tyra_prof_vif1_wait,
+    unsigned int now[12] = {tyra_prof_vif1_wait,
                             tyra_prof_gif_wait,
                             tyra_prof_flushcache_n,
                             tyra_prof_flushcache_cycles,
