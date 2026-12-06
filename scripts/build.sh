@@ -50,10 +50,14 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     HAVE=""
     if [ -f "$STAMP" ]; then HAVE="$(cat "$STAMP")"; fi
     if [ ! -f vendor/tyra/engine/bin/libtyra.a ] || [ "$HAVE" != "$WANT" ]; then
-      echo "==> engine"
+      echo "==> engine (EXTRA_CFLAGS changed: [$HAVE] -> [$WANT])"
+      # Recipes do not notice CFLAGS-only changes, so a stamp mismatch
+      # must wipe objects or the archive is just re-linked from old .o files.
+      make clean-engine
       make build-engine
       mkdir -p vendor/tyra/engine/bin
       printf "%s\n" "$WANT" > "$STAMP"
+      rm -rf obj/*
     fi
     echo "==> game"
     make
