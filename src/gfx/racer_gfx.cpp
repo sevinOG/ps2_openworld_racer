@@ -9,6 +9,8 @@
 
 static_assert(sizeof(Tyra::Vec4) == 16, "REF qword is one Vec4");
 static_assert(sizeof(Tyra::Color) == 16, "REF qword is one Color");
+static_assert(sizeof(static_cast<Tyra::M4x4*>(0)->data) == 64,
+              "MVP unpack is 4 qwords");
 
 #include "debug/debug.hpp"
 #include "debug/tyra_prof.hpp"
@@ -148,8 +150,8 @@ void syncPacket(packet2_t* packet) {
 Chain* asChain(void* slot) { return static_cast<Chain*>(slot); }
 
 packet2_t* framePacket() {
-  // MVP unpack is small (Tyra uses 20 qwords for object data). Each CALL
-  // is one qword. 16 fine + 6 detail + the ring is 23.
+  // Inline MVP is 5 qwords, options about 4, one qword per CALL (23),
+  // a FLUSH and an END. 64 covers that.
   static packet2_t* pkt = nullptr;
   if (!pkt) pkt = packet2_create(64, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
   if (!pkt) trapChain("frame alloc", 0, 64);
@@ -249,9 +251,15 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains,
   packet2_t* frame = framePacket();
   packet2_reset(frame, false);
 
-  Tyra::M4x4& mvpWrite = const_cast<Tyra::M4x4&>(mvp);
-  packet2_utils_vu_add_unpack_data(frame, VU1_MVP_MATRIX_ADDR, mvpWrite.data, 4,
-                                   false);
+  // Copy the matrix into the packet. A REF of the caller's M4x4 dies
+  // when draw() returns, and this send does not wait: the DMAC would
+  // read a reused stack slot. StaPip REFs the same 64 bytes, but its
+  // next packet waits until that REF has been consumed. Inline V4_32
+  // unpack lands the same bits at VU1 address 0.
+  packet2_utils_vu_open_unpack(frame, VU1_MVP_MATRIX_ADDR, false);
+  const float* m = reinterpret_cast<const float*>(mvp.data);
+  for (int i = 0; i < 16; i++) packet2_add_float(frame, m[i]);
+  packet2_utils_vu_close_unpack(frame);
 
   lod_t lod;
   lod.calculation = LOD_USE_K;
@@ -284,6 +292,16 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains,
     chainBytes += packet2_get_qw_count(c->pkt) << 4;
     addCall(frame, c->pkt);
   }
+  // Each chain's last buffer is FLUSH + MSCAL, so the program is still
+  // running when the CALL returns. This FLUSH waits for that program and
+  // for its PATH1 xgkick to reach the GIF. The frame then ends. The game
+  // waits for VIF1 before the line batch, so crayon lines z-test against
+  // a finished ground. No wait here: line recording overlaps the VU, and
+  // a stall inside draw() would land in COST ground.
+  packet2_chain_open_cnt(frame, 0, 0, 0);
+  packet2_vif_flush(frame, 0);
+  packet2_vif_nop(frame, 0);
+  packet2_chain_close_tag(frame);
   packet2_utils_vu_add_end_tag(frame);
 
   unsigned used = packet2_get_qw_count(frame);
