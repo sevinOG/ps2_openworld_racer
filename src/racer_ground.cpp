@@ -630,6 +630,9 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     detailHeld = false;
     phase[4] += cyc() - tb;
   }
+  // One submission for the whole ground draw. render() queues; the
+  // 128-qword packet still sends every 8 qbuffers inside cull().
+  stapip->core.setDeferFlush(true);
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
     bag.vertices = s->v;
@@ -715,6 +718,9 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   colorBag.single = nullptr;
   bag.count = static_cast<u32>(base + outerN + nearN);
   stapip->core.render(&bag);
+  // Tail of the fine patches, detail buffers and the ring. Clears defer
+  // so the car and the cubes flush on their own render() calls.
+  stapip->core.endRender();
   tris += ringLive * 2 + outerN / 3 + nearN / 3;
   detailDropped = gDetailDropped;
 }

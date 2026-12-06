@@ -134,26 +134,34 @@ class Profiler {
     unsigned long long vif1 = 0, gif = 0, flushN = 0, flushC = 0;
     unsigned long long draw = 0, clearW = 0, sleepC = 0, pad = 0;
     unsigned long long kicks = 0, pkgs = 0, renders = 0, bytes = 0;
+    unsigned long long flushes = 0;
     unsigned long long begin = 0, end = 0;
   };
   Plumb plumb;
-  unsigned int baseP[12] = {};
+  // now[] in samplePlumb() has one initializer per slot. kPlumbN is that
+  // count; the static_assert there fails if a counter is added to only one
+  // of them (the RACER_PROFILE bug where now[11] had 12 initializers).
+  static constexpr int kPlumbN = 13;
+  unsigned int baseP[kPlumbN] = {};
   unsigned int beginCur = 0, endCur = 0;
   unsigned int padMax = 0;
 
   void samplePlumb() {
-    unsigned int now[12] = {tyra_prof_vif1_wait,
-                            tyra_prof_gif_wait,
-                            tyra_prof_flushcache_n,
-                            tyra_prof_flushcache_cycles,
-                            tyra_prof_draw_finish_wait,
-                            tyra_prof_clear_wait,
-                            tyra_prof_sleep_cycles,
-                            tyra_prof_kicks,
-                            tyra_prof_packages,
-                            tyra_prof_render_calls,
-                            tyra_prof_bytes_dma,
-                            tyra_prof_pad_cycles};
+    unsigned int now[] = {tyra_prof_vif1_wait,
+                          tyra_prof_gif_wait,
+                          tyra_prof_flushcache_n,
+                          tyra_prof_flushcache_cycles,
+                          tyra_prof_draw_finish_wait,
+                          tyra_prof_clear_wait,
+                          tyra_prof_sleep_cycles,
+                          tyra_prof_kicks,
+                          tyra_prof_packages,
+                          tyra_prof_render_calls,
+                          tyra_prof_bytes_dma,
+                          tyra_prof_pad_cycles,
+                          tyra_prof_render_flushes};
+    static_assert(sizeof(now) / sizeof(now[0]) == kPlumbN,
+                  "PROF2 now[] initializer count must match baseP[]");
     if (started) {
       plumb.vif1 += now[0] - baseP[0];
       plumb.gif += now[1] - baseP[1];
@@ -169,10 +177,11 @@ class Profiler {
       unsigned int padDelta = now[11] - baseP[11];
       plumb.pad += padDelta;
       if (padDelta > padMax) padMax = padDelta;
+      plumb.flushes += now[12] - baseP[12];
       plumb.begin += beginCur;
       plumb.end += endCur;
     }
-    for (int i = 0; i < 12; i++) baseP[i] = now[i];
+    for (int i = 0; i < kPlumbN; i++) baseP[i] = now[i];
     beginCur = 0;
     endCur = 0;
   }
@@ -221,7 +230,7 @@ class Profiler {
         "clear_wait=%d.%02d "
         "dma_wait=%d.%02d (vif1=%d.%02d gif=%d.%02d) flushcache_n=%u "
         "flushcache=%d.%02d draw_finish_wait=%d.%02d kicks=%u packages=%u "
-        "render_calls=%u bytes_dma=%u endframe=%d.%02d\n",
+        "render_calls=%u render_flushes=%u bytes_dma=%u endframe=%d.%02d\n",
         reports, bf / 100, bf % 100, sl / 100, sl % 100, pd / 100, pd % 100,
         px / 100, px % 100, cw / 100, cw % 100,
         dw / 100, dw % 100, v1 / 100, v1 % 100, gf / 100, gf % 100,
@@ -229,6 +238,7 @@ class Profiler {
         df / 100, df % 100, static_cast<unsigned int>(plumb.kicks / n),
         static_cast<unsigned int>(plumb.pkgs / n),
         static_cast<unsigned int>(plumb.renders / n),
+        static_cast<unsigned int>(plumb.flushes / n),
         static_cast<unsigned int>(plumb.bytes / n), ef / 100, ef % 100);
     fflush(stdout);
     reports++;

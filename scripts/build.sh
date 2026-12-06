@@ -50,6 +50,17 @@ if ! grep -q 'showSplash' "$FRAME"; then
   rm -f vendor/tyra/engine/bin/libtyra.a \
     vendor/tyra/engine/bin/extra_cflags.stamp
 fi
+# Fifth patch: one ground submission. Untextured packets skip the GIF
+# wait (issue #182 stays when a texture is bound). render() can defer
+# flushBuffers until endRender(), and a packet still sends every 8
+# qbuffers so the 128-qword packet cannot overflow. Applied last: the
+# quad and instrument patches also edit the qbuffer renderer.
+CORE=vendor/tyra/engine/inc/renderer/3d/pipeline/static/core/stapip_core.hpp
+if ! grep -q 'setDeferFlush' "$CORE"; then
+  git -C vendor/tyra apply --whitespace=nowarn "$PWD/patches/tyra-ground.patch"
+  rm -f vendor/tyra/engine/bin/libtyra.a \
+    vendor/tyra/engine/bin/extra_cflags.stamp
+fi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e EXTRA_CFLAGS="${EXTRA_CFLAGS:-}" \
   -v "$(pwd)":/src -w /src "$IMAGE" \

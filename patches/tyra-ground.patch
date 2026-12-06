@@ -1,0 +1,352 @@
+diff --git a/engine/inc/debug/tyra_prof.hpp b/engine/inc/debug/tyra_prof.hpp
+index 25bdc13..99d96be 100644
+--- a/engine/inc/debug/tyra_prof.hpp
++++ b/engine/inc/debug/tyra_prof.hpp
+@@ -29,6 +29,9 @@ extern volatile u32 tyra_prof_render_calls;
+ extern volatile u32 tyra_prof_bytes_dma;
+ // Sum of Pad::update cycles. The game keeps the per-window max.
+ extern volatile u32 tyra_prof_pad_cycles;
++// Static-pipeline geometry packets (sendPacket), including the every-8
++// qbuffer flushes. Not the line batcher's statFlushes.
++extern volatile u32 tyra_prof_render_flushes;
+ 
+ static inline u32 tyra_prof_ee_cycles() {
+   u32 c;
+@@ -49,12 +52,17 @@ static inline u32 tyra_prof_ee_cycles() {
+   do {                     \
+     tyra_prof_render_calls += 1; \
+   } while (0)
++#define TYRA_PROF_RENDER_FLUSH() \
++  do {                           \
++    tyra_prof_render_flushes += 1; \
++  } while (0)
+ 
+ #else
+ 
+ #define TYRA_PROF_KICK(bytes) ((void)0)
+ #define TYRA_PROF_PACKAGES(n) ((void)0)
+ #define TYRA_PROF_RENDER() ((void)0)
++#define TYRA_PROF_RENDER_FLUSH() ((void)0)
+ 
+ #endif
+ 
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/stapip_core.hpp b/engine/inc/renderer/3d/pipeline/static/core/stapip_core.hpp
+index bd57b53..9cdc8d2 100644
+--- a/engine/inc/renderer/3d/pipeline/static/core/stapip_core.hpp
++++ b/engine/inc/renderer/3d/pipeline/static/core/stapip_core.hpp
+@@ -33,6 +33,15 @@ class StaPipCore {
+   /** Render 3D via "bags" */
+   void render(StaPipBag* bag);
+ 
++  /**
++   * When set, render() queues qbuffers instead of calling flushBuffers().
++   * endRender() sends the tail and clears this. Other callers leave it off.
++   */
++  void setDeferFlush(bool defer);
++
++  /** Send qbuffers queued by render() and turn deferral off. */
++  void endRender();
++
+   /** Get max vert count of VU1 qbuffer (for optimizations) */
+   u32 getMaxVertCountByParams(const bool& isSingleColor,
+                               const bool& isLightingEnabled,
+@@ -60,6 +69,7 @@ class StaPipCore {
+   lod_t lod;
+ 
+   u32 maxVertCount;
++  bool deferFlush;
+   RendererCore* rendererCore;
+   StapipBagBBoxesCacher cacher;
+ 
+diff --git a/engine/inc/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.hpp b/engine/inc/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.hpp
+index ec32c7d..ec9df66 100644
+--- a/engine/inc/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.hpp
++++ b/engine/inc/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.hpp
+@@ -56,6 +56,14 @@ class StaPipQBufferRenderer {
+ 
+   void flushBuffers();
+ 
++  /**
++   * Qbuffers per geometry packet. 16 is the historical half-buffer flush
++   * (those tags fit in the 128-qword packet). Ground's deferred batch
++   * uses 8, because each render() restarts the VU program and a merged
++   * 16 can trip "Packet is too big". Must divide buffersCount (32).
++   */
++  void setFlushStride(u16 stride);
++
+   void clearLastProgramName();
+ 
+   StaPipVU1Program* getCullProgramByBag(const StaPipBag* bag);
+@@ -72,8 +80,10 @@ class StaPipQBufferRenderer {
+   prim_t* prim;
+   lod_t* lod;
+ 
+-  bool is1stDBufferFlushTime();
+-  bool is2ndDBufferFlushTime();
++  // Sends the stride block when nextBufferIndex lands on a multiple of
++  // flushStride. Sixteen fills the 128-qword packet; deferred draws use 8.
++  void flushIfBlockFull();
++  bool addBuffersDataToPacket(const u32& from, const u32& to);
+ 
+   void sendStaticData() const;
+   void setProgramsCache();
+@@ -85,7 +95,6 @@ class StaPipQBufferRenderer {
+   static const u16 buffersCount;
+ 
+   StaPipVU1Program* getProgramByName(const StaPipProgramName& name);
+-  void addBuffersDataToPacket(const u32& from, const u32& to);
+   void sendPacket();
+   StaPipVU1Program* getAsIsProgramByBag(const StaPipBag* bag);
+   StaPipVU1Program* getCullProgramByType(const StaPipProgramType& programType);
+@@ -108,7 +117,10 @@ class StaPipQBufferRenderer {
+   StaPipProgramsRepository repository;
+ 
+   u16 bufferSize, nextBufferIndex, currentBufferIndex;
++  u16 flushStride;
+   u8 context;
++  // Set while packing a packet that samples a texture. Issue #182.
++  bool gifWaitNeeded;
+ };
+ 
+ }  // namespace Tyra
+diff --git a/engine/src/debug/tyra_prof.cpp b/engine/src/debug/tyra_prof.cpp
+index 2ff7ec2..1049cb8 100644
+--- a/engine/src/debug/tyra_prof.cpp
++++ b/engine/src/debug/tyra_prof.cpp
+@@ -14,4 +14,5 @@ volatile u32 tyra_prof_packages = 0;
+ volatile u32 tyra_prof_render_calls = 0;
+ volatile u32 tyra_prof_bytes_dma = 0;
+ volatile u32 tyra_prof_pad_cycles = 0;
++volatile u32 tyra_prof_render_flushes = 0;
+ #endif
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp
+index c6b2d15..0f9b34e 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_core.cpp
+@@ -25,6 +25,7 @@ namespace Tyra {
+ 
+ StaPipCore::StaPipCore() {
+   maxVertCount = 0;
++  deferFlush = false;
+   setPrim();
+   setLod();
+ }
+@@ -201,11 +202,32 @@ void StaPipCore::render(StaPipBag* bag) {
+ 
+   if (texBuffers) delete texBuffers;
+ 
+-  qbufferRenderer.flushBuffers();
++  // GroundRenderer::draw turns this on, submits every fine patch, detail
++  // buffer and the ring, then endRender() flushes the tail. cull()/clip()
++  // still send on the flush stride (8 while deferred) so the 128-qword
++  // packet cannot overflow.
++  if (!deferFlush) qbufferRenderer.flushBuffers();
+ 
+   Verbose("Render finished");
+ }
+ 
++void StaPipCore::setDeferFlush(bool defer) {
++  if (defer == deferFlush) return;
++  // Drop a partial block under the old stride before the modulus changes.
++  qbufferRenderer.flushBuffers();
++  deferFlush = defer;
++  // 8, not the normal 16: a deferred batch restarts the VU program on
++  // every render(), and 16 qbuffers of tags already fill the 128-qword
++  // packet. 8 divides buffersCount. 16 is the historical half flush.
++  qbufferRenderer.setFlushStride(defer ? 8 : 16);
++}
++
++void StaPipCore::endRender() {
++  qbufferRenderer.flushBuffers();
++  deferFlush = false;
++  qbufferRenderer.setFlushStride(16);
++}
++
+ void StaPipCore::renderPkgs(StaPipBagPackage* packages, const bool& doClip,
+                             u16 count) {
+   for (u16 i = 0; i < count; i++) {
+diff --git a/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp b/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
+index 0b03a73..e9cf967 100644
+--- a/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
++++ b/engine/src/renderer/3d/pipeline/static/core/stapip_qbuffer_renderer.cpp
+@@ -49,7 +49,9 @@ const u16 StaPipQBufferRenderer::buffersCount = 32;
+ StaPipQBufferRenderer::StaPipQBufferRenderer() {
+   currentBufferIndex = 0;
+   nextBufferIndex = 0;
++  flushStride = buffersCount / 2;
+   context = 0;
++  gifWaitNeeded = false;
+   lastProgramName = StaPipUndefinedProgram;
+ 
+   qbuffersPacketSize = 4 * buffersCount;
+@@ -255,24 +257,33 @@ u16 StaPipQBufferRenderer::getQBufferIndex(StaPipQBuffer* buffer) {
+   return 0;
+ }
+ 
+-bool StaPipQBufferRenderer::is1stDBufferFlushTime() {
+-  return nextBufferIndex == buffersCount / 2;
++void StaPipQBufferRenderer::setFlushStride(u16 stride) {
++  // 0 would divide in the flush. Anything that does not divide 32 would
++  // make the wrap block the wrong size.
++  if (stride == 0 || (buffersCount % stride) != 0) stride = buffersCount / 2;
++  flushStride = stride;
+ }
+ 
+-bool StaPipQBufferRenderer::is2ndDBufferFlushTime() {
+-  return nextBufferIndex == 0;
++void StaPipQBufferRenderer::flushIfBlockFull() {
++  if ((nextBufferIndex % flushStride) != 0) return;
++  // nextBufferIndex == 0 is the wrap after the last buffer, so the block
++  // is the tail, not an empty range. Frame start is also 0, but cull()
++  // is only reached after getBuffer() advances the index, and
++  // flushBuffers() sends nothing in that case.
++  u16 to = nextBufferIndex == 0 ? buffersCount : nextBufferIndex;
++  u16 from = to - flushStride;
++  Verbose("-- Block flush. from: ", from, " to: ", to);
++  if (addBuffersDataToPacket(from, to)) sendPacket();
+ }
+ 
+ void StaPipQBufferRenderer::flushBuffers() {
+-  auto is1stDBuffer = is1stDBufferFlushTime();
+-  auto is2ndDBuffer = is2ndDBufferFlushTime();
+-
+-  if (!is1stDBuffer && !is2ndDBuffer) {
+-    auto offset = currentBufferIndex >= buffersCount / 2 ? buffersCount / 2 : 0;
+-    auto size = (currentBufferIndex + 1) - offset;
+-    Verbose("-- End flush. from: ", offset, " to: ", offset + size);
+-    addBuffersDataToPacket(offset, offset + size);
+-    sendPacket();
++  // A block boundary means cull()/clip() already sent those qbuffers.
++  // nextBufferIndex == 0 with nothing queued (frame start, or just after
++  // the wrap flush) takes this path and sends nothing.
++  if ((nextBufferIndex % flushStride) != 0) {
++    u16 from = nextBufferIndex - (nextBufferIndex % flushStride);
++    Verbose("-- End flush. from: ", from, " to: ", nextBufferIndex);
++    if (addBuffersDataToPacket(from, nextBufferIndex)) sendPacket();
+   }
+ 
+   currentBufferIndex = 0;
+@@ -294,72 +305,53 @@ static void tyraProfMeshBytes(const StaPipQBuffer* buffer) {
+ #endif
+ 
+ void StaPipQBufferRenderer::cull(StaPipQBuffer* buffer) {
+-  if (buffer->size == 0) {
+-    return;
+-  }
++  if (buffer->size != 0) {
+ #ifdef RACER_PROFILE
+-  tyraProfMeshBytes(buffer);
++    tyraProfMeshBytes(buffer);
+ #endif
+ 
+-  dBufferPrograms[getQBufferIndex(buffer)] = getCullProgramByBag(buffer->bag);
+-
+-  Verbose("Add cull[", getQBufferIndex(buffer), "]: ", buffer->size);
+-
+-  auto is1stDBuffer = is1stDBufferFlushTime();
+-  auto is2ndDBuffer = is2ndDBufferFlushTime();
++    dBufferPrograms[getQBufferIndex(buffer)] = getCullProgramByBag(buffer->bag);
+ 
+-  if (is1stDBuffer || is2ndDBuffer) {
+-    auto from = is1stDBuffer ? 0 : buffersCount / 2;
+-    auto to = from + buffersCount / 2;
+-
+-    Verbose("-- Half flush at ", getQBufferIndex(buffer), ". from: ", from,
+-            " to: ", to);
+-
+-    addBuffersDataToPacket(from, to);
+-    sendPacket();
++    Verbose("Add cull[", getQBufferIndex(buffer), "]: ", buffer->size);
+   }
++  // Still runs when size is 0: getBuffer() already advanced the index,
++  // and a boundary there has to send the previous block.
++  flushIfBlockFull();
+ }
+ 
+ void StaPipQBufferRenderer::clip(StaPipQBuffer* buffer) {
+-  if (buffer->size == 0) {
+-    return;
+-  }
++  if (buffer->size != 0) {
+ #ifdef RACER_PROFILE
+-  tyraProfMeshBytes(buffer);
++    tyraProfMeshBytes(buffer);
+ #endif
+ 
+-  dBufferPrograms[getQBufferIndex(buffer)] = getAsIsProgramByBag(buffer->bag);
++    dBufferPrograms[getQBufferIndex(buffer)] = getAsIsProgramByBag(buffer->bag);
+ 
+-  clipper.clip(buffer);
++    clipper.clip(buffer);
+ 
+-  Verbose("Add clip[", getQBufferIndex(buffer), "]: ", buffer->size);
+-
+-  auto is1stDBuffer = is1stDBufferFlushTime();
+-  auto is2ndDBuffer = is2ndDBufferFlushTime();
+-
+-  if (is1stDBuffer || is2ndDBuffer) {
+-    auto from = is1stDBuffer ? 0 : buffersCount / 2;
+-    auto to = from + buffersCount / 2;
+-
+-    Verbose("-- Half flush at ", getQBufferIndex(buffer), ". from: ", from,
+-            " to: ", to);
+-
+-    addBuffersDataToPacket(from, to);
+-    sendPacket();
++    Verbose("Add clip[", getQBufferIndex(buffer), "]: ", buffer->size);
+   }
++  flushIfBlockFull();
+ }
+ 
+ void StaPipQBufferRenderer::clearLastProgramName() {
+   lastProgramName = StaPipUndefinedProgram;
+ }
+ 
+-void StaPipQBufferRenderer::addBuffersDataToPacket(const u32& from,
++bool StaPipQBufferRenderer::addBuffersDataToPacket(const u32& from,
+                                                    const u32& to) {
+   auto* currentPacket = packets[context];
+   packet2_reset(currentPacket, false);
++  gifWaitNeeded = false;
++  bool any = false;
+ 
+   for (u32 i = from; i < to; i++) {
+     if (!buffers[i]->any()) continue;
++    any = true;
++
++    // Issue #182 is a texture upload racing the next xgkick. Remember
++    // it for sendPacket(); an untextured packet does not wait on GIF.
++    if (buffers[i]->bag->texture) gifWaitNeeded = true;
+ 
+     auto* program = dBufferPrograms[i];
+ 
+@@ -376,7 +368,9 @@ void StaPipQBufferRenderer::addBuffersDataToPacket(const u32& from,
+     }
+   }
+ 
++  if (!any) return false;
+   packet2_utils_vu_add_end_tag(currentPacket);
++  return true;
+ }
+ 
+ void StaPipQBufferRenderer::sendPacket() {
+@@ -386,12 +380,18 @@ void StaPipQBufferRenderer::sendPacket() {
+               "Packet is too big. Internal error");
+ 
+   tyra_prof_wait_vif1();
+-  tyra_prof_wait_gif();  // Wait for texture. Issue #182.
++  // Issue #182: a texture upload on GIF races the next xgkick if we do
++  // not wait. This game's ground bags leave texture null, so those
++  // packets skip the wait. Any buffer in the packet with a texture
++  // keeps it (gifWaitNeeded, set while packing).
++  if (gifWaitNeeded) tyra_prof_wait_gif();
++  gifWaitNeeded = false;
+ 
+   // dma_wait_fast(); // This have no impact on performance
+ 
+   dma_channel_send_packet2(currentPacket, DMA_CHANNEL_VIF1, true);
+   TYRA_PROF_KICK(packet2_get_qw_count(currentPacket) << 4);
++  TYRA_PROF_RENDER_FLUSH();
+ 
+   // Switch packet, so we can proceed during DMA transfer
+   context = !context;
