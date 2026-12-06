@@ -6,12 +6,21 @@
 #include <math3d.h>
 #include <packet2.h>
 #include <packet2_chain.h>
+#include <packet2_utils.h>
 #include <stdio.h>
 
-// World lines, then the HUD. Each REF is at most 1024 qwords (4 of header
-// and 340 lines * 3). The tag packet that points at them stays under that
-// cap too. 8192 world segments plus 2048 screen segments is one chain:
-// 10240 * 3 + the headers fit in the payload below.
+// .name RacerLinesVU1 / RacerHfVU1 / VU1DrawFinish.
+extern u32 RacerLinesVU1_CodeStart __attribute__((section(".vudata")));
+extern u32 RacerLinesVU1_CodeEnd __attribute__((section(".vudata")));
+extern u32 RacerHfVU1_CodeStart __attribute__((section(".vudata")));
+extern u32 RacerHfVU1_CodeEnd __attribute__((section(".vudata")));
+extern u32 VU1DrawFinish_CodeStart __attribute__((section(".vudata")));
+extern u32 VU1DrawFinish_CodeEnd __attribute__((section(".vudata")));
+
+// World lines go to VU1 (one matrix per part). RACER_LINES_CPU keeps the
+// EE clip instead. Screen pixels are a PATH3 chain after that, z-test off.
+// Each GIF REF is at most 1024 qwords. 8192 world segments plus 2048
+// screen segments fit in the payload below.
 
 namespace Racer {
 namespace Lines {
@@ -282,12 +291,203 @@ int packClass(bool depth, int kind) {
   return written;
 }
 
+unsigned vuWords(u32* start, u32* end) {
+  unsigned count = static_cast<unsigned>(end - start) / 2;
+  if (count & 1) count++;
+  return count;
+}
+
+void addFlush(packet2_t* packet) {
+  packet2_chain_open_cnt(packet, 0, 0, 0);
+  packet2_vif_flush(packet, 0);
+  packet2_vif_nop(packet, 0);
+  packet2_chain_close_tag(packet);
+}
+
+void addFloat4(packet2_t* packet, u32 addr, const float* f) {
+  packet2_utils_vu_open_unpack(packet, addr, false);
+  for (int i = 0; i < 4; i++) packet2_add_float(packet, f[i]);
+  packet2_utils_vu_close_unpack(packet);
+}
+
+// Upload the line program just after the terrain program. Both stay
+// resident: ground MSCALS 0, lines MSCAL the address returned here.
+// False means it does not fit under draw-finish, and the EE clip runs.
+bool vuAddress(unsigned* addr) {
+  static int state = 0;
+  static unsigned at = 0;
+  if (state == 0) {
+    unsigned hf = vuWords(&RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
+    unsigned mine = vuWords(&RacerLinesVU1_CodeStart, &RacerLinesVU1_CodeEnd);
+    unsigned fin = vuWords(&VU1DrawFinish_CodeStart, &VU1DrawFinish_CodeEnd);
+    unsigned top = 1000 - fin;
+    at = (hf + 2u) & ~1u;
+    if (mine == 0 || at + mine >= top) {
+      printf("LINES vu program %u words at %u does not fit under %u, EE clip\n", mine, at, top);
+      state = -1;
+    } else {
+      u32 qw = packet2_utils_get_packet_size_for_program(&RacerLinesVU1_CodeStart,
+                                                         &RacerLinesVU1_CodeEnd);
+      packet2_t* up = packet2_create(static_cast<u16>(qw + 2), P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+      if (!up) trap("vu alloc", qw, 0);
+      packet2_vif_add_micro_program(up, at, &RacerLinesVU1_CodeStart, &RacerLinesVU1_CodeEnd);
+      packet2_utils_vu_add_end_tag(up);
+      dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+      dma_channel_send_packet2(up, DMA_CHANNEL_VIF1, true);
+      dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+      packet2_free(up);
+      state = 1;
+    }
+  }
+  *addr = at;
+  return state == 1;
+}
+
+struct alignas(16) VuSeg {
+  float ax, ay, az, aw;
+  float bx, by, bz, bw;
+  float cr, cg, cb, ca;
+};
+
+// Transform and clip world segments on VU1. The payload holds the
+// segments; SyncDCache runs before the send because those REFs are what
+// VIF reads. Returns false when the program did not fit.
+bool submitVu() {
+  unsigned addr = 0;
+  if (!vuAddress(&addr)) return false;
+  VuSeg* dst = reinterpret_cast<VuSeg*>(payload);
+  static_assert(sizeof(VuSeg) == 48, "vu segment is 3 qwords");
+  if (static_cast<unsigned>(nSeg) * 3u > kPayloadQw) trap("vu segs", static_cast<unsigned>(nSeg) * 3u, kPayloadQw);
+
+  struct Range {
+    int begin;
+    int n;
+    Tyra::M4x4 mvp;
+  };
+  Range ranges[kMaxParts];
+  int nRanges = 0;
+  int cursor = 0;
+  for (int p = 0; p < nParts; p++) {
+    int begin = cursor;
+    for (int i = 0; i < nSeg; i++) {
+      if (segs[i].part != p) continue;
+      VuSeg& s = dst[cursor++];
+      s.ax = segs[i].a.x;
+      s.ay = segs[i].a.y;
+      s.az = segs[i].a.z;
+      s.aw = 1.0F;
+      s.bx = segs[i].b.x;
+      s.by = segs[i].b.y;
+      s.bz = segs[i].b.z;
+      s.bw = 1.0F;
+      s.cr = segs[i].c.r;
+      s.cg = segs[i].c.g;
+      s.cb = segs[i].c.b;
+      s.ca = segs[i].c.a;
+    }
+    if (cursor == begin) continue;
+    // Code `part * view` is view * part in the usual product, which is
+    // what the VU's column multiply applies to a local point.
+    ranges[nRanges].begin = begin;
+    ranges[nRanges].n = cursor - begin;
+    ranges[nRanges].mvp = parts[p] * view;
+    nRanges++;
+  }
+  if (cursor != nSeg) return false;
+
+  constexpr unsigned kBatch = 128;
+  constexpr unsigned kVifQw = 1024;
+  static packet2_t* vif = nullptr;
+  if (!vif) vif = packet2_create(kVifQw, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+  if (!vif) trap("vif alloc", kVifQw, 0);
+  packet2_reset(vif, false);
+
+  float scale[4] = {2048.0F, 2048.0F, static_cast<float>(0xFFFFFF) / 32.0F, 0.0F};
+  float konst[4] = {0.5F, clipZNear, clipZFar, 256.0F};
+  float thick[4] = {2049.0F / 2048.0F, 2049.0F / 2048.0F, 1.0F, 1.0F};
+  addFloat4(vif, 4, scale);
+  addFloat4(vif, 5, konst);
+  addFloat4(vif, 8, thick);
+  packet2_utils_vu_open_unpack(vif, 7, false);
+  // EOP, nloop filled by the VU. High word: LINESTRIP, AA1, PRE, nreg 2.
+  packet2_add_u32(vif, 0x8000);
+  packet2_add_u32(vif, 0x20414000);
+  packet2_add_u32(vif, 0x51);
+  packet2_add_u32(vif, 0);
+  packet2_utils_vu_close_unpack(vif);
+  packet2_utils_vu_open_unpack(vif, 16, false);
+  packet2_add_u32(vif, 0x8001);
+  packet2_add_u32(vif, 0x10000000);
+  packet2_add_u32(vif, 0x0E);
+  packet2_add_u32(vif, 0);
+  if (depthOn) {
+    packet2_add_2x_s64(vif, GS_SET_TEST(DRAW_ENABLE, ATEST_METHOD_NOTEQUAL, 0x00, ATEST_KEEP_FRAMEBUFFER,
+                                        DRAW_DISABLE, DRAW_DISABLE, DRAW_ENABLE, ZTEST_METHOD_GREATER_EQUAL),
+                       GS_REG_TEST);
+  } else {
+    packet2_add_2x_s64(vif, GS_SET_TEST(0, 0, 0, 0, 0, 0, DRAW_ENABLE, ZTEST_METHOD_ALLPASS), GS_REG_TEST);
+  }
+  packet2_utils_vu_close_unpack(vif);
+
+  for (int r = 0; r < nRanges; r++) {
+    // The previous part's program still reads the matrix until it finishes.
+    addFlush(vif);
+    const float* mat = reinterpret_cast<const float*>(ranges[r].mvp.data);
+    packet2_utils_vu_open_unpack(vif, 0, false);
+    for (int k = 0; k < 16; k++) packet2_add_float(vif, mat[k]);
+    packet2_utils_vu_close_unpack(vif);
+    int done = 0;
+    while (done < ranges[r].n) {
+      int batch = ranges[r].n - done;
+      if (batch > static_cast<int>(kBatch)) batch = static_cast<int>(kBatch);
+      addFlush(vif);
+      packet2_utils_vu_open_unpack(vif, 6, false);
+      packet2_add_u32(vif, static_cast<u32>(batch));
+      packet2_add_u32(vif, 0);
+      packet2_add_u32(vif, 0);
+      packet2_add_u32(vif, 0);
+      packet2_utils_vu_close_unpack(vif);
+      // UNPACK NUM is 8 bits (0 means 256). 128 segments are 384 qwords,
+      // so the REF is split the same way the terrain sender splits.
+      VuSeg* slice = dst + ranges[r].begin + done;
+      unsigned qwords = static_cast<unsigned>(batch) * 3u;
+      unsigned sent = 0;
+      auto* bytes = reinterpret_cast<unsigned char*>(slice);
+      while (sent < qwords) {
+        unsigned n = qwords - sent;
+        if (n > 128) n = 128;
+        packet2_utils_vu_add_unpack_data(vif, 32 + sent,
+                                        reinterpret_cast<Tyra::Vec4*>(bytes + sent * 16), n, false);
+        sent += n;
+      }
+      packet2_utils_vu_add_start_program(vif, addr);
+      done += batch;
+    }
+  }
+  addFlush(vif);
+  packet2_utils_vu_add_end_tag(vif);
+  unsigned used = packet2_get_qw_count(vif);
+  if (used > kVifQw) trap("vif", used, kVifQw);
+  // The segment REFs and the tag packet. PCSX2 will not show a stale one.
+  syncRange(payload, static_cast<unsigned>(cursor) * sizeof(VuSeg));
+  syncRange(vif->base, used << 4);
+  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+  dma_channel_send_packet2(vif, DMA_CHANNEL_VIF1, true);
+  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+  return true;
+}
+
 void send(bool frameEnd, unsigned pushed) {
   unsigned t0 = eeCycles();
   nRefs = 0;
   payloadQw = 0;
   int visible = 0;
-  if (nSeg > 0) visible += packClass(depthOn, 0);
+  bool vu = false;
+#ifndef RACER_LINES_CPU
+  if (nSeg > 0) vu = submitVu();
+#endif
+  if (!vu && nSeg > 0) visible += packClass(depthOn, 0);
+  else if (vu) visible += nSeg;
   if (nPix > 0) visible += packClass(false, 1);
 
   static packet2_t* tag = nullptr;

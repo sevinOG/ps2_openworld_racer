@@ -1,0 +1,638 @@
+; Line VU1. VCL schedules this. The line after a branch is the
+; fall-through, not the delay slot. There are no nop instructions.
+;
+; Memory, matching racer_linemodel.cpp:
+;   0..3   matrix columns. w of the point is taken as 1, same as
+;          Tyra's M4x4 * Vec4.
+;   4      scale (2048, 2048, 0xFFFFFF/32, 0)
+;   5      x = 0.5, y = zNear, z = zFar, w = 256 (the depth bias
+;          added before ftoi4, which is 4096 in GS z)
+;   6      x = segment count
+;   7      line giftag. Low word 0x8000 (EOP, nloop 0). The VU adds
+;          4 * lines into that word. High word 0x20414000 is LINESTRIP,
+;          AA1, PRE, nreg 2. ADC on the first of each pair restarts it.
+;   8      (2049/2048, 2049/2048, 1, 1) for the thickening pass
+;   16..17 GS TEST giftag, xgkick'd first
+;   32     segments, 3 qwords each: posA, posB, color. Up to 128.
+;   448    GS output 0 (giftag + 8 lines * 4 verts * 2)
+;   560    GS output 1
+;   830/831 clipped endpoints, 832 color
+;   900..905 count, src, outN, kick, dest, bufsel
+;
+; Clip matches the EE line clipper: x and y against +-0.5*w, z against
+; the constant near and far. That 0.5*w edge is GS x = 3072, which does
+; not wrap; the terrain program's 0.996 guard is for a +-w box and is
+; not used here. Signs are clipw of (value, 0, 0, 0). ilw is not used
+; on a float. fcand writes VI01, so loop counters live in 900..905
+; across every flag test.
+
+.syntax new
+.name RacerLinesVU1
+.vu
+.init_vf_all
+.init_vi_all
+
+--enter
+in_hw_clip CLIP
+--endenter
+
+#macro Xform
+    mul            acc,        m0,      vert[x]
+    madd           acc,        m1,      vert[y]
+    madd           acc,        m2,      vert[z]
+    madd           vert,       m3,      vf00[w]
+#endmacro
+
+#macro FlagPos
+    sub            wt,         vf00,    vf00
+    add.x          wt,         vf00,    da[x]
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      wt,         wt
+--barrier
+    fcand          VI01,       0x000001
+--barrier
+    iadd           flag,       VI01,    vi00
+--barrier
+#endmacro
+
+#macro FlagNeg
+    sub            wt,         vf00,    vf00
+    add.x          wt,         vf00,    da[x]
+--barrier
+    fcset          0x000000
+--barrier
+    clipw.xyz      wt,         wt
+--barrier
+    fcand          VI01,       0x000002
+--barrier
+    iadd           flag,       VI01,    vi00
+--barrier
+#endmacro
+
+#macro StoreVert: imm
+    div            q,          vf00[w], vert[w]
+--barrier
+    mul.xyz        vert,       vert,    q
+    mula.xyz       acc,        scale,   vf00[w]
+    madd.xyz       vert,       vert,    scale
+    add.z          vert,       vert,    konst[w]
+    ftoi4.xyz      vert,       vert
+    lq             col,        832(vi00)
+    loi            255
+    mini.xyz       col,        col,     i
+    max.xyz        col,        col,     vf00[x]
+    ftoi0          col,        col
+    sq             col,        0(dest)
+    sq.xyz         vert,       1(dest)
+--barrier
+    iaddiu         adcv,       vi00,    imm
+    isw.w          adcv,       1(dest)
+    iaddiu         dest,       dest,    2
+#endmacro
+
+#macro StoreVertThick: imm
+    div            q,          vf00[w], vert[w]
+--barrier
+    mul.xyz        vert,       vert,    q
+    mula.xyz       acc,        scale,   vf00[w]
+    madd.xyz       vert,       vert,    scale
+    add.z          vert,       vert,    konst[w]
+    mul.xy         vert,       vert,    thick
+    ftoi4.xyz      vert,       vert
+    lq             col,        832(vi00)
+    loi            255
+    mini.xyz       col,        col,     i
+    max.xyz        col,        col,     vf00[x]
+    ftoi0          col,        col
+    sq             col,        0(dest)
+    sq.xyz         vert,       1(dest)
+--barrier
+    iaddiu         adcv,       vi00,    imm
+    isw.w          adcv,       1(dest)
+    iaddiu         dest,       dest,    2
+#endmacro
+
+#vuprog RacerLinesVU1
+
+    lq             m0,         0(vi00)
+    lq             m1,         1(vi00)
+    lq             m2,         2(vi00)
+    lq             m3,         3(vi00)
+    lq             scale,      4(vi00)
+    lq             konst,      5(vi00)
+    lq             thick,      8(vi00)
+    ilw.x          count,      6(vi00)
+    iaddiu         src,        vi00,    32
+    iadd           outN,       vi00,    vi00
+    iaddiu         kick,       vi00,    448
+    iaddiu         dest,       vi00,    449
+    iadd           bufsel,     vi00,    vi00
+    isw.x          count,      900(vi00)
+    isw.x          src,        901(vi00)
+    isw.x          outN,       902(vi00)
+    isw.x          kick,       903(vi00)
+    isw.x          dest,       904(vi00)
+    isw.x          bufsel,     905(vi00)
+    iaddiu         xtest,      vi00,    16
+    xgkick         xtest
+--barrier
+
+line_loop:
+    ilw.x          count,      900(vi00)
+    ilw.x          src,        901(vi00)
+    ibeq           count,      vi00,    flush_rest
+    lq             vert,       0(src)
+    Xform
+    sq             vert,       830(vi00)
+    lq             vert,       1(src)
+    Xform
+    sq             vert,       831(vi00)
+    lq             col,        2(src)
+    sq             col,        832(vi00)
+--barrier
+
+    ; Outcode both ends. Bit 0 +x, 1 -x, 2 +y, 3 -y, 4 near, 5 far.
+    iadd           ca,         vi00,    vi00
+    iadd           cb,         vi00,    vi00
+    lq             pa,         830(vi00)
+    mul.x          da,         pa[w],   konst[x]
+    sub.x          da,         pa[x],   da
+    FlagPos
+    ibeq           flag,       vi00,    ca_px_no
+    iaddiu         ca,         ca,      1
+ca_px_no:
+    lq             pa,         830(vi00)
+    mul.x          da,         pa[w],   konst[x]
+    add.x          da,         pa[x],   da
+    FlagNeg
+    ibeq           flag,       vi00,    ca_nx_no
+    iaddiu         ca,         ca,      2
+ca_nx_no:
+    lq             pa,         830(vi00)
+    mul.x          da,         pa[w],   konst[x]
+    sub.x          da,         pa[y],   da
+    FlagPos
+    ibeq           flag,       vi00,    ca_py_no
+    iaddiu         ca,         ca,      4
+ca_py_no:
+    lq             pa,         830(vi00)
+    mul.x          da,         pa[w],   konst[x]
+    add.x          da,         pa[y],   da
+    FlagNeg
+    ibeq           flag,       vi00,    ca_ny_no
+    iaddiu         ca,         ca,      8
+ca_ny_no:
+    lq             pa,         830(vi00)
+    sub.x          da,         pa[z],   konst[y]
+    FlagPos
+    ibeq           flag,       vi00,    ca_nz_no
+    iaddiu         ca,         ca,      16
+ca_nz_no:
+    lq             pa,         830(vi00)
+    sub.x          da,         pa[z],   konst[z]
+    FlagNeg
+    ibeq           flag,       vi00,    ca_fz_no
+    iaddiu         ca,         ca,      32
+ca_fz_no:
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    sub.x          da,         pb[x],   da
+    FlagPos
+    ibeq           flag,       vi00,    cb_px_no
+    iaddiu         cb,         cb,      1
+cb_px_no:
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    add.x          da,         pb[x],   da
+    FlagNeg
+    ibeq           flag,       vi00,    cb_nx_no
+    iaddiu         cb,         cb,      2
+cb_nx_no:
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    sub.x          da,         pb[y],   da
+    FlagPos
+    ibeq           flag,       vi00,    cb_py_no
+    iaddiu         cb,         cb,      4
+cb_py_no:
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    add.x          da,         pb[y],   da
+    FlagNeg
+    ibeq           flag,       vi00,    cb_ny_no
+    iaddiu         cb,         cb,      8
+cb_ny_no:
+    lq             pb,         831(vi00)
+    sub.x          da,         pb[z],   konst[y]
+    FlagPos
+    ibeq           flag,       vi00,    cb_nz_no
+    iaddiu         cb,         cb,      16
+cb_nz_no:
+    lq             pb,         831(vi00)
+    sub.x          da,         pb[z],   konst[z]
+    FlagNeg
+    ibeq           flag,       vi00,    cb_fz_no
+    iaddiu         cb,         cb,      32
+cb_fz_no:
+    iand           both,       ca,      cb
+    ibne           both,       vi00,    line_advance
+    ior            any,        ca,      cb
+    ibeq           any,        vi00,    shade_line
+
+    ; +x. lim = +0.5, component x. Outside when d > 0.
+plane_px:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    mul.x          da,         pa[w],   konst[x]
+    sub.x          da,         pa[x],   da
+    FlagPos
+    iadd           aOut,       flag,    vi00
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    sub.x          da,         pb[x],   da
+    FlagPos
+    iadd           bOut,       flag,    vi00
+    ibne           aOut,       vi00,    px_a
+    ibne           bOut,       vi00,    px_b
+    b              plane_nx
+px_a:
+    ibne           bOut,       vi00,    line_advance
+    iaddiu         repA,       vi00,    1
+    add.x          lim,        vf00,    konst[x]
+    b              lerp_x
+px_b:
+    iadd           repA,       vi00,    vi00
+    add.x          lim,        vf00,    konst[x]
+lerp_x:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    add.x          av,         vf00,    pa[x]
+    add.x          bv,         vf00,    pb[x]
+    b              lerp_xy
+
+plane_nx:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    mul.x          da,         pa[w],   konst[x]
+    add.x          da,         pa[x],   da
+    FlagNeg
+    iadd           aOut,       flag,    vi00
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    add.x          da,         pb[x],   da
+    FlagNeg
+    iadd           bOut,       flag,    vi00
+    ibne           aOut,       vi00,    nx_a
+    ibne           bOut,       vi00,    nx_b
+    b              plane_py
+nx_a:
+    ibne           bOut,       vi00,    line_advance
+    iaddiu         repA,       vi00,    1
+    sub.x          lim,        vf00,    konst[x]
+    b              lerp_x2
+nx_b:
+    iadd           repA,       vi00,    vi00
+    sub.x          lim,        vf00,    konst[x]
+lerp_x2:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    add.x          av,         vf00,    pa[x]
+    add.x          bv,         vf00,    pb[x]
+    b              lerp_xy_nx
+
+plane_py:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    mul.x          da,         pa[w],   konst[x]
+    sub.x          da,         pa[y],   da
+    FlagPos
+    iadd           aOut,       flag,    vi00
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    sub.x          da,         pb[y],   da
+    FlagPos
+    iadd           bOut,       flag,    vi00
+    ibne           aOut,       vi00,    py_a
+    ibne           bOut,       vi00,    py_b
+    b              plane_ny
+py_a:
+    ibne           bOut,       vi00,    line_advance
+    iaddiu         repA,       vi00,    1
+    add.x          lim,        vf00,    konst[x]
+    b              lerp_y
+py_b:
+    iadd           repA,       vi00,    vi00
+    add.x          lim,        vf00,    konst[x]
+lerp_y:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    add.x          av,         vf00,    pa[y]
+    add.x          bv,         vf00,    pb[y]
+    b              lerp_xy_py
+
+plane_ny:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    mul.x          da,         pa[w],   konst[x]
+    add.x          da,         pa[y],   da
+    FlagNeg
+    iadd           aOut,       flag,    vi00
+    lq             pb,         831(vi00)
+    mul.x          da,         pb[w],   konst[x]
+    add.x          da,         pb[y],   da
+    FlagNeg
+    iadd           bOut,       flag,    vi00
+    ibne           aOut,       vi00,    ny_a
+    ibne           bOut,       vi00,    ny_b
+    b              plane_nz
+ny_a:
+    ibne           bOut,       vi00,    line_advance
+    iaddiu         repA,       vi00,    1
+    sub.x          lim,        vf00,    konst[x]
+    b              lerp_y2
+ny_b:
+    iadd           repA,       vi00,    vi00
+    sub.x          lim,        vf00,    konst[x]
+lerp_y2:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    add.x          av,         vf00,    pa[y]
+    add.x          bv,         vf00,    pb[y]
+    b              lerp_xy_ny
+
+plane_nz:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    sub.x          da,         pa[z],   konst[y]
+    FlagPos
+    iadd           aOut,       flag,    vi00
+    lq             pb,         831(vi00)
+    sub.x          da,         pb[z],   konst[y]
+    FlagPos
+    iadd           bOut,       flag,    vi00
+    ibne           aOut,       vi00,    nz_a
+    ibne           bOut,       vi00,    nz_b
+    b              plane_fz
+nz_a:
+    ibne           bOut,       vi00,    line_advance
+    iaddiu         repA,       vi00,    1
+    b              lerp_z_near
+nz_b:
+    iadd           repA,       vi00,    vi00
+lerp_z_near:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    sub.x          num,        konst[y], pa[z]
+    sub.x          den,        pb[z],   pa[z]
+    div            q,          num[x],  den[x]
+--barrier
+    b              lerp_store
+
+plane_fz:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    sub.x          da,         pa[z],   konst[z]
+    FlagNeg
+    iadd           aOut,       flag,    vi00
+    lq             pb,         831(vi00)
+    sub.x          da,         pb[z],   konst[z]
+    FlagNeg
+    iadd           bOut,       flag,    vi00
+    ibne           aOut,       vi00,    fz_a
+    ibne           bOut,       vi00,    fz_b
+    b              shade_line
+fz_a:
+    ibne           bOut,       vi00,    line_advance
+    iaddiu         repA,       vi00,    1
+    b              lerp_z_far
+fz_b:
+    iadd           repA,       vi00,    vi00
+lerp_z_far:
+    lq             pa,         830(vi00)
+    lq             pb,         831(vi00)
+--barrier
+    sub.x          num,        konst[z], pa[z]
+    sub.x          den,        pb[z],   pa[z]
+    div            q,          num[x],  den[x]
+--barrier
+    b              lerp_store_fz
+
+; p = (av - pa.w*lim) / ((pb.w-pa.w)*lim - (bv-av))
+lerp_xy:
+    mul.x          num,        pa[w],   lim[x]
+    sub.x          num,        av,      num
+    sub.x          dw,         pb[w],   pa[w]
+    mul.x          den,        dw,      lim[x]
+    sub.x          dcmp,       bv,      av
+    sub.x          den,        den,     dcmp
+    div            q,          num[x],  den[x]
+--barrier
+    b              lerp_store_px
+lerp_xy_nx:
+    mul.x          num,        pa[w],   lim[x]
+    sub.x          num,        av,      num
+    sub.x          dw,         pb[w],   pa[w]
+    mul.x          den,        dw,      lim[x]
+    sub.x          dcmp,       bv,      av
+    sub.x          den,        den,     dcmp
+    div            q,          num[x],  den[x]
+--barrier
+    b              lerp_store_nx
+lerp_xy_py:
+    mul.x          num,        pa[w],   lim[x]
+    sub.x          num,        av,      num
+    sub.x          dw,         pb[w],   pa[w]
+    mul.x          den,        dw,      lim[x]
+    sub.x          dcmp,       bv,      av
+    sub.x          den,        den,     dcmp
+    div            q,          num[x],  den[x]
+--barrier
+    b              lerp_store_py
+lerp_xy_ny:
+    mul.x          num,        pa[w],   lim[x]
+    sub.x          num,        av,      num
+    sub.x          dw,         pb[w],   pa[w]
+    mul.x          den,        dw,      lim[x]
+    sub.x          dcmp,       bv,      av
+    sub.x          den,        den,     dcmp
+    div            q,          num[x],  den[x]
+--barrier
+    b              lerp_store_ny
+
+lerp_store:
+    sub            delta,      pb,      pa
+    mul            delta,      delta,   q
+    add            out,        pa,      delta
+    ibne           repA,       vi00,    store_a_nz
+    sq             out,        831(vi00)
+--barrier
+    b              plane_fz
+store_a_nz:
+    sq             out,        830(vi00)
+--barrier
+    b              plane_fz
+lerp_store_fz:
+    sub            delta,      pb,      pa
+    mul            delta,      delta,   q
+    add            out,        pa,      delta
+    ibne           repA,       vi00,    store_a_fz
+    sq             out,        831(vi00)
+--barrier
+    b              shade_line
+store_a_fz:
+    sq             out,        830(vi00)
+--barrier
+    b              shade_line
+lerp_store_px:
+    sub            delta,      pb,      pa
+    mul            delta,      delta,   q
+    add            out,        pa,      delta
+    ibne           repA,       vi00,    store_a_px
+    sq             out,        831(vi00)
+--barrier
+    b              plane_nx
+store_a_px:
+    sq             out,        830(vi00)
+--barrier
+    b              plane_nx
+lerp_store_nx:
+    sub            delta,      pb,      pa
+    mul            delta,      delta,   q
+    add            out,        pa,      delta
+    ibne           repA,       vi00,    store_a_nx
+    sq             out,        831(vi00)
+--barrier
+    b              plane_py
+store_a_nx:
+    sq             out,        830(vi00)
+--barrier
+    b              plane_py
+lerp_store_py:
+    sub            delta,      pb,      pa
+    mul            delta,      delta,   q
+    add            out,        pa,      delta
+    ibne           repA,       vi00,    store_a_py
+    sq             out,        831(vi00)
+--barrier
+    b              plane_ny
+store_a_py:
+    sq             out,        830(vi00)
+--barrier
+    b              plane_ny
+lerp_store_ny:
+    sub            delta,      pb,      pa
+    mul            delta,      delta,   q
+    add            out,        pa,      delta
+    ibne           repA,       vi00,    store_a_ny
+    sq             out,        831(vi00)
+--barrier
+    b              plane_nz
+store_a_ny:
+    sq             out,        830(vi00)
+--barrier
+    b              plane_nz
+
+shade_line:
+    ilw.x          dest,       904(vi00)
+    lq             vert,       830(vi00)
+--barrier
+    StoreVert{0xFFFF}
+    lq             vert,       831(vi00)
+--barrier
+    StoreVert{ 0x7FFF }
+    lq             vert,       830(vi00)
+--barrier
+    StoreVertThick{0xFFFF}
+    lq             vert,       831(vi00)
+--barrier
+    StoreVertThick{ 0x7FFF }
+    isw.x          dest,       904(vi00)
+    ilw.x          outN,       902(vi00)
+    iaddiu         outN,       outN,    1
+    isw.x          outN,       902(vi00)
+    iaddiu         eight,      vi00,    8
+    ibne           outN,       eight,   line_advance
+    b              kick_buf
+
+line_advance:
+    ilw.x          src,        901(vi00)
+    ilw.x          count,      900(vi00)
+    iaddiu         src,        src,     3
+    iaddiu         count,      count,   -1
+    isw.x          src,        901(vi00)
+    isw.x          count,      900(vi00)
+    b              line_loop
+
+kick_buf:
+    ilw.x          kick,       903(vi00)
+    ilw.x          outN,       902(vi00)
+    ilw.x          bufsel,     905(vi00)
+    lq             gt,         7(vi00)
+    sq             gt,         0(kick)
+--barrier
+    ilw.x          lo,         7(vi00)
+    iadd           nloop,      outN,    outN
+    iadd           nloop,      nloop,   nloop
+    iadd           lo,         lo,      nloop
+    isw.x          lo,         0(kick)
+--barrier
+    xgkick         kick
+--barrier
+    ibeq           bufsel,     vi00,    kick_use1
+    iaddiu         kick,       vi00,    448
+    iadd           bufsel,     vi00,    vi00
+    b              kick_done
+kick_use1:
+    iaddiu         kick,       vi00,    560
+    iaddiu         bufsel,     vi00,    1
+kick_done:
+    iaddiu         dest,       kick,    1
+    iadd           outN,       vi00,    vi00
+    isw.x          kick,       903(vi00)
+    isw.x          dest,       904(vi00)
+    isw.x          outN,       902(vi00)
+    isw.x          bufsel,     905(vi00)
+    b              line_advance
+
+flush_rest:
+    ilw.x          outN,       902(vi00)
+    ibeq           outN,       vi00,    prog_end
+    b              kick_buf_last
+
+kick_buf_last:
+    ilw.x          kick,       903(vi00)
+    ilw.x          outN,       902(vi00)
+    lq             gt,         7(vi00)
+    sq             gt,         0(kick)
+--barrier
+    ilw.x          lo,         7(vi00)
+    iadd           nloop,      outN,    outN
+    iadd           nloop,      nloop,   nloop
+    iadd           lo,         lo,      nloop
+    isw.x          lo,         0(kick)
+--barrier
+    xgkick         kick
+--barrier
+    iadd           outN,       vi00,    vi00
+    isw.x          outN,       902(vi00)
+
+prog_end:
+    iadd           tmp,        vi00,    vi00
+
+#endvuprog
+
+--exit
+--endexit

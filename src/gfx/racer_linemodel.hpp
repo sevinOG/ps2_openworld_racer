@@ -1,10 +1,11 @@
 #pragma once
-// One GIF chain for the frame's lines. World segments are clipped on the
-// EE with Tyra's planes and packed into REFs; screen segments are already
-// in pixels and are appended after them with the z test off.
+// World lines are transformed and clipped on VU1 (racer_lines_vu1.vclpp),
+// one matrix per part. Screen segments are already in pixels and go out in
+// the same flush, after the z-tested world, on PATH3.
 //
-// RACER_EE_LINES does not use this file. The game keeps Tyra's pushLine /
-// flushLines, the 13-unit help card, and the third-person near clip.
+// RACER_LINES_CPU keeps this sender but clips on the EE. RACER_EE_LINES
+// does not use this file: the game keeps Tyra's pushLine / flushLines, the
+// 13-unit help card, and the third-person near clip.
 //
 // PCSX2 does not model the EE write-back cache. SyncDCache runs on every
 // REF target before the chain is sent; that is for the machine, not the
