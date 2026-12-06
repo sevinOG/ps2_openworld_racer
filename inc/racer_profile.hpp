@@ -77,6 +77,11 @@ class Profiler {
   void noteBeginFrame(unsigned int cycles) { beginCur += cycles; }
   void noteEndFrame(unsigned int cycles) { endCur += cycles; }
 
+  // Geometry chains rebuilt this frame. 0 on a still camera once the ring
+  // and outer caches are full and nothing was edited. Not a Tyra counter,
+  // so it is not a now[] slot.
+  void noteChains(unsigned int n) { chainsCur = n; }
+
   // Call once per frame right after the vsync/flip lap.
   void endFrame() {
     samplePlumb();
@@ -103,6 +108,7 @@ class Profiler {
       sumVisible += lv - lastVisible;
       sumLines += linesThisFrame;
       if (linesThisFrame > mxLines) mxLines = linesThisFrame;
+      sumChains += chainsCur;
       frames++;
       if (frames >= kProfWindow) report();
     }
@@ -110,6 +116,7 @@ class Profiler {
     lastFlushes = util ? util->statFlushes : 0;
     lastVisible = util ? util->statLinesVisible : 0;
     linesThisFrame = 0;
+    chainsCur = 0;
     for (int i = 0; i < ProfCount; i++) cur[i] = 0;
   }
 
@@ -124,7 +131,9 @@ class Profiler {
   unsigned int hist[4] = {};
   unsigned int frames = 0, reports = 0;
   unsigned int linesThisFrame = 0, mxLines = 0;
+  unsigned int chainsCur = 0;
   unsigned long long sumLines = 0, sumFlushes = 0, sumVisible = 0;
+  unsigned long long sumChains = 0;
   unsigned int lastFlushes = 0, lastVisible = 0;
   bool started = false;
   unsigned int tyraFpsMin = 1000, tyraFpsMax = 0;
@@ -230,7 +239,8 @@ class Profiler {
         "clear_wait=%d.%02d "
         "dma_wait=%d.%02d (vif1=%d.%02d gif=%d.%02d) flushcache_n=%u "
         "flushcache=%d.%02d draw_finish_wait=%d.%02d kicks=%u packages=%u "
-        "render_calls=%u render_flushes=%u bytes_dma=%u endframe=%d.%02d\n",
+        "render_calls=%u render_flushes=%u chains_rebuilt=%u bytes_dma=%u "
+        "endframe=%d.%02d\n",
         reports, bf / 100, bf % 100, sl / 100, sl % 100, pd / 100, pd % 100,
         px / 100, px % 100, cw / 100, cw % 100,
         dw / 100, dw % 100, v1 / 100, v1 % 100, gf / 100, gf % 100,
@@ -239,13 +249,14 @@ class Profiler {
         static_cast<unsigned int>(plumb.pkgs / n),
         static_cast<unsigned int>(plumb.renders / n),
         static_cast<unsigned int>(plumb.flushes / n),
+        static_cast<unsigned int>(sumChains / n),
         static_cast<unsigned int>(plumb.bytes / n), ef / 100, ef % 100);
     fflush(stdout);
     reports++;
     frames = 0;
     sumFrame = sumWork = 0;
     mxFrame = mxWork = 0;
-    sumLines = sumFlushes = sumVisible = 0;
+    sumLines = sumFlushes = sumVisible = sumChains = 0;
     mxLines = 0;
     tyraFpsMin = 1000;
     tyraFpsMax = 0;

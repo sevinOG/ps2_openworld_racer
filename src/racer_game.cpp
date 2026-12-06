@@ -272,6 +272,7 @@ void RacerGame::init() {
   equipStockParts();
   Terrain::init();
   ground.init();
+  ground.bindCore(&engine->renderer.core);
   for (int iz = -kGridHalf; iz <= kGridHalf; iz++) {
     for (int ix = -kGridHalf; ix <= kGridHalf; ix++) {
       gGridHeight[(iz + kGridHalf) * kGridSide + (ix + kGridHalf)] =
