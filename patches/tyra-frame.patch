@@ -1,0 +1,420 @@
+diff --git a/engine/inc/audio/audio.hpp b/engine/inc/audio/audio.hpp
+index 68c39b3..3a29c02 100644
+--- a/engine/inc/audio/audio.hpp
++++ b/engine/inc/audio/audio.hpp
+@@ -16,14 +16,22 @@
+ 
+ namespace Tyra {
+ 
++class IrxLoader;
++
+ /** Class responsible for audio. */
+ class Audio {
++  friend class Engine;
++
+  public:
+   Audio();
+   ~Audio();
+ 
+   void init();
+ 
++  // Load libsd and audsrv, then start the audio thread. Boot does neither
++  // until something calls this.
++  void ensureStarted();
++
+   AudioSong song;
+   AudioAdpcm adpcm;
+ 
+@@ -37,6 +45,9 @@ class Audio {
+ 
+   void initAUDSRV();
+   void initThread();
++  void bindLoader(IrxLoader* t_loader) { loader = t_loader; }
++
++  IrxLoader* loader = nullptr;
+ };
+ 
+ }  // namespace Tyra
+diff --git a/engine/inc/debug/tyra_prof.hpp b/engine/inc/debug/tyra_prof.hpp
+index fb20d40..25bdc13 100644
+--- a/engine/inc/debug/tyra_prof.hpp
++++ b/engine/inc/debug/tyra_prof.hpp
+@@ -21,11 +21,14 @@ extern volatile u32 tyra_prof_flushcache_cycles;
+ extern volatile u32 tyra_prof_draw_finish_wait;
+ extern volatile u32 tyra_prof_clear_wait;
+ extern volatile u32 tyra_prof_sleep_n;
++// switchThread on the main thread only. The audio thread is not counted.
+ extern volatile u32 tyra_prof_sleep_cycles;
+ extern volatile u32 tyra_prof_kicks;
+ extern volatile u32 tyra_prof_packages;
+ extern volatile u32 tyra_prof_render_calls;
+ extern volatile u32 tyra_prof_bytes_dma;
++// Sum of Pad::update cycles. The game keeps the per-window max.
++extern volatile u32 tyra_prof_pad_cycles;
+ 
+ static inline u32 tyra_prof_ee_cycles() {
+   u32 c;
+diff --git a/engine/inc/engine.hpp b/engine/inc/engine.hpp
+index 0344edc..0f1d775 100644
+--- a/engine/inc/engine.hpp
++++ b/engine/inc/engine.hpp
+@@ -28,6 +28,13 @@ struct EngineOptions {
+   bool writeLogsToFile = false;
+ 
+   bool loadUsbDriver = false;
++
++  // Tyra splash before the first frame. The game turns this off.
++  bool showSplash = true;
++
++  // Pad init asserts (padPortOpen, "not a dual shock") log and return
++  // instead of trapping. Test builds set this; free play keeps the trap.
++  bool padContinueOnAssert = false;
+ };
+ 
+ class Engine {
+@@ -50,7 +57,7 @@ class Engine {
+   Banner banner;
+ 
+   void realLoop();
+-  void initAll(const bool& loadUsbDriver);
++  void initAll(const EngineOptions& options);
+ };
+ 
+ }  // namespace Tyra
+diff --git a/engine/inc/irx/irx_loader.hpp b/engine/inc/irx/irx_loader.hpp
+index 168797e..e616235 100644
+--- a/engine/inc/irx/irx_loader.hpp
++++ b/engine/inc/irx/irx_loader.hpp
+@@ -21,8 +21,12 @@ class IrxLoader {
+ 
+   void loadAll(const bool& withUsb, const bool& isLoggingToFile);
+ 
++  // libsd then audsrv. loadAll does not call this.
++  void loadAudio();
++
+  private:
+   static bool isLoaded;
++  static bool audioLoaded;
+ 
+   void loadSio2man(const bool& verbose);
+   void loadPadman(const bool& verbose);
+diff --git a/engine/inc/pad/pad.hpp b/engine/inc/pad/pad.hpp
+index 196d636..1a43c45 100644
+--- a/engine/inc/pad/pad.hpp
++++ b/engine/inc/pad/pad.hpp
+@@ -27,6 +27,8 @@ struct PadJoy {
+ 
+ /** Class responsible for player pad */
+ class Pad {
++  friend class Engine;
++
+  public:
+   Pad();
+   ~Pad();
+@@ -53,6 +55,10 @@ class Pad {
+   void handlePressedButtons();
+   int waitPadReady();
+   int initPad();
++  // True: log and return. False: TYRA_ASSERT traps.
++  bool giveUp(const char* msg);
++
++  static bool continueOnAssert;
+ };
+ 
+ }  // namespace Tyra
+\ No newline at end of file
+diff --git a/engine/inc/thread/threading.hpp b/engine/inc/thread/threading.hpp
+index 30e4f27..030c0f2 100644
+--- a/engine/inc/thread/threading.hpp
++++ b/engine/inc/thread/threading.hpp
+@@ -25,6 +25,10 @@ class Threading {
+ 
+   static void switchThread();
+ 
++  // Remember the caller as the main thread. switchThread's profile counter
++  // then ignores the audio thread.
++  static void noteMainThread();
++
+  private:
+   static timespec tv;
+ };
+diff --git a/engine/src/audio/audio.cpp b/engine/src/audio/audio.cpp
+index 194c115..b69171e 100644
+--- a/engine/src/audio/audio.cpp
++++ b/engine/src/audio/audio.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "audio/audio.hpp"
+ #include "debug/debug.hpp"
++#include "irx/irx_loader.hpp"
+ #include "thread/threading.hpp"
+ #include <kernel.h>
+ #include <malloc.h>
+@@ -25,13 +26,20 @@ namespace Tyra {
+ const u16 Audio::threadStackSize = 2 * 1024;
+ 
+ Audio::Audio() {
+-  threadStack = static_cast<u8*>(memalign(sizeof(u8), threadStackSize));
++  threadId = -1;
++  threadStack = nullptr;
+ }
+ 
+ Audio::~Audio() {
+   if (threadStack) delete[] threadStack;
+ }
+ 
++void Audio::ensureStarted() {
++  if (threadId >= 0) return;
++  if (loader) loader->loadAudio();
++  init();
++}
++
+ void Audio::init() {
+   initAUDSRV();
+ 
+@@ -51,6 +59,9 @@ void Audio::initAUDSRV() {
+ }
+ 
+ void Audio::initThread() {
++  if (!threadStack) {
++    threadStack = static_cast<u8*>(memalign(sizeof(u8), threadStackSize));
++  }
+   thread.gp_reg = &_gp;
+   thread.func = reinterpret_cast<void*>(audioThread);
+   thread.stack = threadStack;
+diff --git a/engine/src/debug/tyra_prof.cpp b/engine/src/debug/tyra_prof.cpp
+index 925a610..2ff7ec2 100644
+--- a/engine/src/debug/tyra_prof.cpp
++++ b/engine/src/debug/tyra_prof.cpp
+@@ -13,4 +13,5 @@ volatile u32 tyra_prof_kicks = 0;
+ volatile u32 tyra_prof_packages = 0;
+ volatile u32 tyra_prof_render_calls = 0;
+ volatile u32 tyra_prof_bytes_dma = 0;
++volatile u32 tyra_prof_pad_cycles = 0;
+ #endif
+diff --git a/engine/src/engine.cpp b/engine/src/engine.cpp
+index 92ada7e..69391e4 100644
+--- a/engine/src/engine.cpp
++++ b/engine/src/engine.cpp
+@@ -9,14 +9,16 @@
+ */
+ 
+ #include "engine.hpp"
++#include "thread/threading.hpp"
++#include "debug/tyra_prof.hpp"
+ 
+ namespace Tyra {
+ 
+-Engine::Engine() { initAll(false); }
++Engine::Engine() { initAll(EngineOptions{}); }
+ 
+ Engine::Engine(const EngineOptions& options) {
+   info.writeLogsToFile = options.writeLogsToFile;
+-  initAll(options.loadUsbDriver);
++  initAll(options);
+ }
+ 
+ Engine::~Engine() {}
+@@ -30,17 +32,28 @@ void Engine::run(Game* t_game) {
+ }
+ 
+ void Engine::realLoop() {
++#ifdef RACER_PROFILE
++  u32 a = tyra_prof_ee_cycles();
+   pad.update();
++  tyra_prof_pad_cycles += tyra_prof_ee_cycles() - a;
++#else
++  pad.update();
++#endif
+   game->loop();
+   info.update();
+ }
+ 
+-void Engine::initAll(const bool& loadUsbDriver) {
++void Engine::initAll(const EngineOptions& options) {
+   srand(time(nullptr));
+-  irx.loadAll(loadUsbDriver, info.writeLogsToFile);
++  Threading::noteMainThread();
++  irx.loadAll(options.loadUsbDriver, info.writeLogsToFile);
+   renderer.init();
+-  banner.show(&renderer);
+-  audio.init();
++  if (options.showSplash) banner.show(&renderer);
++  // audsrv, libsd, and the audio thread stay unloaded until
++  // Audio::ensureStarted(). The frame used to nanosleep twice so that
++  // thread could run.
++  audio.bindLoader(&irx);
++  Pad::continueOnAssert = options.padContinueOnAssert;
+   pad.init();
+ }
+ 
+diff --git a/engine/src/irx/irx_loader.cpp b/engine/src/irx/irx_loader.cpp
+index ec7f77d..a8ec967 100644
+--- a/engine/src/irx/irx_loader.cpp
++++ b/engine/src/irx/irx_loader.cpp
+@@ -38,6 +38,7 @@ EXTERN_IRX(usbmass_bd_irx);
+ namespace Tyra {
+ 
+ bool IrxLoader::isLoaded = false;
++bool IrxLoader::audioLoaded = false;
+ 
+ IrxLoader::IrxLoader() {
+   SifInitRpc(0);
+@@ -63,17 +64,22 @@ void IrxLoader::loadAll(const bool& withUsb, const bool& isLoggingToFile) {
+   loadIO(!isLoggingToFile);
+   loadSio2man(!isLoggingToFile);
+   loadPadman(!isLoggingToFile);
+-  loadLibsd(!isLoggingToFile);
+ 
+   if (withUsb) {
+     loadUsbModules(!isLoggingToFile);
+   }
+ 
+-  loadAudsrv(true);
+-
++  // libsd and audsrv wait for Audio::ensureStarted().
+   isLoaded = true;
+ }
+ 
++void IrxLoader::loadAudio() {
++  if (audioLoaded) return;
++  loadLibsd(true);
++  loadAudsrv(true);
++  audioLoaded = true;
++}
++
+ /**
+  * @brief Apply the SBV LMB patch to allow modules to be loaded from a buffer in
+  * EE RAM.
+diff --git a/engine/src/pad/pad.cpp b/engine/src/pad/pad.cpp
+index 684d795..5599a6b 100644
+--- a/engine/src/pad/pad.cpp
++++ b/engine/src/pad/pad.cpp
+@@ -19,9 +19,17 @@
+ 
+ namespace Tyra {
+ 
++bool Pad::continueOnAssert = false;
++
+ /** Init vars, load modules, opens pad port and initializes pad */
+ Pad::Pad() {}
+ 
++bool Pad::giveUp(const char* msg) {
++  if (!continueOnAssert) return false;
++  TYRA_ERROR("Pad: ", msg, " (continuing)");
++  return true;
++}
++
+ Pad::~Pad() {}
+ 
+ // ----
+@@ -35,9 +43,13 @@ void Pad::init() {
+   this->slot = 0;  // Always zero if not using multitap
+ 
+   this->ret = padPortOpen(this->port, this->slot, padBuf);
++  if (this->ret == 0 && giveUp("padPortOpen failed")) return;
+   TYRA_ASSERT(this->ret != 0,
+               "padPortOpen failed! padPortOpen returned: ", this->ret);
+-  TYRA_ASSERT(this->initPad(), "initPad failed!");
++  if (!this->initPad()) {
++    if (continueOnAssert) return;
++    TYRA_ASSERT(false, "initPad failed!");
++  }
+ }
+ 
+ /** Wait when pad will be ready (stable and ready) */
+@@ -70,6 +82,8 @@ int Pad::initPad() {
+   this->waitPadReady();
+ 
+   int modes = padInfoMode(this->port, this->slot, PAD_MODETABLE, -1);
++  if (!modes && giveUp("Connected device is not a dual shock controller"))
++    return 0;
+   TYRA_ASSERT(modes, "Connected device is not a dual shock controller!");
+ 
+   // Verify that the controller has a DUAL SHOCK mode
+@@ -81,11 +95,17 @@ int Pad::initPad() {
+     i++;
+   } while (i < modes);
+ 
++  if (i >= modes &&
++      giveUp("Connected device is not a dual shock controller"))
++    return 0;
+   TYRA_ASSERT(i < modes, "Connected device is not a dual shock controller!");
+ 
+   // If ExId != 0x0 => This controller has actuator engines
+   // This check should always pass if the Dual Shock test above passed
+   this->ret = padInfoMode(this->port, this->slot, PAD_MODECUREXID, 0);
++  if (!this->ret &&
++      giveUp("Connected device is not a dual shock controller"))
++    return 0;
+   TYRA_ASSERT(this->ret, "Connected device is not a dual shock controller!");
+ 
+   TYRA_LOG("Enabling dual shock functions.");
+diff --git a/engine/src/renderer/core/renderer_core.cpp b/engine/src/renderer/core/renderer_core.cpp
+index 36968ad..d66b9fc 100644
+--- a/engine/src/renderer/core/renderer_core.cpp
++++ b/engine/src/renderer/core/renderer_core.cpp
+@@ -9,7 +9,6 @@
+ */
+ 
+ #include "renderer/core/renderer_core.hpp"
+-#include "thread/threading.hpp"
+ 
+ namespace Tyra {
+ 
+@@ -29,18 +28,15 @@ void RendererCore::setClearScreenColor(const Color& color) { bgColor = color; }
+ 
+ void RendererCore::beginFrame() {
+   renderer3D.update();
+-  Threading::switchThread();
+   path3.clearScreen(&gs.zBuffer, bgColor);
+ }
+ 
+ void RendererCore::beginFrame(const CameraInfo3D& cameraInfo) {
+   renderer3D.update(cameraInfo);
+-  Threading::switchThread();
+   path3.clearScreen(&gs.zBuffer, bgColor);
+ }
+ 
+ void RendererCore::endFrame() {
+-  Threading::switchThread();
+   if (isFrameLimitOn) graph_wait_vsync();
+   gs.flipBuffers();
+ }
+diff --git a/engine/src/thread/threading.cpp b/engine/src/thread/threading.cpp
+index 4a50e43..6806375 100644
+--- a/engine/src/thread/threading.cpp
++++ b/engine/src/thread/threading.cpp
+@@ -10,11 +10,15 @@
+ 
+ #include "thread/threading.hpp"
+ #include "debug/tyra_prof.hpp"
++#include <kernel.h>
+ #include <time.h>
+ 
+ namespace Tyra {
+ 
+ timespec Threading::tv = {0, 0};
++static int gMainTid = -1;
++
++void Threading::noteMainThread() { gMainTid = GetThreadId(); }
+ 
+ void Threading::sleep(const u32& ms) {
+   tv.tv_sec = ms / 1000;
+@@ -28,10 +32,14 @@ void Threading::switchThread() {
+   tv.tv_sec = 0;
+   tv.tv_nsec = 500000;  // 1/2ms
+ #ifdef RACER_PROFILE
++  int tid = GetThreadId();
+   u32 a = tyra_prof_ee_cycles();
+   nanosleep(&tv, nullptr);
+-  tyra_prof_sleep_cycles += tyra_prof_ee_cycles() - a;
+-  tyra_prof_sleep_n += 1;
++  // The audio thread calls this in a loop. PROF2 sleep is the main thread.
++  if (gMainTid < 0 || tid == gMainTid) {
++    tyra_prof_sleep_cycles += tyra_prof_ee_cycles() - a;
++    tyra_prof_sleep_n += 1;
++  }
+ #else
+   nanosleep(&tv, nullptr);
+ #endif

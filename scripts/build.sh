@@ -41,6 +41,15 @@ if ! grep -q 'tyra_prof_vif1_wait' "$PROF" 2>/dev/null; then
   rm -f vendor/tyra/engine/bin/libtyra.a \
     vendor/tyra/engine/bin/extra_cflags.stamp
 fi
+# Fourth patch: no frame sleeps, no boot audio, splash and pad asserts are
+# options. Applied after the instrument patch (it edits that patch's
+# switchThread counter).
+FRAME=vendor/tyra/engine/inc/engine.hpp
+if ! grep -q 'showSplash' "$FRAME"; then
+  git -C vendor/tyra apply --whitespace=nowarn "$PWD/patches/tyra-frame.patch"
+  rm -f vendor/tyra/engine/bin/libtyra.a \
+    vendor/tyra/engine/bin/extra_cflags.stamp
+fi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e EXTRA_CFLAGS="${EXTRA_CFLAGS:-}" \
   -v "$(pwd)":/src -w /src "$IMAGE" \

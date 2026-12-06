@@ -10,7 +10,9 @@
 //
 // Times are EE cycles (COP0 Count, 294.912 MHz) printed as milliseconds.
 // With the same flag, Tyra's plumbing counters (patches/tyra-instrument.patch)
-// are sampled into a second line, PROF2, once per window.
+// are sampled into a second line, PROF2, once per window. sleep is
+// Threading::switchThread on the main thread only. pad / pad_max are
+// Pad::update.
 
 #ifdef RACER_PROFILE
 
@@ -130,13 +132,14 @@ class Profiler {
   // Deltas of the engine's monotonic counters, plus the begin/end laps.
   struct Plumb {
     unsigned long long vif1 = 0, gif = 0, flushN = 0, flushC = 0;
-    unsigned long long draw = 0, clearW = 0, sleepC = 0;
+    unsigned long long draw = 0, clearW = 0, sleepC = 0, pad = 0;
     unsigned long long kicks = 0, pkgs = 0, renders = 0, bytes = 0;
     unsigned long long begin = 0, end = 0;
   };
   Plumb plumb;
-  unsigned int baseP[11] = {};
+  unsigned int baseP[12] = {};
   unsigned int beginCur = 0, endCur = 0;
+  unsigned int padMax = 0;
 
   void samplePlumb() {
     unsigned int now[11] = {tyra_prof_vif1_wait,
@@ -149,7 +152,8 @@ class Profiler {
                             tyra_prof_kicks,
                             tyra_prof_packages,
                             tyra_prof_render_calls,
-                            tyra_prof_bytes_dma};
+                            tyra_prof_bytes_dma,
+                            tyra_prof_pad_cycles};
     if (started) {
       plumb.vif1 += now[0] - baseP[0];
       plumb.gif += now[1] - baseP[1];
@@ -162,10 +166,13 @@ class Profiler {
       plumb.pkgs += now[8] - baseP[8];
       plumb.renders += now[9] - baseP[9];
       plumb.bytes += now[10] - baseP[10];
+      unsigned int padDelta = now[11] - baseP[11];
+      plumb.pad += padDelta;
+      if (padDelta > padMax) padMax = padDelta;
       plumb.begin += beginCur;
       plumb.end += endCur;
     }
-    for (int i = 0; i < 11; i++) baseP[i] = now[i];
+    for (int i = 0; i < 12; i++) baseP[i] = now[i];
     beginCur = 0;
     endCur = 0;
   }
@@ -200,6 +207,8 @@ class Profiler {
     unsigned long long dma = plumb.vif1 + plumb.gif;
     int bf = ms100(plumb.begin, n);
     int sl = ms100(plumb.sleepC, n);
+    int pd = ms100(plumb.pad, n);
+    int px = ms100(padMax, 1);
     int cw = ms100(plumb.clearW, n);
     int dw = ms100(dma, n);
     int v1 = ms100(plumb.vif1, n);
@@ -208,11 +217,13 @@ class Profiler {
     int df = ms100(plumb.draw, n);
     int ef = ms100(plumb.end, n);
     printf(
-        "PROF2 #%u beginframe=%d.%02d sleep=%d.%02d clear_wait=%d.%02d "
+        "PROF2 #%u beginframe=%d.%02d sleep=%d.%02d pad=%d.%02d pad_max=%d.%02d "
+        "clear_wait=%d.%02d "
         "dma_wait=%d.%02d (vif1=%d.%02d gif=%d.%02d) flushcache_n=%u "
         "flushcache=%d.%02d draw_finish_wait=%d.%02d kicks=%u packages=%u "
         "render_calls=%u bytes_dma=%u endframe=%d.%02d\n",
-        reports, bf / 100, bf % 100, sl / 100, sl % 100, cw / 100, cw % 100,
+        reports, bf / 100, bf % 100, sl / 100, sl % 100, pd / 100, pd % 100,
+        px / 100, px % 100, cw / 100, cw % 100,
         dw / 100, dw % 100, v1 / 100, v1 % 100, gf / 100, gf % 100,
         static_cast<unsigned int>(plumb.flushN / n), fc / 100, fc % 100,
         df / 100, df % 100, static_cast<unsigned int>(plumb.kicks / n),
@@ -231,6 +242,7 @@ class Profiler {
     for (int i = 0; i < ProfCount; i++) sum[i] = mx[i] = 0;
     for (int i = 0; i < 4; i++) hist[i] = 0;
     plumb = Plumb();
+    padMax = 0;
   }
 };
 
