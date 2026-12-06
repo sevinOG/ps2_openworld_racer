@@ -108,6 +108,16 @@ void RacerGame::updateInLoader(float dt) {
 #endif
   loader.update(dt, in);
   if (loader.relaxHeavy) ground.holdDetail();
+  // M9: tell the operator what the hoses and the pump are doing.
+  if (loader.dmg.stageChanged >= 0) {
+    int st = loader.dmg.hose[loader.dmg.stageChanged].stage;
+    say(st == HoseBurst ? "LIFT HOSE BURST" : (st == HosePinhole ? "LIFT HOSE LEAKING" : "LIFT HOSE WEEPING"));
+  }
+  {
+    bool cav = loader.hyd.state().cavitating;
+    if (cav && !loaderCavWarned) say("LOW OIL - PUMP CAVITATING");
+    loaderCavWarned = cav;
+  }
 #ifdef RACER_LOADER_TEST
   {
     float ms = static_cast<float>(loader.hyd.state().stepCycles) * 1000.0F / kEeHzL;
@@ -377,6 +387,41 @@ void RacerGame::drawLoader() {
     }
   }
 
+  // M9: the lift cap hoses (black; amber weeping, red split), the oil
+  // spraying out of a leak, and a loose rock.
+  {
+    Color hoseC(30.0F, 30.0F, 36.0F);
+    Color weepC(220.0F, 150.0F, 40.0F);
+    Color splitC(235.0F, 40.0F, 30.0F);
+    Color oilC(70.0F, 46.0F, 20.0F);
+    const HydraulicsState& h = L.hyd.state();
+    for (int i = 0; i < Damage::kHoseN; i++) {
+      Vec4 a, b;
+      L.hoseEnds(i, &a, &b);
+      int st = L.dmg.hose[i].stage;
+      line(a, b, st == HoseOk ? hoseC : (st == HoseWeep ? weepC : splitC));
+      if (st >= HosePinhole && h.leakQ > 1e-7F) {
+        // A fan of spray from the split to the ground, longer with flow.
+        Vec4 m = lerp3(a, b, 0.6F);
+        float lpm = h.leakQ * 60000.0F;
+        float reach = 0.15F + (lpm > 60.0F ? 60.0F : lpm) * 0.02F;
+        for (int k = -2; k <= 2; k++) {
+          float ang = L.yawR + L.artic + 0.35F * static_cast<float>(k) + 3.1416F * 0.5F *
+                      (i == 0 ? -1.0F : 1.0F);
+          Vec4 e(m.x + sinf(ang) * reach, 0.0F, m.z + cosf(ang) * reach);
+          e.y = Terrain::heightAt(e.x, e.z) + 0.02F;
+          line(m, e, oilC);
+        }
+      }
+    }
+    const Rock& r = L.dmg.rock;
+    if (r.live) {
+      Color rockC(120.0F, 112.0F, 108.0F);
+      drawBoxYaw(Vec4(r.pos.x, r.pos.y - r.radiusU, r.pos.z), 0.6F, r.radiusU * 0.9F,
+                 r.radiusU * 0.9F, r.radiusU * 0.9F, rockC);
+    }
+  }
+
   if (!inLoader && !inCar && !atBench && nearLoader()) {
     Vec4 d = loaderDoorPoint();
     Color hint(255.0F, 210.0F, 140.0F);
@@ -642,7 +687,10 @@ void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
            Terrain::kCellM, Terrain::kSimDiscRadius);
     testPhaseTo(0, "SETTLE");
   }
-#if defined(RACER_TEST_LOADER)
+#if defined(RACER_TEST_DAMAGE)
+  testDamageScript(in);
+  bool done = testPhase >= 20;
+#elif defined(RACER_TEST_LOADER)
   testLoaderScript(in);
   bool done = testPhase >= 20;
 #elif defined(RACER_TEST_DUMP)
@@ -1892,6 +1940,153 @@ void RacerGame::testLoaderScript(LoaderInput* in) {
   }
 }
 #endif
+#endif
+
+#ifdef RACER_TEST_DAMAGE
+// M9 RACER_TEST_DAMAGE: parked, arms raised (empty bucket), a 38 kg rock
+// dropped 3 m onto the left lift cap hose. Then: hold (the arms drift down
+// through the split), raise (the weakened hose bursts at relief pressure,
+// pressure falls, the tank drains, the pump cavitates), release. Oil books
+// (tank + leaked = fill, whole mL) and the snow books are checked as it goes.
+void RacerGame::testDamageLine(const char* tag) {
+  testSkipNext = true;
+  const WheelLoader& L = loader;
+  const HydraulicsState& h = L.hyd.state();
+  bool book = h.tankMl + h.leakedMl == Hydraulics::kTankMl && h.tankMl >= 0;
+  if (!book) dmBookOk = false;
+  printf("DMG %s t=%.2f lift %.4f rad work %.1f bar cap %.1f bar (load %.1f) leak %.2f L/min%s "
+         "tank %d mL leaked %lld mL book %s fill %.2f%s hose L %s %.3f R %s %.3f stain %d cells "
+         "rock y %.2f%s\n",
+         tag, testPhaseClock, L.lift, h.workP * 1e-5F, h.capP * 1e-5F, L.liftLoadPa * 1e-5F,
+         h.leakQ * 60000.0F, h.capSink ? " (into leak)" : "", h.tankMl, h.leakedMl,
+         book ? "OK" : "BAD", h.tankFill, h.cavitating ? " CAVITATING" : "",
+         hoseStageName(L.dmg.hose[0].stage), L.dmg.hose[0].health, hoseStageName(L.dmg.hose[1].stage),
+         L.dmg.hose[1].health, L.dmg.stainCells, L.dmg.rock.pos.y / Terrain::kUnitsPerMetre,
+         L.dmg.rock.resting ? " (resting)" : "");
+}
+
+void RacerGame::testDamageScript(LoaderInput* in) {
+  const WheelLoader& L = loader;
+  const HydraulicsState& h = L.hyd.state();
+  float level = -L.tilt * 3.0F;
+  in->tilt = level;
+  switch (testPhase) {
+    case 0:
+      if (testPhaseClock > 3.0F) {
+        dmTank0 = h.tankMl;
+        testDamageLine("start");
+        testPhaseTo(1, "RAISE ARMS");
+      }
+      break;
+    case 1:
+      in->lift = 1.0F;
+      if (L.lift >= 0.15F) testPhaseTo(2, "HOLD");
+      break;
+    case 2:
+      if (testPhaseClock > 2.0F) {
+        Vec4 a, b;
+        loader.hoseEnds(0, &a, &b);
+        Vec4 m = lerp3(a, b, 0.5F);
+        const float u = Terrain::kUnitsPerMetre;
+        const float r = 0.15F * u;
+        loader.dmg.dropRock(Vec4(m.x, m.y + 3.0F * u + r, m.z), r, 38.0F);
+        dmLift0 = L.lift;
+        testDamageLine("rock dropped");
+        printf("DMG rock: 38 kg, r 0.15 m, from 3.00 m above the %s hose at (%.2f, %.2f, %.2f)\n",
+               L.dmg.hose[0].name, m.x, m.y, m.z);
+        testPhaseTo(3, "ROCK FALLS");
+      }
+      break;
+    case 3:
+      if (L.dmg.rock.hits > 0 && dmHitNs == 0.0F) {
+        dmHitNs = L.dmg.lastHitNs;
+        dmHitStage = L.dmg.hose[L.dmg.lastHitHose].stage;
+        printf("DMG HIT t=%.2f: %s hose, impulse %.0f N s (threshold %.0f) -> health %.3f, %s\n",
+               testPhaseClock, L.dmg.hose[L.dmg.lastHitHose].name, dmHitNs,
+               Damage::kHitThresholdNs, L.dmg.hose[L.dmg.lastHitHose].health, hoseStageName(dmHitStage));
+        dmLiftHit = L.lift;
+        dmDriftT0 = scoopClock;
+      }
+      if (L.dmg.rock.resting || testPhaseClock > 4.0F) {
+        testDamageLine("rock down");
+        dmLast = 0.0F;
+        testPhaseTo(4, "HOLD - DRIFT");
+      }
+      break;
+    case 4:
+      if (testPhaseClock - dmLast >= 1.0F) {
+        dmLast = testPhaseClock;
+        testDamageLine("drift");
+      }
+      if (testPhaseClock > 10.0F) {
+        dmDrift10 = dmLiftHit - L.lift;
+        printf("DMG drift over 10 s held: %.4f rad (%.2f deg), %.4f rad/s\n", dmDrift10,
+               dmDrift10 * 57.2958F, dmDrift10 / 10.0F);
+        dmLast = 0.0F;
+        testPhaseTo(5, "RAISE - FIGHT THE LEAK");
+      }
+      break;
+    case 5:
+      in->lift = 1.0F;
+      if (h.workP > dmPeakP) dmPeakP = h.workP;
+      if (h.capP > dmPeakCapP) dmPeakCapP = h.capP;
+      if (h.leakQ > dmLeakMax) dmLeakMax = h.leakQ;
+      if (dmBurstT < 0.0F && L.dmg.worstStage() == HoseBurst) {
+        dmBurstT = testPhaseClock;
+        dmLeakedAtBurst = h.leakedMl;
+        testDamageLine("BURST");
+      }
+      if (dmBurstT >= 0.0F && testPhaseClock > dmBurstT + 1.5F && h.workP < dmLowPAfterBurst) {
+        dmLowPAfterBurst = h.workP;
+      }
+      if (dmCavT < 0.0F && h.cavitating) {
+        dmCavT = testPhaseClock;
+        dmStainAtCav = L.dmg.stainCells;
+        testDamageLine("CAVITATION");
+      }
+      if (testPhaseClock - dmLast >= 1.0F) {
+        dmLast = testPhaseClock;
+        testDamageLine("raise");
+      }
+      if ((dmCavT >= 0.0F && testPhaseClock > dmCavT + 4.0F) || testPhaseClock > 40.0F) {
+        dmLast = 0.0F;
+        testPhaseTo(6, "RELEASE");
+      }
+      break;
+    case 6:
+      if (testPhaseClock - dmLast >= 1.0F) {
+        dmLast = testPhaseClock;
+        testDamageLine("released");
+      }
+      if (testPhaseClock > 4.0F) {
+        testScoopReport("final");
+        const long long want = h.leakedMl / Damage::kStainMlPerCell;
+        const long long wantC = want > Damage::kStainMax ? Damage::kStainMax : want;
+        bool hitOk = dmHitStage == HosePinhole;
+        bool driftOk = dmDrift10 > 0.05F;
+        bool burstOk = dmBurstT >= 0.0F;
+        bool pFell = burstOk && dmLowPAfterBurst < 0.25F * dmPeakP;
+        bool drained = h.leakedMl > 9000;
+        bool cavOk = dmCavT >= 0.0F;
+        bool stainOk = L.dmg.stainCells == wantC && L.dmg.stainCells > 50;
+        bool bookOk = dmBookOk && h.tankMl + h.leakedMl == Hydraulics::kTankMl;
+        printf("DAMAGE SUMMARY hit %.0f N s -> %s [%s]; held drift %.3f rad in 10 s [%s]; raise: peak work "
+               "%.0f bar, cap %.0f bar, burst at +%.2f s (leaked %lld mL by then) [%s]; work pressure after "
+               "the burst %.1f bar [%s]; peak leak %.1f L/min; tank %d -> %d mL, leaked %lld mL [%s]; "
+               "cavitation at +%.2f s [%s]; stain %d cells (want %lld) [%s]; oil book tank+leaked=%lld of %d "
+               "[%s]\n",
+               dmHitNs, hoseStageName(dmHitStage), hitOk ? "PASS" : "FAIL", dmDrift10, driftOk ? "PASS" : "FAIL",
+               dmPeakP * 1e-5F, dmPeakCapP * 1e-5F, dmBurstT, dmLeakedAtBurst, burstOk ? "PASS" : "FAIL",
+               dmLowPAfterBurst * 1e-5F, pFell ? "PASS" : "FAIL", dmLeakMax * 60000.0F, dmTank0, h.tankMl,
+               h.leakedMl, drained ? "PASS" : "FAIL", dmCavT, cavOk ? "PASS" : "FAIL", L.dmg.stainCells, wantC,
+               stainOk ? "PASS" : "FAIL", h.tankMl + h.leakedMl, Hydraulics::kTankMl, bookOk ? "PASS" : "FAIL");
+        testPhaseTo(20, "DONE");
+      }
+      break;
+    default:
+      break;
+  }
+}
 #endif
 
 }  // namespace Racer

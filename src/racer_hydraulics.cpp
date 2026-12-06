@@ -115,14 +115,16 @@ void Hydraulics::setOilC(float c) {
 // metering edge and the tank hose. No flow below the load pressure (the
 // load-check valve holds), none at a stop.
 float Hydraulics::cylinderFlow(float pPump, float pLoad, float spool, float area,
-                               float returnRatio, bool stopped) {
+                               float returnRatio, bool stopped, float sinkCdA) {
   float u = fabsf(spool);
   if (u < 0.02F || stopped || pPump <= pLoad) return 0.0F;
   const float nu = st.viscCst * 1e-6F;
   const float cdA = kPortCdA * u;
   auto need = [&](float q) {
     float qr = q * returnRatio;
-    return pLoad + hoseDp(q, kSupplyHoseM, kHoseD, nu) + orificeDp(q, cdA) +
+    // sinkCdA: the oil goes on out of a leak instead of into a cylinder.
+    float load = sinkCdA > 0.0F ? orificeDp(q, sinkCdA) : pLoad;
+    return load + hoseDp(q, kSupplyHoseM, kHoseD, nu) + orificeDp(q, cdA) +
            returnRatio * (orificeDp(qr, cdA) + hoseDp(qr, kWorkHoseM, kHoseD, nu) +
                           hoseDp(qr, kTankHoseM, kTankHoseD, nu));
   };
@@ -145,6 +147,36 @@ float Hydraulics::workFlow(float p, const HydraulicsInput& in, float* qLift, flo
   float pL = up ? in.liftLoadPa : -in.liftLoadPa / kRodRatio;
   *qLift = cylinderFlow(p, pL, in.liftSpool, aL, up ? kRodRatio : 1.0F / kRodRatio,
                         up ? in.liftStopHi : in.liftStopLo);
+  // M9: a leak on the cap lines. Off the bottom stop the arms' weight holds
+  // the cap at the load pressure and the leak drains it at that pressure.
+  // On the stop the arms cannot follow: raising, if the valve cannot
+  // out-feed the leak, all its flow goes straight out of the leak (the
+  // cap only sees what that orifice holds back); held, the cap is empty.
+  wfSink = false;
+  wfLeakQ = 0.0F;
+  wfCapP = in.liftLoadPa;
+  if (up && in.liftStopHi) wfCapP = p;
+  const float cda = in.capLeakCdA;
+  if (cda > 0.0F) {
+    float atLoad = cda * sqrtf(2.0F * fmaxf(in.liftLoadPa, 0.0F) / kRho);
+    if (in.liftStopLo || in.liftRestLo) {
+      if (up && *qLift <= atLoad) {
+        wfSink = true;
+        *qLift = cylinderFlow(p, 0.0F, in.liftSpool, aL, 0.0F, false, cda);
+        wfLeakQ = *qLift;
+        wfCapP = orificeDp(*qLift, cda);
+      } else if (!up) {
+        wfCapP = 0.0F;
+      } else {
+        wfLeakQ = atLoad;
+      }
+    } else {
+      float pc = wfCapP > 0.0F ? wfCapP : 0.0F;
+      wfLeakQ = cda * sqrtf(2.0F * pc / kRho);
+    }
+  } else if (in.liftStopLo && !up) {
+    wfCapP = 0.0F;
+  }
   bool back = in.tiltSpool > 0.0F;
   float aT = back ? kTiltAreaM2 : kTiltAreaM2 * kRodRatio;
   float pT = back ? in.tiltLoadPa : -in.tiltLoadPa / kRodRatio;
@@ -174,6 +206,14 @@ void Hydraulics::step(float dt, const HydraulicsInput& in) {
     float qGeo = kWorkDispM3 * kEngineRpm / 60.0F;
     float suct = hoseDp(qGeo, kSuctionM, kSuctionD, nu);
     st.pumpFill = suct > kSuctionAvailPa ? kSuctionAvailPa / suct : 1.0F;
+    // M9: a low tank uncovers the pump inlet: it draws air, not oil.
+    {
+      float f = static_cast<float>(st.tankMl - kTankDryMl) /
+                static_cast<float>(kTankLowMl - kTankDryMl);
+      st.tankFill = f < 0.0F ? 0.0F : (f > 1.0F ? 1.0F : f);
+      st.cavitating = st.tankFill < 1.0F;
+      st.pumpFill *= st.tankFill;
+    }
     qGeo *= st.pumpFill;
     float lo = 0.0F, hi = 460.0e5F;
     float ql = 0.0F, qt = 0.0F, qb = 0.0F, qr = 0.0F;
@@ -191,6 +231,25 @@ void Hydraulics::step(float dt, const HydraulicsInput& in) {
     st.workQReliefM3s = qr;
     bool up = in.liftSpool > 0.0F, back = in.tiltSpool > 0.0F;
     st.liftVelMs = up ? ql / kLiftAreaM2 : -ql / (kLiftAreaM2 * kRodRatio);
+    // M9: the leak empties the caps (arms drift down); on the stop with
+    // the pump feeding the leak, nothing moves.
+    st.capP = wfCapP;
+    st.capSink = wfSink;
+    st.leakQ = wfLeakQ;
+    if (wfSink) {
+      st.liftVelMs = 0.0F;
+    } else {
+      st.liftVelMs -= wfLeakQ / kLiftAreaM2;
+    }
+    st.leakFracMl += wfLeakQ * dt * 1.0e6F;
+    if (st.leakFracMl >= 1.0F) {
+      int whole = static_cast<int>(st.leakFracMl);
+      if (whole > st.tankMl) whole = st.tankMl;
+      st.tankMl -= whole;
+      st.leakedMl += whole;
+      st.leakFracMl -= static_cast<float>(whole);
+      if (st.leakFracMl > 1.0F) st.leakFracMl = 0.0F;  // tank empty: nothing left to lose
+    }
     st.tiltVelMs = back ? qt / kTiltAreaM2 : -qt / (kTiltAreaM2 * kRodRatio);
     // Shaft power in, minus work done on the loads, is heat.
     float shaft = p * qGeo / kPumpEtaHm;

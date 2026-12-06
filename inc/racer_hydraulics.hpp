@@ -30,6 +30,8 @@ struct HydraulicsInput {
   float massKg;      // machine + load
   float resistN;     // digging + rolling resistance (opposes motion)
   float gradeN;      // gravity along the heading (+ pushes forward)
+  float capLeakCdA = 0.0F;  // M9: leak on the lift cap lines (m^2 CdA), 0 = sound
+  bool liftRestLo = false;  // M9: arms resting (bucket on the ground): cannot sink
 };
 
 struct HydraulicsState {
@@ -52,6 +54,16 @@ struct HydraulicsState {
   float coolW = 0.0F;        // out through the coolers
   float reliefHeatW = 0.0F;
   unsigned int stepCycles = 0;  // EE cycles the last step took
+  // M9 damage: lift cap line leak and the oil books (whole mL, exact:
+  // tankMl + leakedMl stays the fill).
+  float capP = 0.0F;         // lift cap pressure (Pa)
+  float leakQ = 0.0F;        // out of the cap lines (m^3/s)
+  bool capSink = false;      // arms on their stop, pump flow all out the leak
+  int tankMl = 12000;
+  long long leakedMl = 0;
+  float leakFracMl = 0.0F;
+  float tankFill = 1.0F;     // pump inlet covered (1) .. dry (0)
+  bool cavitating = false;
 };
 
 class Hydraulics {
@@ -63,6 +75,11 @@ class Hydraulics {
   static constexpr float kTiltAreaM2 = 3.14159265F * 0.040F * 0.040F;           // 1 x 80 mm
   static constexpr float kLiftLeverM = 0.25F;  // cylinder moment arm about the arm pivot
   static constexpr float kTiltLeverM = 0.22F;  // ... about the bucket pin
+  // Reservoir (M9): the pump inlet starts to uncover below kTankLowMl and
+  // draws only air at kTankDryMl.
+  static constexpr int kTankMl = 12000;
+  static constexpr int kTankLowMl = 2500;
+  static constexpr int kTankDryMl = 1000;
 
   void init(float tireRadiusM, float ambientC, float oilC);
   void step(float dt, const HydraulicsInput& in);
@@ -82,7 +99,10 @@ class Hydraulics {
   float workFlow(float pump, const HydraulicsInput& in, float* qLift, float* qTilt,
                  float* qBypass, float* qRelief);
   float cylinderFlow(float pPump, float pLoad, float spool, float area, float returnArea,
-                     bool stopped);
+                     bool stopped, float sinkCdA = 0.0F);
+  // workFlow's lift cap results at the pressure it was last called with.
+  float wfLeakQ = 0.0F, wfCapP = 0.0F;
+  bool wfSink = false;
 };
 
 }  // namespace Racer

@@ -158,6 +158,9 @@ int fallingCount();
 // Test hook: set the density and OR in flags (2 compacted, 4 wet) of a
 // column's top span if it is soil.
 int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags);
+// M9: oil soaked into the top span (flag 16): a stain only, no mass. 1 if newly marked.
+constexpr unsigned char kFlagOiled = 16;
+int markOil(int ix, int iz);
 // Clear the top span's "disturbed" flag: it stands as placed (test builds).
 int settleTop(int ix, int iz);
 

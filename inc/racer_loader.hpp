@@ -10,6 +10,7 @@
 
 #include <tyra>
 
+#include "racer_damage.hpp"
 #include "racer_hydraulics.hpp"
 
 namespace Racer {
@@ -85,6 +86,12 @@ class WheelLoader {
 
   // Hydraulics (M5) and what the machine is pushing against.
   Hydraulics hyd;
+  // Damage (M9): the lift cap hoses, a loose rock, the oil stain.
+  Damage dmg;
+  bool dmgInit = false;
+  bool bucketGrounded = false;  // groundBucket lifted the arms last frame
+  void hoseEnds(int i, Tyra::Vec4* a, Tyra::Vec4* b) const;
+  void stepDamage(float dt);
   static constexpr float kMassKg = 3500.0F;       // machine, empty bucket
   static constexpr float kArmMassKg = 250.0F;     // both arms, COG mid-arm
   static constexpr float kBucketMassKg = 200.0F;

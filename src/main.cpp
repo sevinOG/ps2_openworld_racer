@@ -8,7 +8,8 @@ int main() {
     defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) ||    \
     defined(RACER_TEST_LOADER) || defined(RACER_TEST_DRIVE) ||  \
     defined(RACER_TEST_BENCH) || defined(RACER_TEST_CAR) ||     \
-    defined(RACER_TEST_FPCAR) || defined(RACER_TEST_EXCAV)
+    defined(RACER_TEST_FPCAR) || defined(RACER_TEST_EXCAV) || \
+    defined(RACER_TEST_DAMAGE)
   // Scripted runs must not trap if the pad is missing or not a DualShock.
   options.padContinueOnAssert = true;
 #endif

@@ -9,7 +9,7 @@
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
-    defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER)
+    defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -245,6 +245,7 @@ class RacerGame : public Tyra::Game {
   // Wheel loader (plan M1): parked near spawn, R3 on foot summons it,
   // Triangle at its cab door gets in and out.
   WheelLoader loader;
+  bool loaderCavWarned = false;
   // Static .bss (see racer_game.cpp), not a value member: the mesh buffers
   // are ~2.4MB and used to sit in main's stack frame. Placement-new runs
   // in init(), not as a global constructor.
@@ -432,6 +433,15 @@ class RacerGame : public Tyra::Game {
   void testBuildBridges();
   long long testBridgeBoxMass();
   long long testSoilBoxMass(int cx, int cz);
+  // M9 RACER_TEST_DAMAGE.
+  void testDamageScript(LoaderInput* in);
+  void testDamageLine(const char* tag);
+  float dmLift0 = 0.0F, dmDriftT0 = 0.0F, dmLiftHit = 0.0F, dmDrift10 = 0.0F;
+  float dmPeakP = 0.0F, dmPeakCapP = 0.0F, dmLowPAfterBurst = 1e12F, dmBurstT = -1.0F, dmCavT = -1.0F;
+  float dmHitNs = 0.0F, dmLast = 0.0F, dmLeakMax = 0.0F;
+  int dmHitStage = 0, dmTank0 = 0, dmStainAtCav = 0;
+  long long dmLeakedAtBurst = 0;
+  bool dmBookOk = true;
   // M6 RACER_TEST_LOADER.
   void testLoaderScript(LoaderInput* in);
   void testBuildPile();

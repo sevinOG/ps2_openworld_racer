@@ -95,6 +95,10 @@ void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
   // Struck capacity: side-profile area (shoelace) x width, in m^3.
   // Oil starts at the air temperature of the snowfield (tests warm it).
   hyd.init(tireR / kUnitsPerM, kAmbientC, kAmbientC);
+  if (!dmgInit) {
+    dmg.init();
+    dmgInit = true;
+  }
   float a = 0.0F;
   for (int i = 0; i < kProfileN; i++) {
     const float* p = kProfile[i];
@@ -115,6 +119,34 @@ float WheelLoader::fill() const {
 
 Vec4 WheelLoader::armPoint(float z, float y, float x) const {
   return add(add(add(joint, mul(fF, z)), mul(fU, y)), mul(fR, x));
+}
+
+void WheelLoader::hoseEnds(int i, Vec4* a, Vec4* b) const {
+  const Hose& h = dmg.hose[i];
+  *a = armPoint(h.z0, h.y0, h.x0);
+  *b = armPoint(h.z1, h.y1, h.x1);
+}
+
+// M9: the cap hoses weaken under pressure once damaged, the loose rock
+// falls (and can hit them), and leaked oil stains the snow under the
+// worst hose's lower end.
+void WheelLoader::stepDamage(float dt) {
+  dmg.stageChanged = -1;
+  dmg.fatigue(dt, hyd.state().capP, Hydraulics::kReliefPa);
+  if (dmg.rock.live && !dmg.rock.resting) {
+    Vec4 a[Damage::kHoseN], b[Damage::kHoseN];
+    for (int i = 0; i < Damage::kHoseN; i++) hoseEnds(i, &a[i], &b[i]);
+    dmg.stepRock(dt, a, b);
+  }
+  if (hyd.state().leakedMl > 0) {
+    int w = 0;
+    for (int i = 1; i < Damage::kHoseN; i++) {
+      if (dmg.hose[i].stage > dmg.hose[w].stage) w = i;
+    }
+    Vec4 a, b;
+    hoseEnds(w, &a, &b);
+    dmg.stain(b.x, b.z, hyd.state().leakedMl, 6);
+  }
 }
 
 void WheelLoader::bucketLocal(float u, float w, float* z, float* y) const {
@@ -332,6 +364,7 @@ void WheelLoader::settleBody() {
 }
 
 void WheelLoader::groundBucket() {
+  bucketGrounded = false;
   for (int pass = 0; pass < 3; pass++) {
     float worst = 0.0F;
     const int idx[2] = {0, 1};
@@ -346,9 +379,13 @@ void WheelLoader::groundBucket() {
         // jumping onto it. The heel always rides.
         if (k == 0 && g - p.y > kBiteStep) continue;
         if (g - p.y > worst) worst = g - p.y;
+        // M9: resting on the ground (within 3 cm) counts as grounded even
+        // on frames the arms did not have to be pushed up.
+        if (pass == 0 && g - p.y > -0.03F * kUnitsPerM) bucketGrounded = true;
       }
     }
     if (worst <= 0.0F) return;
+    bucketGrounded = true;
     float c = cosf(lift);
     if (c < 0.2F) c = 0.2F;
     lift += worst / (kArmLen * c);
@@ -633,6 +670,8 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
     // leakage on a slope.
     if (fabsf(swash) < 0.01F && fabsf(hyd.state().speedMs) < 0.3F) hi.resistN += 30000.0F;
     hi.gradeN = -massKg * kG * rF.y;  // uphill slows, downhill pushes
+    hi.capLeakCdA = dmg.liftCapLeakCdA();
+    hi.liftRestLo = bucketGrounded;
     hyd.step(dt, hi);
     speed = hyd.state().speedMs * kUnitsPerM;
   }
@@ -675,6 +714,7 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   scoop();
   grade();
   dump(dt);
+  stepDamage(dt);
   costCyc[2] = cyc() - tc0;
   lipPrev = lip;
   lipPrevValid = true;

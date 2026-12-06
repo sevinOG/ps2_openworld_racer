@@ -1051,6 +1051,18 @@ int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags) {
   return 1;
 }
 
+int markOil(int ix, int iz) {
+  const Column* sc = storedColumnAt(ix, iz);
+  if (sc && sc->n > 0 && (sc->s[sc->n - 1].flags & kFlagOiled)) return 0;
+  Column* c = editColumn(ix, iz);
+  if (!c || c->n == 0) return 0;
+  Span& sp = c->s[c->n - 1];
+  if (sp.flags & kFlagOiled) return 0;
+  sp.flags = static_cast<unsigned char>(sp.flags | kFlagOiled);
+  markDirty(ix, iz);
+  return 1;
+}
+
 int settleTop(int ix, int iz) {
   Column* c = editColumn(ix, iz);
   if (!c || c->n == 0) return 0;

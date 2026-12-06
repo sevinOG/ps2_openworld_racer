@@ -40,6 +40,10 @@ Color matColor(const Terrain::Column& c, float shade) {
     } else if (t.mat == Terrain::MatRock) {
       r = 118.0F; g = 116.0F; b = 128.0F;
     }
+    if (t.flags & Terrain::kFlagOiled) {
+      // Hydraulic oil soaked in (M9): dark amber-brown.
+      r = r * 0.30F + 40.0F; g = g * 0.25F + 26.0F; b = b * 0.20F + 14.0F;
+    }
   }
   return Color(r * shade, g * shade, b * shade, 128.0F);
 }
