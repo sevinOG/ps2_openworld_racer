@@ -5,6 +5,7 @@
 
 #include "debug/tyra_prof.hpp"
 #include "gfx/racer_gfx.hpp"
+#include "gfx/racer_hf.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
 
@@ -876,41 +877,53 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   unsigned maxTri = stapip->core.getMaxVertCountByBag(&bag);
   unsigned progQuad = Gfx::cullProgram(true);
   unsigned progTri = Gfx::cullProgram(false);
-  void* list[kFineSlots + kDetailBufs + 1];
-  int nlist = 0;
-  int rebuilt = 0;
+  Hf::Batch batches[kFineSlots + kDetailBufs + 1];
+  int nBatches = 0;
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
-    rebuilt += Gfx::chainUpdate(&s->chain, s->v, s->c, kFineVerts, kFineVerts, quads,
-                                quads ? progQuad : progTri, quads ? maxQuad : maxTri,
-                                s->chainDirty);
-    s->chainDirty = false;
-    list[nlist++] = s->chain;
+    Hf::Batch& fb = batches[nBatches++];
+    fb.chain = &s->chain;
+    fb.verts = s->v;
+    fb.colors = s->c;
+    fb.count = kFineVerts;
+    fb.reserve = kFineVerts;
+    fb.quads = quads;
+    fb.dirty = &s->chainDirty;
     if (s->detailVerts > 0 && s->dbuf >= 0) {
       DetailBuf& b = dbufs[s->dbuf];
-      rebuilt += Gfx::chainUpdate(&b.chain, b.v, b.c,
-                                  static_cast<unsigned>(s->detailVerts), kDetailVerts,
-                                  quads, quads ? progQuad : progTri,
-                                  quads ? maxQuad : maxTri, b.chainDirty);
-      b.chainDirty = false;
-      list[nlist++] = b.chain;
+      Hf::Batch& db = batches[nBatches++];
+      db.chain = &b.chain;
+      db.verts = b.v;
+      db.colors = b.c;
+      db.count = static_cast<unsigned>(s->detailVerts);
+      db.reserve = kDetailVerts;
+      db.quads = quads;
+      db.dirty = &b.chainDirty;
     }
   }
   unsigned ringVerts = static_cast<unsigned>(base + outerN + nearN);
-  unsigned ringReserve = static_cast<unsigned>(kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax);
-  rebuilt += Gfx::chainUpdate(&ringChain, ringTriV, ringTriC, ringVerts, ringReserve, false,
-                              progTri, maxTri, ringChainDirty);
-  ringChainDirty = false;
-  list[nlist++] = ringChain;
+  unsigned ringReserve =
+      static_cast<unsigned>(kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax);
+  Hf::Batch& rb = batches[nBatches++];
+  rb.chain = &ringChain;
+  rb.verts = ringTriV;
+  rb.colors = ringTriC;
+  rb.count = ringVerts;
+  rb.reserve = ringReserve;
+  rb.quads = false;
+  rb.dirty = &ringChainDirty;
   if (!renderer) {
     printf("ASSERT ground chain: bindCore was not called\n");
     for (;;) {
     }
   }
   Tyra::M4x4 mvp = renderer->renderer3D.getViewProj() * model;
-  Gfx::sendFrame(mvp, renderer->gs.zBuffer.method, list, nlist);
+  int rebuilt = Hf::sendReject(mvp, renderer->gs.zBuffer.method, batches, nBatches, progQuad,
+                               progTri, maxQuad, maxTri);
 #ifdef RACER_PROFILE
   gProf.noteChains(static_cast<unsigned>(rebuilt));
+#else
+  (void)rebuilt;
 #endif
   tris += ringLive * 2 + outerN / 3 + nearN / 3;
 #endif
