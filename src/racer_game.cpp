@@ -290,6 +290,8 @@ void RacerGame::init() {
   loader.place(26.0F, 2.0F, 0.0F, corners[2].tire.radius);
   // The excavator (M7) parks left of it, facing the same way.
   excav.place(20.0F, -8.0F, 0.0F);
+  // The dozer (M8) parks right of the loader, facing the same way.
+  dozer.place(34.0F, -8.0F, 0.0F);
 #ifdef RACER_PROFILE
   gProf.attach(&engine->renderer.renderer3D.utility);
 #endif
@@ -325,6 +327,10 @@ void RacerGame::init() {
   enterExcav();
   helpHold = 0.0F;
   excav.oilC = 40.0F;
+#elif defined(RACER_TEST_DOZER)
+  // Test-only build: seated in the dozer; testDozerInput() runs the passes.
+  enterDozer();
+  helpHold = 0.0F;
 #elif defined(RACER_LOADER_TEST)
   // Test-only build: seated in the loader; testScoopInput() runs the scoop.
   enterLoader();
@@ -747,6 +753,10 @@ void RacerGame::tryEnterExit() {
     exitExcav();
     return;
   }
+  if (inDozer) {
+    exitDozer();
+    return;
+  }
 
   if (inCar) {
     // Out of the driver's door, onto the ground beside it.
@@ -790,6 +800,11 @@ void RacerGame::tryEnterExit() {
 
   if (nearExcav()) {
     enterExcav();
+    return;
+  }
+
+  if (nearDozer()) {
+    enterDozer();
     return;
   }
 
@@ -1034,6 +1049,10 @@ void RacerGame::updateCamera(float dt) {
   }
   if (inExcav) {
     updateExcavCamera(dt);
+    return;
+  }
+  if (inDozer) {
+    updateDozerCamera(dt);
     return;
   }
   if (atBench) {
@@ -1455,6 +1474,12 @@ void RacerGame::drawWaxPips(const Vec4& head, const Vec4& right, const Vec4& up)
 void RacerGame::drawPlayer() {
   // First person: the camera is inside the penguin's head (or the driver's).
   if (firstPerson && !atBench) return;
+  if (inDozer) {
+    const Dozer& D = dozer;
+    Vec4 seat = D.trackPoint(-0.35F, 2.05F, 0.0F);
+    drawPenguin(seat, D.tF * 0.8F, D.tR * 0.8F, D.tU * 0.62F);
+    return;
+  }
   if (inExcav) {
     // In the excavator cab (left front of the house).
     const Excavator& E = excav;
@@ -3786,7 +3811,7 @@ static int textLen(const char* s) {
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
   bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
-  bool seated = inCar || inLoader || inExcav;
+  bool seated = inCar || inLoader || inExcav || inDozer;
   if ((seated && !msgUp) || (!seated && !atBench && !nearBench() && !msgUp)) {
     return;
   }
@@ -4035,7 +4060,7 @@ void RacerGame::loop() {
   testFpCarView(dt);
 #endif
   // In the loader the right stick runs the arms, so it does not look.
-  if (!atBench && !inLoader && !inExcav) {
+  if (!atBench && !inLoader && !inExcav && !inDozer) {
     if (firstPerson) {
       updateFirstPersonLook(dt);
     } else {
@@ -4045,7 +4070,7 @@ void RacerGame::loop() {
   tryEnterExit();
 #ifndef RACER_LOADER_TEST
   // R3 on foot: bring the wheel loader over.
-  if (!inCar && !inLoader && !inExcav && !atBench && engine->pad.getClicked().R3) {
+  if (!inCar && !inLoader && !inExcav && !inDozer && !atBench && engine->pad.getClicked().R3) {
     summonLoader();
   }
 #endif
@@ -4065,14 +4090,20 @@ void RacerGame::loop() {
     updateInExcav(dt);
     TCOST(1);
     PROF_LAP(ProfPhysics);
+  } else if (inDozer) {
+    PROF_LAP(ProfUpdate);
+    TCOST(0);
+    updateInDozer(dt);
+    TCOST(1);
+    PROF_LAP(ProfPhysics);
   } else if (!atBench) {
     updateOnFoot(dt);
   }
-  if (!inCar && !inLoader && !inExcav) updateCraft(dt);
+  if (!inCar && !inLoader && !inExcav && !inDozer) updateCraft(dt);
   // Terrain streaming: finish the chunk being filled, bring back evicted
   // edits near whoever is active.
   {
-    const Vec4& f = inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos));
+    const Vec4& f = inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos)));
     TCOST(0);
     Terrain::service(f.x, f.z, 10.0F);
     Terrain::updateFalling(1.0F / 60.0F);
@@ -4121,7 +4152,7 @@ void RacerGame::loop() {
     // the ground uses the first-person margin.
     float margin = Tyra::PlanesClipAlgorithm::clipMargin;
     Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
-    const Vec4& f = inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos));
+    const Vec4& f = inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos)));
     TCOST(3);
     ground.setEye(camPos, camLook);
 #ifdef RACER_LOADER_TEST
@@ -4179,6 +4210,7 @@ void RacerGame::loop() {
   TCOST(10);
   drawLoader();
   drawExcavator();
+  drawDozer();
   TCOST(11);
   PROF_LAP(ProfCar);
   drawPlayer();
@@ -4233,8 +4265,8 @@ void RacerGame::loop() {
   }
   testPrevFrameCycles = nowCycles;
   testPrevCpuCycles = cpuCycles;
-  for (int i = 0; i < 4; i++) testLoaderPrev[i] = inExcav ? excav.costCyc[i] : loader.costCyc[i];
-  testLoaderPrev[4] = inExcav ? 0u : loader.hyd.state().stepCycles;
+  for (int i = 0; i < 4; i++) testLoaderPrev[i] = inDozer ? dozer.costCyc[i] : (inExcav ? excav.costCyc[i] : loader.costCyc[i]);
+  testLoaderPrev[4] = (inExcav || inDozer) ? 0u : loader.hyd.state().stepCycles;
   testPrevQuads = testCurQuads;
   for (int i = 0; i < 5; i++) testPrevPhase[i] = testCurPhase[i];
   for (int i = 0; i < kCostN; i++) {

@@ -10,6 +10,7 @@ const MaterialProps kMaterials[MatCount] = {
     {"rock", 2600, 10.0F},
     {"soil", 1500, 0.70F},   // ~35 deg
     {"snow", 150, 0.53F},    // ~28 deg, fresh powder
+    {"rubble", 1800, 0.78F}, // ~38 deg, ripped rock (2600 solid, swell 1.44)
 };
 
 namespace {
@@ -797,7 +798,39 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
     top.top = top.bot + thick;
     top.flags |= 1;
   } else {
-    if (c->n >= kMaxSpans) return 0;
+    if (c->n >= kMaxSpans) {
+      // A full column of interleaved spoil (snow and soil poured in turn,
+      // M8 dozer piles): the grams join the highest span of the same
+      // material in the contiguous top of the stack, and everything above
+      // it rides up. Without this a mixed pile refuses its own slumping and
+      // stands as a wall.
+      int k = c->n - 1;
+      for (; k >= 0; k--) {
+        if (c->s[k].mat == mat) break;
+        if (k > 0 && c->s[k].bot > c->s[k - 1].top + 0.001F) {
+          k = -1;
+          break;
+        }
+      }
+      if (k < 0) return 0;
+      Span& sp = c->s[k];
+      float oldTop = sp.top;
+      float v = static_cast<float>(sp.massG) / static_cast<float>(sp.dens) +
+                static_cast<float>(massG) / static_cast<float>(dens);
+      sp.dens = static_cast<unsigned short>(static_cast<float>(sp.massG + massG) / v + 0.5F);
+      sp.massG += massG;
+      refreshTop(&sp);
+      sp.flags |= 1;
+      if (static_cast<float>(sp.dens) > packedAt) sp.flags |= 2; else sp.flags &= static_cast<unsigned char>(~2);
+      float lift = sp.top - oldTop;
+      for (int j = k + 1; j < c->n; j++) {
+        c->s[j].bot += lift;
+        c->s[j].top += lift;
+        c->s[j].flags |= 1;
+      }
+      markDirty(ix, iz);
+      return massG;
+    }
     float base = columnTop(*c);
     unsigned char fl = static_cast<float>(dens) > packedAt ? 3 : 1;
     Span sp = {base, base, massG, dens, mat, fl};
@@ -831,8 +864,8 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
         if (!a || a->n == 0) continue;
         Span& top = a->s[a->n - 1];
         const unsigned char mat = top.mat;
-        if (mat != MatSnow && mat != MatSoil) continue;
-        if (mat == MatSoil && (top.flags & 3) != 1) continue;
+        if (mat != MatSnow && mat != MatSoil && mat != MatRubble) continue;
+        if (mat != MatSnow && (top.flags & 3) != 1) continue;
         const float limit = kMaterials[mat].reposeTan * kCell;
         for (int k = 0; k < 4; k++) {
           Column* b = storedColumn(ix + kNx[k], iz + kNz[k]);
@@ -913,6 +946,8 @@ float spanStrengthPa(const Span& sp) {
     sig = 6000.0F * r * r;
   } else if (sp.mat == MatSoil) {
     sig = (sp.flags & 2) ? 200000.0F : 10000.0F;
+  } else if (sp.mat == MatRubble) {
+    sig = 2000.0F;
   } else {
     sig = 5.0e6F;
   }
@@ -1119,6 +1154,257 @@ int collapse(int ix0, int iz0, int ix1, int iz1, CollapseStats* st) {
     }
   }
   return st->cells;
+}
+
+int rip(int ix, int iz, float tipY) {
+  Column probe;
+  columnAt(ix, iz, &probe);
+  if (probe.n == 0 || columnTop(probe) <= tipY) return 0;
+  const unsigned short dRock = kMaterials[MatRock].densityKgM3;
+  const unsigned short dRub = kMaterials[MatRubble].densityKgM3;
+  // Build the ripped column aside; it replaces the stored one only if it
+  // fits (a rock span split in two needs a free slot).
+  Span out[kMaxSpans * 2];
+  int n = 0;
+  int rubbleG = 0;
+  bool changed = false;
+  float lift = 0.0F;  // spans above ride up by what the ones below swelled
+  for (int s = 0; s < probe.n; s++) {
+    Span sp = probe.s[s];
+    sp.bot += lift;
+    sp.top += lift;
+    float cut = tipY;  // the shank tip does not move with the swell
+    if (sp.top <= cut) {
+      out[n++] = sp;
+      continue;
+    }
+    if (sp.mat == MatRock) {
+      float keepT = cut - sp.bot;
+      int keepG = keepT > 0.0F ? massOf(keepT, dRock) : 0;
+      if (keepG > sp.massG) keepG = sp.massG;
+      int g = sp.massG - keepG;
+      if (g <= 0) {
+        out[n++] = sp;
+        continue;
+      }
+      float oldTop = sp.top;
+      float base = sp.bot;
+      if (keepG > 0) {
+        Span low = sp;
+        low.massG = keepG;
+        refreshTop(&low);
+        out[n++] = low;
+        base = low.top;
+      }
+      if (n > 0 && out[n - 1].mat == MatRubble && out[n - 1].top >= base - 0.001F) {
+        Span& rb = out[n - 1];
+        float v = static_cast<float>(rb.massG) / static_cast<float>(rb.dens) +
+                  static_cast<float>(g) / static_cast<float>(dRub);
+        rb.dens = static_cast<unsigned short>(static_cast<float>(rb.massG + g) / v + 0.5F);
+        rb.massG += g;
+        refreshTop(&rb);
+        lift += rb.top - oldTop;
+      } else {
+        Span rb = {base, base, g, dRub, MatRubble, 1};
+        refreshTop(&rb);
+        out[n++] = rb;
+        lift += rb.top - oldTop;
+      }
+      rubbleG += g;
+      changed = true;
+    } else {
+      if (sp.mat == MatSoil || sp.mat == MatRubble) {
+        if (sp.flags & 2) {
+          float oldTop = sp.top;
+          sp.dens = kMaterials[sp.mat].densityKgM3;
+          refreshTop(&sp);
+          lift += sp.top - oldTop;
+        }
+        if ((sp.flags & 3) != 1) changed = true;
+        sp.flags = static_cast<unsigned char>((sp.flags | 1) & ~2);
+      }
+      if (n > 0 && out[n - 1].mat == sp.mat && sp.mat == MatRubble &&
+          out[n - 1].top >= sp.bot - 0.001F) {
+        Span& rb = out[n - 1];
+        float oldTop = sp.top;
+        float v = static_cast<float>(rb.massG) / static_cast<float>(rb.dens) +
+                  static_cast<float>(sp.massG) / static_cast<float>(sp.dens);
+        rb.dens = static_cast<unsigned short>(static_cast<float>(rb.massG + sp.massG) / v + 0.5F);
+        rb.massG += sp.massG;
+        refreshTop(&rb);
+        lift += rb.top - oldTop;
+      } else {
+        out[n++] = sp;
+      }
+    }
+  }
+  if (!changed) return 0;
+  // Ripping churns the top of the column: if the split left it one span
+  // over, the top span joins the highest span of its own material below it
+  // (the spans between ride up), so thin slumped films do not block the rip.
+  while (n > kMaxSpans) {
+    int top = n - 1, k = top - 1;
+    while (k >= 0 && out[k].mat != out[top].mat) k--;
+    if (k < 0) {
+      gRefused++;
+      return 0;
+    }
+    Span& a = out[k];
+    const Span& t = out[top];
+    float oldTop = a.top;
+    float v = static_cast<float>(a.massG) / static_cast<float>(a.dens) +
+              static_cast<float>(t.massG) / static_cast<float>(t.dens);
+    a.dens = static_cast<unsigned short>(static_cast<float>(a.massG + t.massG) / v + 0.5F);
+    a.massG += t.massG;
+    refreshTop(&a);
+    a.flags = static_cast<unsigned char>((a.flags | 1) & ~2);
+    float d = a.top - oldTop;
+    for (int j = k + 1; j < top; j++) {
+      out[j].bot += d;
+      out[j].top += d;
+    }
+    n--;
+  }
+  Column* c = editColumn(ix, iz);
+  if (!c) return 0;
+  c->n = static_cast<unsigned char>(n);
+  for (int k = 0; k < n; k++) c->s[k] = out[k];
+  markDirty(ix, iz);
+  return rubbleG;
+}
+
+int setRockTop(int ix, int iz, float y) {
+  Column* c = editColumn(ix, iz);
+  if (!c || c->n < 2 || c->s[0].mat != MatRock || c->s[1].mat != MatSoil) return 0;
+  Span& r = c->s[0];
+  Span& so = c->s[1];
+  if (y <= r.bot || y >= so.top - 0.02F) return 0;
+  float soilTop = so.top;
+  r.massG = massOf(y - r.bot, r.dens);
+  refreshTop(&r);
+  so.bot = r.top;
+  so.massG = massOf(soilTop - so.bot, so.dens);
+  refreshTop(&so);
+  // Whatever sat on the soil stays where it was (whole-gram rounding only).
+  markDirty(ix, iz);
+  return 1;
+}
+
+namespace {
+// Slenderness (height over width) a free-standing ridge of this span's
+// material carries before it cracks.
+float ridgeLimit(const Span& sp) {
+  if (sp.mat == MatRock) return 1e9F;
+  if (sp.mat == MatRubble) return 0.0F;
+  if (sp.mat == MatSnow) return (sp.flags & 2) ? 3.0F : 1.2F;
+  return (sp.flags & 2) ? 5.0F : 2.0F;
+}
+float storedTop(int ix, int iz, bool* ok) {
+  Column* c = storedColumn(ix, iz);
+  if (!c) {
+    Column g;
+    buildColumn(ix, iz, &g);
+    *ok = true;
+    return columnTop(g);
+  }
+  *ok = c->n > 0;
+  return c->n > 0 ? columnTop(*c) : -1e9F;
+}
+}  // namespace
+
+int ridgeFail(int ix0, int iz0, int ix1, int iz1, int* box) {
+  int failed = 0;
+  int bx0 = ix1, bz0 = iz1, bx1 = ix0, bz1 = iz0;
+  if (gUsed == 0) return 0;
+  const float minH = kRidgeMinM * kUnitsPerMetre;
+  for (int iz = iz0; iz <= iz1; iz++) {
+    for (int ix = ix0; ix <= ix1; ix++) {
+      Column* c = storedColumn(ix, iz);
+      if (!c || c->n == 0) continue;
+      float T = columnTop(*c);
+      bool fail = false;
+      float foot = 0.0F;
+      for (int ax = 0; ax < 2 && !fail; ax++) {
+        int sx = ax == 0 ? 1 : 0, sz = ax == 0 ? 0 : 1;
+        int dl = 0, dr = 0;
+        float lowL = 0.0F, lowR = 0.0F;
+        for (int k = 1; k <= kRidgeScan; k++) {
+          bool ok;
+          float t = storedTop(ix - sx * k, iz - sz * k, &ok);
+          if (t > T + 0.01F) break;  // higher ground: not a ridge top here
+          if (t < T - minH) {
+            dl = k;
+            lowL = t;
+            break;
+          }
+        }
+        if (dl == 0) continue;
+        for (int k = 1; k <= kRidgeScan; k++) {
+          bool ok;
+          float t = storedTop(ix + sx * k, iz + sz * k, &ok);
+          if (t > T + 0.01F) break;
+          if (t < T - minH) {
+            dr = k;
+            lowR = t;
+            break;
+          }
+        }
+        if (dr == 0) continue;
+        float w = static_cast<float>(dl + dr - 1) * kCell;
+        float lowHi = lowL > lowR ? lowL : lowR;
+        float h = T - lowHi;
+        // The ridge's strength: the span at mid height of the ridge.
+        float mid = lowHi + 0.5F * h;
+        const Span* core = &c->s[c->n - 1];
+        for (int s = 0; s < c->n; s++) {
+          if (c->s[s].bot <= mid && c->s[s].top >= mid) {
+            core = &c->s[s];
+            break;
+          }
+        }
+        // Only standing (undisturbed) ground is a ridge: spoil and
+        // windrows already slump by relax().
+        if (core->flags & 1) continue;
+        if (h > ridgeLimit(*core) * w) {
+          fail = true;
+          foot = lowHi;
+        }
+      }
+      if (!fail) continue;
+      bool changed = false;
+      for (int s = 0; s < c->n; s++) {
+        Span& sp = c->s[s];
+        if (sp.top <= foot || sp.mat == MatRock) continue;
+        if ((sp.flags & 3) != 1) changed = true;
+        if (sp.flags & 2) {
+          float oldT = sp.top - sp.bot;
+          sp.dens = kMaterials[sp.mat].densityKgM3;
+          refreshTop(&sp);
+          float grow = (sp.top - sp.bot) - oldT;
+          for (int k = s + 1; k < c->n; k++) {
+            c->s[k].bot += grow;
+            c->s[k].top += grow;
+          }
+        }
+        sp.flags = static_cast<unsigned char>((sp.flags | 1) & ~2);
+      }
+      if (!changed) continue;
+      c->pad[0] |= 1;
+      markDirty(ix, iz);
+      failed++;
+      if (ix < bx0) bx0 = ix;
+      if (ix > bx1) bx1 = ix;
+      if (iz < bz0) bz0 = iz;
+      if (iz > bz1) bz1 = iz;
+    }
+  }
+  if (box) {
+    box[0] = bx0;
+    box[1] = bz0;
+    box[2] = bx1;
+    box[3] = bz1;
+  }
+  return failed;
 }
 
 int moveSnow(int sx, int sz, int dx, int dz, float aboveY, int maxG) {

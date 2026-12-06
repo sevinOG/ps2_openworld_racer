@@ -35,6 +35,8 @@ Color matColor(const Terrain::Column& c, float shade) {
       r = 238.0F; g = 236.0F; b = 248.0F;  // freshly moved snow
     } else if (t.mat == Terrain::MatSoil) {
       r = 128.0F; g = 98.0F; b = 78.0F;
+    } else if (t.mat == Terrain::MatRubble) {
+      r = 140.0F; g = 132.0F; b = 128.0F;  // ripped rock
     } else if (t.mat == Terrain::MatRock) {
       r = 118.0F; g = 116.0F; b = 128.0F;
     }

@@ -3,12 +3,13 @@
 #include <tyra>
 
 #include "racer_ground.hpp"
+#include "racer_dozer.hpp"
 #include "racer_excavator.hpp"
 #include "racer_loader.hpp"
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
-    defined(RACER_TEST_EXCAV)
+    defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -270,6 +271,53 @@ class RacerGame : public Tyra::Game {
   void updateExcavCamera(float dt);
   void keepExcavOutOfNearClip();
   void drawExcavator();
+  // Crawler dozer (plan M8): parked near spawn, Triangle at its cab.
+  Dozer dozer;
+  bool inDozer = false;
+  Tyra::Vec4 dozerDoorPoint() const;
+  bool nearDozer() const;
+  void enterDozer();
+  void exitDozer();
+  void updateInDozer(float dt);
+  void updateDozerCamera(float dt);
+  void keepDozerOutOfNearClip();
+  void drawDozer();
+#ifdef RACER_TEST_DOZER
+  static constexpr int kDzSamples = 241;  // pass centre line, every 0.1 m over 24 m
+  int dzStep = -1;
+  float dzStepClock = 0.0F;
+  int dzPass = 0;
+  float dzAxisX = 0.0F, dzAxisZ = 1.0F, dzStartX = 0.0F, dzStartZ = 0.0F;
+  int dzBox[4] = {0, 0, 0, 0};
+  long long dzBooks0[4] = {0, 0, 0, 0};
+  float dzTop0[kDzSamples] = {}, dzSolid0[kDzSamples] = {};
+  float dzCutFrom = 0.0F, dzCutT = 0.0F, dzTargetM = 0.0F, dzLayerM = 0.0F;
+  float dzStallT = 0.0F, dzPeakP = 0.0F, dzSampleT = 0.0F;
+  int dzStalls = 0, dzSamplesN = 0, dzMode = 0, dzRipPasses = 0;
+  bool dzCarry = false, dzRockHit = false;
+  double dzSx = 0, dzSy = 0, dzSxx = 0, dzSyy = 0, dzSxy = 0;  // load vs push pressure
+  double dzLx = 0, dzLy = 0, dzLxx = 0, dzLyy = 0, dzLxy = 0;  // load vs lift pressure
+  int dzLn = 0;
+  double dzKx = 0, dzKy = 0, dzKxx = 0, dzKyy = 0, dzKxy = 0;  // load vs lift pressure (all)
+  int dzKn = 0;
+  int dzLayer = 0, dzSlot = 0, dzNext = 0;
+  bool dzLayerDone = false, dzRipped = false, dzOverDone = false;
+  float dzRockT = 0.0F, dzLine = 0.0F, dzOverT = 0.0F, dzOverV = 0.0F, dzRidge0[3] = {};
+  long long dzRock0 = 0;
+  float dzTargetY(float t) const;
+  float dzRidgeH(float t);
+  Tyra::Vec4 dzPoint(float t, float lat) const;
+  float dzAlong() const;
+  float dzLateral() const;
+  int dzSample(float t) const;
+  void dzPhase(int p, const char* name);
+  void dzBooks(long long* out);
+  void testDozerSetup();
+  void testDozerReport(const char* tag, bool books);
+  void dzProfile(const char* tag);
+  void testDozerInput(float dt, DozerInput* in);
+  float dzSteer(float latT, float yawT);
+#endif
 #ifdef RACER_TEST_EXCAV
   static constexpr int kExSamples = 101;  // trench centre line, every 0.1 m
   int exStep = -1;

@@ -22,7 +22,7 @@ constexpr float kCellAreaM2 = kCellM * kCellM;      // 0.01 m^2
 constexpr int kChunkShift = 5;
 constexpr int kChunkCells = 1 << kChunkShift;       // 32
 constexpr int kMaxSpans = 4;
-constexpr int kChunkPool = 40;                      // ~2.8 MB of columns
+constexpr int kChunkPool = 64;                      // ~4.5 MB of columns (M8: a 20 m pass)
 // Columns generated per frame for the chunk being filled in the background.
 constexpr int kServiceColumns = 160;
 // Sim disc: edits (and chunk allocation) only happen this close to the
@@ -33,6 +33,7 @@ enum Material : unsigned char {
   MatRock = 0,
   MatSoil = 1,
   MatSnow = 2,
+  MatRubble = 3,  // ripped rock (plan M8): loose, slumps like soil
   MatCount
 };
 
@@ -159,6 +160,27 @@ int fallingCount();
 int setSoilTop(int ix, int iz, unsigned short dens, unsigned char flags);
 // Clear the top span's "disturbed" flag: it stands as placed (test builds).
 int settleTop(int ix, int iz);
+
+// Ripper (plan M8): everything in the column above `tipY` is loosened.
+// Rock above it turns to rubble (same grams, rubble density, so it swells
+// and the spans above ride up); compacted soil goes back to loose; soil is
+// left disturbed. Returns the grams of rock turned to rubble (0 when the
+// column is full and the rock cannot be split).
+int rip(int ix, int iz, float tipY);
+// Test hook (M8 rock bench): raise the rock/soil boundary of a generated
+// column (rock, soil, ...) to `y`, the soil above keeping its own top.
+int setRockTop(int ix, int iz, float y);
+// Thin ridges (plan M8): a column whose top stands at least kRidgeMinM
+// above a lower cell on BOTH sides along x or z, within kRidgeScan cells,
+// is part of a free-standing ridge of width w and height h. A ridge more
+// slender than its material carries (h / w over 2.0 for loose soil, 5 for
+// compacted, 1.2 loose snow, 3 packed; rock never) cracks: every span above
+// the ridge foot is left disturbed (and unpacked), so relax() slumps it,
+// mass exact. One-sided banks and wide ridges stand. Returns columns that
+// failed; `box`, if given, gets them.
+constexpr float kRidgeMinM = 0.25F;
+constexpr int kRidgeScan = 8;
+int ridgeFail(int ix0, int iz0, int ix1, int iz1, int* box = nullptr);
 
 // Carve snow above `aboveY` from one cell and put it on another (back-drag,
 // bulldozing). Exact: if the destination cannot take it, it goes back.
