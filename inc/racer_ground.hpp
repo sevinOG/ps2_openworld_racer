@@ -22,6 +22,8 @@ class GroundRenderer {
   void init();
   // Draw with the static pipeline already in use for this frame.
   void draw(Tyra::StaticPipeline* stapip, float focusX, float focusZ);
+  // View-projection and the GS z test, read when the cached chains are sent.
+  void bindCore(Tyra::RendererCore* core) { renderer = core; }
   // Camera position: coarse quads near it are also drawn subdivided (see
   // drawNearCoarse).
   void setEye(const Tyra::Vec4& eye, const Tyra::Vec4& look) {
@@ -97,6 +99,9 @@ class GroundRenderer {
     // the frame it went stale, oldest first.
     bool detailStale;
     unsigned int staleSince;
+    // Cached VU1 chain for v[]/c[]. Rebuilt only after updateSlot writes.
+    bool chainDirty;
+    void* chain;
   };
   // EE cycles a frame for span-detail rebuilds (at least one slot a frame).
   static constexpr unsigned int kDetailBudgetCyc = 294912u * 2u;  // 2 ms
@@ -118,6 +123,8 @@ private:
     FineSlot* owner;
     Tyra::Vec4 v[kDetailVerts];
     Tyra::Color c[kDetailVerts];
+    bool chainDirty;
+    void* chain;  // rebuilt only after buildDetail writes this buffer
   };
   static constexpr int kDetailBufs = 6;
   DetailBuf dbufs[kDetailBufs];
@@ -190,6 +197,14 @@ private:
   int detailDropped = 0;
   unsigned int phase[5] = {};  // tops, corners, colours, quads, span detail
   Tyra::Vec4 eyePos, eyeLook;
+  Tyra::RendererCore* renderer = nullptr;
+  // Ring/outer/near share one chain. nearCount is kept so a still camera
+  // does not rebuild it. chainEyeValid is false until the first send.
+  void* ringChain = nullptr;
+  bool ringChainDirty = true;
+  int nearCount = 0;
+  bool chainEyeValid = false;
+  Tyra::Vec4 chainEye, chainLook;
   static constexpr int kNearR = 2;    // coarse quads each way from the eye
   static constexpr int kNearSub = 4;  // subdivisions per side (~1 unit)
   static_assert((2 * kNearR + 1) * (2 * kNearR + 1) * kNearSub * kNearSub * 6 <= kNearVertsMax,
