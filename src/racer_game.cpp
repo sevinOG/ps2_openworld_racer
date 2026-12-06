@@ -4499,6 +4499,7 @@ void RacerGame::loop() {
   }
   Terrain::gSimRelax = true;
   if (simSteps == 0) serviceTerrain();
+  challengeUpdate(dt);
   PROF_LAP(ProfUpdate);
   PROF_LAP(ProfPhysics);
   updateCamera(dt);
@@ -4612,6 +4613,7 @@ void RacerGame::loop() {
   drawExcavator();
   drawDozer();
   drawSkid();
+  drawChallenge();
   drawGrader();
   drawCrane();
   drawAdt();

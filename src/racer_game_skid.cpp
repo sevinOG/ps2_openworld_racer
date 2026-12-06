@@ -86,6 +86,7 @@ void RacerGame::updateInSkid(float dt) {
   in.lift = analog(r.v);
   in.tilt = analog(r.h);
   in.aux = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
+  if (engine->pad.getClicked().L3) challengeKey(skid.x, skid.z, skid.yaw);
   if (engine->pad.getClicked().R3) {
     if (skid.loadTotalG() <= SkidSteer::kSwapResidueG && skid.armH < 0.1F && fabsf(skid.groundV) < 0.15F) {
       skid.setAttach(skid.attach == SkidSteer::Bucket ? SkidSteer::Blade : SkidSteer::Bucket);
@@ -328,6 +329,18 @@ struct SkTest {
   float lastPrint = 0.0F;
 };
 SkTest sk;
+#ifdef RACER_TEST_CHALLENGE
+// A pad nobody works on, with a goal that cannot be met: it must time out
+// with nothing changed (the scoring never fires by itself).
+Challenge chNeg;
+struct ChRes {
+  bool stockWon = false, laneWon = false;
+  int stockMedal = 0, laneMedal = 0;
+  float stockT = 0.0F, laneT = 0.0F;
+  long long stockBase = 0, stockNow = 0, stockFull = 0, laneBase = 0, laneNow = 0;
+};
+ChRes chRes;
+#endif
 }  // namespace
 
 void RacerGame::testSkidReport(const char* tag) {
@@ -377,6 +390,20 @@ void RacerGame::testSkidInput(float dt, SkidInput* in) {
   testPhaseClock += dt;
   SkidSteer& D = skid;
   auto phase = [&](int p, const char* name) {
+#ifdef RACER_TEST_CHALLENGE
+    // The pad is laid out ahead of the pose when the carry starts, the lane when the push starts.
+    if (p == 12) challengeStart(Challenge::Stockpile, D.x, D.z, sk.yaw0);
+    if (p == 22) {
+      chRes.stockWon = challenge.state == Challenge::Won;
+      chRes.stockMedal = challenge.medal();
+      chRes.stockT = challenge.doneAt;
+      chRes.stockBase = challenge.baseG;
+      chRes.stockNow = challenge.nowG;
+      testSkipNext = true;
+      chRes.stockFull = challenge.measureNowG();
+      challengeStart(Challenge::ClearLane, D.x, D.z, sk.yaw0);
+    }
+#endif
     sk.step = p;
     sk.clock = 0.0F;
     testPhase = p;
@@ -402,6 +429,9 @@ void RacerGame::testSkidInput(float dt, SkidInput* in) {
   auto curlTo = [&](float c) { in->tilt = clampS((c - D.curl) * 4.0F, -1.0F, 1.0F); };
   auto travelled = [&]() { return D.travelM - sk.trav0; };
 
+#ifdef RACER_TEST_CHALLENGE
+  if (chNeg.state == Challenge::Running) chNeg.update(dt);
+#endif
   if (sk.step < 0) {
     testSkipNext = true;
     sk.yaw0 = D.yaw;
@@ -422,6 +452,15 @@ void RacerGame::testSkidInput(float dt, SkidInput* in) {
           Terrain::editColumn(Terrain::cellOf(q.x), Terrain::cellOf(q.z));
         }
     }
+#ifdef RACER_TEST_CHALLENGE
+    {
+      float fx = sinf(sk.yaw0), fz = cosf(sk.yaw0), rx = cosf(sk.yaw0), rz = -sinf(sk.yaw0);
+      float cx = D.x + (fx * 8.0F - rx * 9.0F) * kSkU, cz = D.z + (fz * 8.0F - rz * 9.0F) * kSkU;
+      Terrain::editColumn(Terrain::cellOf(cx), Terrain::cellOf(cz));
+      chNeg.setup(Challenge::Stockpile, cx, cz, sk.yaw0, 1.5F, 1.4F, 25.0F, 1000000, 0.0F);
+      chNeg.begin();
+    }
+#endif
     testSkidReport("start");
     sk.trav0 = D.travelM;
     phase(10, "SCOOP SNOW");
@@ -700,6 +739,27 @@ void RacerGame::testSkidInput(float dt, SkidInput* in) {
              D.dumpedG - sk.dump0, sk.pileMax, dumpOk ? "PASS" : "FAIL", sk.turnT, sk.turnPeak, sk.turnDisp,
              turnOk ? "PASS" : "FAIL", sk.sideM, sideOk ? "PASS" : "FAIL", D.angle, sk.pathDepth, sk.rightRise,
              sk.leftRise, D.castG, roadOk ? "PASS" : "FAIL", err, booksOk ? "PASS" : "FAIL");
+#ifdef RACER_TEST_CHALLENGE
+      {
+        testSkipNext = true;
+        chRes.laneWon = challenge.state == Challenge::Won;
+        chRes.laneMedal = challenge.medal();
+        chRes.laneT = challenge.doneAt;
+        chRes.laneBase = challenge.baseG;
+        chRes.laneNow = challenge.nowG;
+        bool stockOk = chRes.stockWon && chRes.stockMedal >= 1 && chRes.stockFull - chRes.stockBase >= 200000;
+        bool laneOk = chRes.laneWon && chRes.laneMedal >= 1 &&
+                      static_cast<float>(challenge.measureNowG()) <= challenge.frac * static_cast<float>(challenge.baseG);
+        bool negOk = chNeg.state == Challenge::Failed && chNeg.baseG > 0 && chNeg.nowG == chNeg.baseG && chNeg.passes >= 2;
+        printf("CHALLENGE SUMMARY stockpile %s in %.1f s medal %d (+%lld g, full re-measure +%lld g, goal %d g) | lane %s in %.1f s medal %d "
+               "(%lld -> %lld g, full re-measure %lld g, goal %.0f%%) | untouched pad %s (%lld -> %lld g, %d passes)\n",
+               stockOk ? "PASS" : "FAIL", chRes.stockT, chRes.stockMedal, chRes.stockNow - chRes.stockBase,
+               chRes.stockFull - chRes.stockBase, 200000,
+               laneOk ? "PASS" : "FAIL", chRes.laneT, chRes.laneMedal, chRes.laneBase, chRes.laneNow,
+               challenge.measureNowG(), challenge.frac * 100.0F, negOk ? "PASS" : "FAIL", chNeg.baseG, chNeg.nowG,
+               chNeg.passes);
+      }
+#endif
       phase(91, "SKID DONE");
       break;
     }

@@ -85,6 +85,7 @@ void RacerGame::updateInGrader(float dt) {
   in.circle = analog(r.h);
   in.tilt = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   in.wing = (held.R1 ? 1.0F : 0.0F) - (held.R2 ? 1.0F : 0.0F);
+  if (engine->pad.getClicked().L3) challengeKey(grader.x, grader.z, grader.yaw);
 #endif
   grader.update(dt, in);
   if (grader.relaxHeavy) ground.holdDetail();

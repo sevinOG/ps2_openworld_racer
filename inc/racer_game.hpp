@@ -5,6 +5,7 @@
 #include "racer_ground.hpp"
 #include "racer_dozer.hpp"
 #include "racer_skid.hpp"
+#include "racer_challenge.hpp"
 #include "racer_grader.hpp"
 #include "racer_crane.hpp"
 #include "racer_excavator.hpp"
@@ -326,6 +327,14 @@ class RacerGame : public Tyra::Game {
   void updateSkidCamera(float dt);
   void keepSkidOutOfNearClip();
   void drawSkid();
+  // Sandbox challenges (plan M13d): L3 in the skid steer or grader cycles
+  // off -> STOCKPILE -> CLEAR LANE -> off, laid out ahead of the machine.
+  Challenge challenge;
+  float challengeSay = 0.0F;
+  void challengeStart(Challenge::Kind k, float x, float z, float yaw);
+  void challengeKey(float x, float z, float yaw);
+  void challengeUpdate(float dt);
+  void drawChallenge();
 #ifdef RACER_TEST_SKID
   void testSkidInput(float dt, SkidInput* in);
   void testSkidReport(const char* tag);
