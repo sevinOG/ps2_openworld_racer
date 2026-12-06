@@ -21,7 +21,8 @@ struct Batch {
 // Terrain program. Grid is a 17x17 corner patch. Quads4 is span detail
 // (4 verts, p00 p10 p11 p01). Quads6 is the ring and outer LOD, which stay
 // in the 6-vert layout; the program uses corners 0, 1, 2 and 5.
-enum Kind { Grid = 0, Quads4 = 1, Quads6 = 2 };
+// Flat is the debug grid: full row strips, no mask, no clip.
+enum Kind { Grid = 0, Quads4 = 1, Quads6 = 2, Flat = 3 };
 
 struct Mesh {
   void** chain;

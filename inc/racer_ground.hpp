@@ -18,6 +18,9 @@
 // Default path is the terrain VU1 program (17x17 corners, row strips, clip).
 // RACER_HF_OFF keeps the expanded mesh and the reject program. RACER_GROUND_TRIS
 // and RACER_TYRA_DRAW keep that mesh too.
+// RACER_HF_FLAT draws one fine patch as a constant-height plane, strips
+// only, no clip, no ring and no detail. Build with -DRACER_HF_FLAT to
+// check the grid microcode before trusting the clip.
 #if !defined(RACER_TYRA_DRAW) && !defined(RACER_HF_OFF) && !defined(RACER_GROUND_TRIS)
 #define RACER_HF 1
 #endif

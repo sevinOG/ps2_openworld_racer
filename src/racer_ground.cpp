@@ -939,6 +939,36 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   rm.reserve = ringReserve;
   rm.kind = Hf::Quads6;
   rm.dirty = &ringChainDirty;
+#ifdef RACER_HF_FLAT
+  // One green plane in the first fine patch's XZ. A spike or a missing
+  // quad is the strip/transform path; the clip and the ring are not in
+  // this picture. Rebuilt every frame, so chains_rebuilt stays at 1.
+  // The loader tris counter is not changed.
+  if (sel > 0) {
+    FineSlot* s = selS[0];
+    const float y = s->v[0].y;
+    const Color green(40.0F, 160.0F, 40.0F, 128.0F);
+    for (int j = 0; j < kFineQuads + 1; j++) {
+      for (int i = 0; i < kFineQuads + 1; i++) {
+        s->v[j * (kFineQuads + 1) + i].y = y;
+        s->col[j][i] = green;
+      }
+    }
+    s->chainDirty = true;
+    Hf::Mesh& fm = meshes[0];
+    fm.chain = &s->chain;
+    fm.verts = s->v;
+    fm.colors = &s->col[0][0];
+    fm.mask = s->hfMask;
+    fm.count = kGridVerts;
+    fm.reserve = kGridVerts;
+    fm.kind = Hf::Flat;
+    fm.dirty = &s->chainDirty;
+    nMeshes = 1;
+  } else {
+    nMeshes = 0;
+  }
+#endif
 #else
   // buildNearCoarse reads only the eye and the ring quads. A dig updates
   // fine slots (chainDirty above) and, through the apron, their neighbours;
