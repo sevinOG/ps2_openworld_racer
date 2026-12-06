@@ -488,7 +488,14 @@ void WheelLoader::dump(float dt) {
       Vec4 p = bucketPoint(kProfile[0][0] + 0.06F, kProfile[0][1],
                            -kBucketHalfW + 2.0F * kBucketHalfW * k);
       int g = each + (a == 0 ? rest : 0);
-      int put = Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), mat, g, dens);
+      int put = 0;
+      if (bed && bed->containsPour(p.x, p.y, p.z)) {
+        put = bed->receive(mat, g, dens);
+        int spill = g - put;
+        if (spill > 0) put += Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), mat, spill, dens);
+      } else {
+        put = Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), mat, g, dens);
+      }
       if (m == 0) outSnow += put; else outSoil += put;
     }
   }

@@ -10,7 +10,7 @@
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
     defined(RACER_TEST_EXCAV) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_DAMAGE) || \
-    defined(RACER_TEST_DEPOT)
+    defined(RACER_TEST_DEPOT) || defined(RACER_TEST_ADT)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -246,6 +246,7 @@ class RacerGame : public Tyra::Game {
   // Wheel loader (plan M1): parked near spawn, R3 on foot summons it,
   // Triangle at its cab door gets in and out.
   WheelLoader loader;
+  DumpTruck adt;
   bool loaderCavWarned = false;
   // M10 parts depot: a drive-in bay beside the bench; with a machine in it
   // the bench is its service table (unlimited catalog, nothing spent).
@@ -291,9 +292,17 @@ class RacerGame : public Tyra::Game {
   // Crawler dozer (plan M8): parked near spawn, Triangle at its cab.
   Dozer dozer;
   bool inDozer = false;
+  bool inAdt = false;
   Tyra::Vec4 dozerDoorPoint() const;
   bool nearDozer() const;
   void enterDozer();
+  void enterAdt();
+  void exitAdt();
+  void updateInAdt(float dt);
+  void updateAdtCamera(float dt);
+  void drawAdt();
+  bool nearAdt() const;
+  Tyra::Vec4 adtDoorPoint() const;
   void exitDozer();
   void updateInDozer(float dt);
   void updateDozerCamera(float dt);
@@ -449,6 +458,17 @@ class RacerGame : public Tyra::Game {
   void testBuildBridges();
   long long testBridgeBoxMass();
   long long testSoilBoxMass(int cx, int cz);
+  // M11 RACER_TEST_ADT.
+  void testAdtScript(LoaderInput* lin, AdtInput* ain, float dt);
+  void testAdtReport(const char* tag);
+  long long testAdtSoilBox();
+  int adtPass = 0;           // 0..2 within a job
+  int adtJob = 0;            // 0 snow, 1 dirt
+  float adtLast = 0.0F, adtPileX = 0.0F, adtPileZ = 0.0F;
+  float adtTx = 0.0F, adtTz = 0.0F, adtTipX = 0.0F, adtTipZ = 0.0F;
+  float adtFillM3[2] = {0.0F, 0.0F};
+  long long adtSnow0 = 0, adtSoil0 = 0;
+  bool adtBookOk = true, adtFillOk = true, adtEmptyOk = true, adtPileOk = true;
   // M10 RACER_TEST_DEPOT.
   void testDepotScript(LoaderInput* in);
   float testWax0 = 0.0F, dpPeakP = 0.0F, dpLiftHold0 = 0.0F, dpLast = 0.0F, dpDrift = 0.0F;

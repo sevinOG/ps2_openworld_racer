@@ -10,6 +10,7 @@
 
 #include <tyra>
 
+#include "racer_adt.hpp"
 #include "racer_damage.hpp"
 #include "racer_hydraulics.hpp"
 
@@ -86,6 +87,8 @@ class WheelLoader {
 
   // Hydraulics (M5) and what the machine is pushing against.
   Hydraulics hyd;
+  // M11: when the lip pours over this bed, the load goes into the truck.
+  DumpTruck* bed = nullptr;
   // Damage (M9): the lift cap hoses, a loose rock, the oil stain.
   Damage dmg;
   bool dmgInit = false;

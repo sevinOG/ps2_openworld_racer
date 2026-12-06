@@ -693,7 +693,10 @@ void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
            Terrain::kCellM, Terrain::kSimDiscRadius);
     testPhaseTo(0, "SETTLE");
   }
-#if defined(RACER_TEST_DEPOT)
+#if defined(RACER_TEST_ADT)
+  { AdtInput ain{}; testAdtScript(in, &ain, 0.0F); }
+  bool done = testPhase >= 50;
+#elif defined(RACER_TEST_DEPOT)
   testDepotScript(in);
   bool done = testPhase >= 20;
 #elif defined(RACER_TEST_DAMAGE)
@@ -776,7 +779,7 @@ void RacerGame::testScoopScript(LoaderInput* in) {
   }
 }
 
-#if defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
+#if defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || defined(RACER_TEST_ADT)
 // Scripted dump (plan M2): scoop as in the scoop test, carry the load to a
 // target spot off to the side, tip it out there, let it settle into a pile
 // at the angle of repose, then drive past it, set the edge down at the old
