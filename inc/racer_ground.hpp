@@ -29,6 +29,14 @@ class GroundRenderer {
     eyeLook = look;
   }
   int lastTris() const { return tris; }
+#ifdef RACER_TEST_LOADER
+  // One-shot: the next draw that has stale span detail defers that
+  // frame's rebuild (like holdDetail) and freezes the pending flag set
+  // to be finished on later frames. For proving a t=24 budget miss.
+  void armDetailMiss() {
+    if (!detailMissUsed) detailMissArmed = true;
+  }
+#endif
   int lastRemeshes() const { return remeshes; }       // full patch builds
   int lastQuadUpdates() const { return quadUpdates; }  // quads rewritten
   int lastDetailQuads() const { return detailQuadsDrawn; }  // span-detail quads
@@ -94,6 +102,10 @@ class GroundRenderer {
   static constexpr unsigned int kDetailBudgetCyc = 294912u * 2u;  // 2 ms
   int lastDetailDeferred = 0;
   bool detailHeld = false;
+#ifdef RACER_TEST_LOADER
+  bool detailMissArmed = false;
+  bool detailMissUsed = false;
+#endif
 public:
   int lastDetailWaiting() const { return lastDetailDeferred; }
   // The caller already spent this frame on heavy terrain work (a slump
@@ -109,6 +121,11 @@ private:
   };
   static constexpr int kDetailBufs = 6;
   DetailBuf dbufs[kDetailBufs];
+  // Deferred span-detail flags, stored off FineSlot so the slot layout
+  // (and its cache behaviour) stays as on M8. Cleared only after
+  // buildDetail actually runs.
+  unsigned char pendingDetail[kFineSlots][kFineQuads][kFineQuads];
+  int pendingDetailQuads[kFineSlots];
 
   void ringCorner(int cx, int cz, float* h, Tyra::Color* c);
   bool ringCached(int cx, int cz) const;
@@ -117,7 +134,10 @@ private:
   void buildSlice(FineSlot* s);
   bool wantDetail(FineSlot* s, int qi, int qj);
   bool acquireDetail(FineSlot* s);
-  void buildDetail(FineSlot* s);
+  int slotIndex(FineSlot* s);
+  void clearPendingDetail(FineSlot* s);
+  void unionPendingDetail(FineSlot* s);
+  bool buildDetail(FineSlot* s);
   void spanCell(FineSlot* s, int lx, int lz);
   void fillTops(FineSlot* s, int x0, int z0, int x1, int z1);
   int buildNearCoarse(Tyra::Vec4* v, Tyra::Color* c);

@@ -1,6 +1,7 @@
 #include "racer_ground.hpp"
 
 #include <math.h>
+#include <stdio.h>
 
 #include "racer_terrain.hpp"
 
@@ -88,8 +89,12 @@ void GroundRenderer::init() {
     fine[i].detailStale = false;
     fine[i].staleSince = 0;
     fine[i].dbuf = -1;
+    pendingDetailQuads[i] = 0;
     for (int a = 0; a < kFineQuads; a++) {
-      for (int b = 0; b < kFineQuads; b++) fine[i].detail[a][b] = 0;
+      for (int b = 0; b < kFineQuads; b++) {
+        fine[i].detail[a][b] = 0;
+        pendingDetail[i][a][b] = 0;
+      }
     }
   }
   for (int i = 0; i < kDetailBufs; i++) dbufs[i].owner = nullptr;
@@ -333,7 +338,8 @@ bool GroundRenderer::acquireDetail(FineSlot* s) {
   for (int i = 0; i < kDetailBufs; i++) {
     FineSlot* o = dbufs[i].owner;
     // Free, or held by a slot that no longer needs it or is not drawn.
-    if (!o || o->dbuf != i || o->detailQuads <= 0 || !o->valid) {
+    if (!o || o->dbuf != i ||
+        (o->detailQuads <= 0 && pendingDetailQuads[o - fine] <= 0) || !o->valid) {
       if (o && o->dbuf == i) o->dbuf = -1;
       dbufs[i].owner = s;
       s->dbuf = i;
@@ -343,22 +349,56 @@ bool GroundRenderer::acquireDetail(FineSlot* s) {
   return false;
 }
 
-void GroundRenderer::buildDetail(FineSlot* s) {
-  s->detailVerts = 0;
-  if (s->detailQuads <= 0) {
-    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
-    s->dbuf = -1;
-    return;
+int GroundRenderer::slotIndex(FineSlot* s) { return static_cast<int>(s - fine); }
+
+void GroundRenderer::clearPendingDetail(FineSlot* s) {
+  int si = slotIndex(s);
+  if (pendingDetailQuads[si] == 0) return;
+  for (int a = 0; a < kFineQuads; a++) {
+    for (int b = 0; b < kFineQuads; b++) pendingDetail[si][a][b] = 0;
   }
-  if (!acquireDetail(s)) return;
+  pendingDetailQuads[si] = 0;
+}
+
+void GroundRenderer::unionPendingDetail(FineSlot* s) {
+  int si = slotIndex(s);
   for (int j = 0; j < kFineQuads; j++) {
     for (int i = 0; i < kFineQuads; i++) {
-      if (!s->detail[j][i]) continue;
+      if (s->detail[j][i] && !pendingDetail[si][j][i]) {
+        pendingDetail[si][j][i] = 1;
+        pendingDetailQuads[si]++;
+      }
+    }
+  }
+}
+
+// Rebuild span detail from the pending flag set, not the current (and
+// possibly already shrunken) detail[] flags. Returns false if the buffer
+// could not be acquired; the caller must leave the slot stale.
+bool GroundRenderer::buildDetail(FineSlot* s) {
+  int si = slotIndex(s);
+  s->detailVerts = 0;
+  if (pendingDetailQuads[si] <= 0 && s->detailQuads <= 0) {
+    if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
+    s->dbuf = -1;
+    clearPendingDetail(s);
+    return true;
+  }
+  if (!acquireDetail(s)) return false;
+  // Prefer the pending set: it is the request frozen at defer time,
+  // including flags a later updateSlot may already have cleared. Fall
+  // back to the live flags if this path is reached with nothing pending.
+  const bool usePending = pendingDetailQuads[si] > 0;
+  for (int j = 0; j < kFineQuads; j++) {
+    for (int i = 0; i < kFineQuads; i++) {
+      if (usePending ? !pendingDetail[si][j][i] : !s->detail[j][i]) continue;
       for (int dz = 0; dz < 2; dz++) {
         for (int dx = 0; dx < 2; dx++) spanCell(s, i * 2 + dx, j * 2 + dz);
       }
     }
   }
+  clearPendingDetail(s);
+  return true;
 }
 
 namespace {
@@ -570,6 +610,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       s->detailQuads = 0;
       s->detailVerts = 0;
       s->detailStale = false;
+      clearPendingDetail(s);
       if (s->dbuf >= 0 && dbufs[s->dbuf].owner == s) dbufs[s->dbuf].owner = nullptr;
       s->dbuf = -1;
       s->used = frame;
@@ -625,12 +666,32 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
         if (s->detailStale && (!pick || s->staleSince < pick->staleSince)) pick = s;
       }
       if (!pick) break;
-      if (detailHeld || cyc() - tb > kDetailBudgetCyc) {
-        for (int k = 0; k < sel; k++) waiting += selS[k]->detailStale ? 1 : 0;
+#ifdef RACER_TEST_LOADER
+      const bool forceMiss = detailMissArmed;
+      if (forceMiss) {
+        detailMissArmed = false;
+        detailMissUsed = true;
+      }
+#else
+      const bool forceMiss = false;
+#endif
+      if (detailHeld || forceMiss || cyc() - tb > kDetailBudgetCyc) {
+        // Freeze the request as it stands at defer time. A later retry must
+        // not re-derive the set from detail[] after updateSlot has shrunk it.
+        for (int k = 0; k < sel; k++) {
+          if (selS[k]->detailStale) {
+            unionPendingDetail(selS[k]);
+            waiting++;
+          }
+        }
+#ifdef RACER_TEST_LOADER
+        if (forceMiss) {
+          printf("DETAIL_MISS forced frame=%u wait=%d\n", frame, waiting);
+        }
+#endif
         break;
       }
-      buildDetail(pick);
-      pick->detailStale = false;
+      if (buildDetail(pick)) pick->detailStale = false;
     }
     lastDetailDeferred = waiting;
     detailHeld = false;
@@ -882,6 +943,8 @@ int GroundRenderer::buildNearCoarse(Vec4* nearV, Color* nearC) {
   }
   return n;
 }
+
+
 
 char GroundRenderer::debugChunk(int cx, int cz) const {
   for (int i = 0; i < kFineSlots; i++) {

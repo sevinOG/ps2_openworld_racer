@@ -678,6 +678,12 @@ void RacerGame::testPileReport(const char* tag, float tx, float tz) {
 void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
   scoopClock += dt;
   testPhaseClock += dt;
+#ifdef RACER_DETAIL_FORCE_MISS
+  // The t=24 15-flag rebuild occurs during DUMP (phase 9, ~22.7-25.3),
+  // first reported at t=24.03. Arm after 23.5s; GroundRenderer consumes
+  // this on the first subsequent draw that has stale span detail.
+  if (scoopClock >= 23.5F) ground.armDetailMiss();
+#endif
   if (testPhase < 0) {
     printf("LOADER start: loader at %.2f %.2f yaw %.2f, bucket struck %.3f m3 "
            "heaped %.3f m3, top speed %.2f u/s per stroke, cell %.3f u "
