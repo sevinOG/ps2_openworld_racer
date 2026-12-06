@@ -282,6 +282,8 @@ void RacerGame::init() {
   // The wheel loader parks on the flattest open ground near spawn, facing
   // +z into undisturbed snow.
   loader.place(26.0F, 2.0F, 0.0F, corners[2].tire.radius);
+  // The excavator (M7) parks left of it, facing the same way.
+  excav.place(20.0F, -8.0F, 0.0F);
 #ifdef RACER_PROFILE
   gProf.attach(&engine->renderer.renderer3D.utility);
 #endif
@@ -304,7 +306,20 @@ void RacerGame::init() {
 #ifdef RACER_TEST_FPCAR
   toggleView();
 #endif
-#ifdef RACER_LOADER_TEST
+#ifdef RACER_TEST_EXCAV
+  // Test-only build: seated in the excavator 6.1 units behind where the
+  // trench starts; testExcavInput() runs the dig. Oil warmed up.
+#ifndef RACER_EXCAV_FIRST
+#define RACER_EXCAV_FIRST 0
+#endif
+  {
+    const float kFirstT[4] = {5.0F, 7.5F, 10.0F, 12.5F};
+    excav.place(20.0F, 8.0F - kFirstT[RACER_EXCAV_FIRST] * Terrain::kUnitsPerMetre, 0.0F);
+  }
+  enterExcav();
+  helpHold = 0.0F;
+  excav.oilC = 40.0F;
+#elif defined(RACER_LOADER_TEST)
   // Test-only build: seated in the loader; testScoopInput() runs the scoop.
   enterLoader();
   helpHold = 0.0F;
@@ -722,6 +737,10 @@ void RacerGame::tryEnterExit() {
     exitLoader();
     return;
   }
+  if (inExcav) {
+    exitExcav();
+    return;
+  }
 
   if (inCar) {
     // Out of the driver's door, onto the ground beside it.
@@ -760,6 +779,11 @@ void RacerGame::tryEnterExit() {
 
   if (nearBench()) {
     enterBench();
+    return;
+  }
+
+  if (nearExcav()) {
+    enterExcav();
     return;
   }
 
@@ -1000,6 +1024,10 @@ void RacerGame::updateInCar(float dt) {
 void RacerGame::updateCamera(float dt) {
   if (inLoader) {
     updateLoaderCamera(dt);
+    return;
+  }
+  if (inExcav) {
+    updateExcavCamera(dt);
     return;
   }
   if (atBench) {
@@ -1421,6 +1449,13 @@ void RacerGame::drawWaxPips(const Vec4& head, const Vec4& right, const Vec4& up)
 void RacerGame::drawPlayer() {
   // First person: the camera is inside the penguin's head (or the driver's).
   if (firstPerson && !atBench) return;
+  if (inExcav) {
+    // In the excavator cab (left front of the house).
+    const Excavator& E = excav;
+    Vec4 seat = E.housePoint(0.35F, 1.80F, -0.65F);
+    drawPenguin(seat, E.hF * 0.8F, E.hR * 0.8F, E.hU * 0.62F);
+    return;
+  }
   if (inLoader) {
     // In the loader cab.
     const WheelLoader& L = loader;
@@ -3745,7 +3780,7 @@ static int textLen(const char* s) {
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
   bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
-  bool seated = inCar || inLoader;
+  bool seated = inCar || inLoader || inExcav;
   if ((seated && !msgUp) || (!seated && !atBench && !nearBench() && !msgUp)) {
     return;
   }
@@ -3994,7 +4029,7 @@ void RacerGame::loop() {
   testFpCarView(dt);
 #endif
   // In the loader the right stick runs the arms, so it does not look.
-  if (!atBench && !inLoader) {
+  if (!atBench && !inLoader && !inExcav) {
     if (firstPerson) {
       updateFirstPersonLook(dt);
     } else {
@@ -4004,7 +4039,7 @@ void RacerGame::loop() {
   tryEnterExit();
 #ifndef RACER_LOADER_TEST
   // R3 on foot: bring the wheel loader over.
-  if (!inCar && !inLoader && !atBench && engine->pad.getClicked().R3) {
+  if (!inCar && !inLoader && !inExcav && !atBench && engine->pad.getClicked().R3) {
     summonLoader();
   }
 #endif
@@ -4018,14 +4053,20 @@ void RacerGame::loop() {
     updateInLoader(dt);
     TCOST(1);
     PROF_LAP(ProfPhysics);
+  } else if (inExcav) {
+    PROF_LAP(ProfUpdate);
+    TCOST(0);
+    updateInExcav(dt);
+    TCOST(1);
+    PROF_LAP(ProfPhysics);
   } else if (!atBench) {
     updateOnFoot(dt);
   }
-  if (!inCar && !inLoader) updateCraft(dt);
+  if (!inCar && !inLoader && !inExcav) updateCraft(dt);
   // Terrain streaming: finish the chunk being filled, bring back evicted
   // edits near whoever is active.
   {
-    const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    const Vec4& f = inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos));
     TCOST(0);
     Terrain::service(f.x, f.z, 10.0F);
     Terrain::updateFalling(1.0F / 60.0F);
@@ -4074,7 +4115,7 @@ void RacerGame::loop() {
     // the ground uses the first-person margin.
     float margin = Tyra::PlanesClipAlgorithm::clipMargin;
     Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
-    const Vec4& f = inLoader ? loader.joint : (inCar ? carPos : playerPos);
+    const Vec4& f = inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos));
     TCOST(3);
     ground.setEye(camPos, camLook);
 #ifdef RACER_LOADER_TEST
@@ -4112,6 +4153,7 @@ void RacerGame::loop() {
   drawCar();
   TCOST(10);
   drawLoader();
+  drawExcavator();
   TCOST(11);
   PROF_LAP(ProfCar);
   drawPlayer();
@@ -4158,11 +4200,16 @@ void RacerGame::loop() {
   // cpu = this loop start to just before endFrame (EE work only).
   if (testPrevFrameCycles != 0) {
     testScoopNoteFrame(nowCycles - testPrevFrameCycles, testPrevCpuCycles);
+  } else {
+    // The first loop has no note of its own; a skip flagged in it (test
+    // setup on the first frame) still applies to its timing, noted next.
+    testSkipPending = testSkipNext;
+    testSkipNext = false;
   }
   testPrevFrameCycles = nowCycles;
   testPrevCpuCycles = cpuCycles;
-  for (int i = 0; i < 4; i++) testLoaderPrev[i] = loader.costCyc[i];
-  testLoaderPrev[4] = loader.hyd.state().stepCycles;
+  for (int i = 0; i < 4; i++) testLoaderPrev[i] = inExcav ? excav.costCyc[i] : loader.costCyc[i];
+  testLoaderPrev[4] = inExcav ? 0u : loader.hyd.state().stepCycles;
   testPrevQuads = testCurQuads;
   for (int i = 0; i < 5; i++) testPrevPhase[i] = testCurPhase[i];
   for (int i = 0; i < kCostN; i++) {

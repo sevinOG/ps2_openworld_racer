@@ -3,10 +3,12 @@
 #include <tyra>
 
 #include "racer_ground.hpp"
+#include "racer_excavator.hpp"
 #include "racer_loader.hpp"
 
 // Scripted loader test builds share the loader test harness.
-#if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
+#if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
+    defined(RACER_TEST_EXCAV)
 #define RACER_LOADER_TEST 1
 #endif
 
@@ -257,6 +259,66 @@ class RacerGame : public Tyra::Game {
   void keepLoaderOutOfNearClip();
   void drawLoader();
   void drawTerrainEdits();
+  // Excavator (plan M7): parked near spawn, Triangle at its cab door.
+  Excavator excav;
+  bool inExcav = false;
+  Tyra::Vec4 excavDoorPoint() const;
+  bool nearExcav() const;
+  void enterExcav();
+  void exitExcav();
+  void updateInExcav(float dt);
+  void updateExcavCamera(float dt);
+  void keepExcavOutOfNearClip();
+  void drawExcavator();
+#ifdef RACER_TEST_EXCAV
+  static constexpr int kExSamples = 101;  // trench centre line, every 0.1 m
+  int exStep = -1;
+  float exStepClock = 0.0F;
+  int exStation = 0, exSegN = 0, exSeg = 0, exSegPasses = 0;
+  float exSegs[4][2] = {};
+  bool exSegAdj[4] = {}, exSegEndB[4] = {};
+  bool exAfterBridge = false, exSegAdjCur = false, exSegEndCur = false;
+  int exTunnelB = -1, exTunnelK = 0, exKind = 0, exTunnelRep = 0;
+  float exTunnelReach = 0.0F, exTunStartT = 0.0F, exTunEndT = 0.0F;
+  float exSegT0 = 0.0F, exSegT1 = 0.0F, exStartT = 0.0F, exA3 = 0.0F, exSwingT = 0.0F;
+  float exDragTNow = 0.0F, exDragT = 0.0F, exStallT = 0.0F, exRaise = 0.0F, exBiteM = 0.0F, exPeakDig = 0.0F;
+  int exStalls = 0, exPassN = 1;
+  int exLoad0G = 0, exLoad0SoilG = 0, exPassLoadG = 0, exPassSoilG = 0;
+  float exLoad0M3 = 0.0F, exPassM3 = 0.0F;
+  float exFillSum[3] = {0.0F, 0.0F, 0.0F};
+  int exFillN[3] = {0, 0, 0};
+  bool exBridgeDone[2] = {false, false};
+  float exAxisX = 0.0F, exAxisZ = 1.0F, exFarX = 0.0F, exFarZ = 0.0F;
+  int exBox[4] = {0, 0, 0, 0};
+  long long exSoil0 = 0;
+  float exTop0[kExSamples] = {}, exSolid0[kExSamples] = {};
+  Tyra::Vec4 exTrenchPoint(float t) const;
+  float exPlaneY(float wy) const;
+  int exSample(float t) const;
+  bool exInBridge(float t, float margin) const;
+  float exOperate(float r, float y, float a3, float swingT, ExcavatorInput* in);
+  float exJoints(float t1, float t2, float t3, float swingT, ExcavatorInput* in, float r, float y);
+  void exPhase(int p, const char* name);
+  long long exSoilBoxG();
+  void exSpikeReport();
+  int exSegLastKind = -1;
+  float exSegLastFill = 1.0F;
+  int exSegLowDirt = 0;
+  bool exSegDirtStarted = false;
+  int exSnowSide = 0;
+  float exSnowOff = 0.0F;
+  long long exTunnelSoilG[2] = {0, 0};
+  void testExcavReport(const char* tag, bool books);
+  void testExcavSetup();
+  void exSegmentLeft(float t0, float t1, float* snowM, float* dirtM);
+  void exPassReport();
+  int exRoofCells(int b, int* tunnelCells);
+  void exBridgeReport(int b, const char* when);
+  void testExcavInput(float dt, ExcavatorInput* in);
+  void exPlanStation();
+  bool exNextPass();
+  void testExcavScript(float dt, ExcavatorInput* in);
+#endif
 #ifdef RACER_LOADER_TEST
   int testPhase = -1;
   float scoopClock = 0.0F;

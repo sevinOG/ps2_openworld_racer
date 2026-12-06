@@ -114,6 +114,15 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG,
 // is the density it arrives at; 0 means loose (the material's as-placed
 // density). Volumes add; a span denser than 1.3x loose counts as packed.
 int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 0);
+// Remove material of `mat` lying between y0 and y1 (an excavator bucket's
+// band): the top of a span lowers, the bottom of a span rises (leaving a
+// roof over a gap), or a span is split around the band. At most `maxG`
+// grams; returns grams removed, `volM3` gets their volume.
+int carveBand(int ix, int iz, float y0, float y1, unsigned char mat, int maxG,
+              float* volM3 = nullptr);
+// Test hook (M7 haul road): compact the top `depthUnits` of the highest soil
+// span to `dens` (same mass, thinner, flagged compacted). Returns grams.
+int compactSoilLayer(int ix, int iz, float depthUnits, unsigned short dens);
 // Undercut: lower the top of the highest `mat` span that has another span
 // resting on it down to `cutY`, leaving a gap under the span above (a roof).
 // Returns grams removed (the caller places them).

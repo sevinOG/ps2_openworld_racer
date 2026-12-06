@@ -340,6 +340,7 @@ inline Column* storedColumn(int ix, int iz) {
 }
 
 constexpr int kDirtyApron = 3;
+constexpr float kThinCapM = 0.10F;  // a snow cap this thin is moved aside to free a span for a cut
 
 void growDirty(Chunk* ch, int lx, int lz) {
   ch->ver = ++gVerCounter;
@@ -556,6 +557,174 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG, float* v
   return taken;
 }
 
+int carveBand(int ix, int iz, float y0, float y1, unsigned char mat, int maxG, float* volM3) {
+  if (maxG <= 0 || y1 <= y0) return 0;
+  Column probe;
+  columnAt(ix, iz, &probe);
+  bool any = false;
+  for (int s = 0; s < probe.n; s++) {
+    const Span& sp = probe.s[s];
+    if (sp.mat == mat && sp.top > y0 && sp.bot < y1 && sp.massG > 0) any = true;
+  }
+  if (!any) return 0;
+  Column* c = editColumn(ix, iz);
+  if (!c) return 0;
+  int taken = 0;
+  bool gap = false;
+  int snowCapG = 0, snowCapX = 0, snowCapZ = 0;
+  unsigned short snowCapDens = 0;
+  for (int s = c->n - 1; s >= 0 && taken < maxG; s--) {
+    Span& sp = c->s[s];
+    if (sp.mat != mat || sp.top <= y0 || sp.bot >= y1) continue;
+    float thick = sp.top - sp.bot;
+    if (thick <= 0.0F || sp.massG <= 0) continue;
+    float lo = y0 > sp.bot ? y0 : sp.bot;
+    float hi = y1 < sp.top ? y1 : sp.top;
+    int budget = maxG - taken;
+    if (hi >= sp.top) {
+      // The top of the span (or all of it): it lowers, as carveAbove.
+      int want = static_cast<int>(static_cast<float>(sp.massG) * (sp.top - lo) / thick + 0.5F);
+      if (want > sp.massG) want = sp.massG;
+      if (want > budget) want = budget;
+      if (want <= 0) continue;
+      if (volM3) *volM3 += static_cast<float>(want) / (static_cast<float>(sp.dens) * 1000.0F);
+      sp.massG -= want;
+      taken += want;
+      refreshTop(&sp);
+      sp.flags |= 1;
+      if (s < c->n - 1) gap = true;  // something stays above it
+      if (sp.massG <= 0) {
+        for (int k = s; k < c->n - 1; k++) c->s[k] = c->s[k + 1];
+        c->n--;
+      }
+    } else if (lo <= sp.bot) {
+      // The bottom of the span: its underside rises, its top stays; what
+      // is left is a roof over the gap.
+      int want = static_cast<int>(static_cast<float>(sp.massG) * (hi - sp.bot) / thick + 0.5F);
+      if (want >= sp.massG) want = sp.massG - 1;
+      if (want <= 0 || want > budget) continue;
+      if (volM3) *volM3 += static_cast<float>(want) / (static_cast<float>(sp.dens) * 1000.0F);
+      float top = sp.top;
+      sp.massG -= want;
+      sp.bot = top - thicknessOf(sp.massG, sp.dens);
+      refreshTop(&sp);
+      taken += want;
+      gap = true;
+    } else {
+      // Inside the span: split it, the part above becomes a roof.
+      int upper = static_cast<int>(static_cast<float>(sp.massG) * (sp.top - hi) / thick + 0.5F);
+      int lower = static_cast<int>(static_cast<float>(sp.massG) * (lo - sp.bot) / thick + 0.5F);
+      int want = sp.massG - upper - lower;
+      if (upper <= 0 || lower <= 0 || want <= 0 || want > budget) continue;
+      if (c->n >= kMaxSpans) {
+        // A full column cannot take the roof as a new span. If the topmost
+        // span is a thin cap of snow above the one being cut, lift it off
+        // and put its mass on a neighbouring column once the cut is done
+        // (same material, same density, so the books do not move).
+        Span& cap = c->s[c->n - 1];
+        if (snowCapG > 0 || s >= c->n - 1 || cap.mat != MatSnow || cap.massG <= 0 ||
+            cap.top - cap.bot > kThinCapM * kUnitsPerMetre)
+          continue;
+        int nx = 0, nz = 0;
+        float best = 1e30F;
+        bool found = false;
+        static const int kNx[4] = {1, -1, 0, 0};
+        static const int kNz[4] = {0, 0, 1, -1};
+        for (int k = 0; k < 4; k++) {
+          Column nb;
+          columnAt(ix + kNx[k], iz + kNz[k], &nb);
+          if (nb.n >= kMaxSpans && nb.s[nb.n - 1].mat != MatSnow) continue;
+          float t = columnTop(nb);
+          if (t < best) {
+            best = t;
+            nx = ix + kNx[k];
+            nz = iz + kNz[k];
+            found = true;
+          }
+        }
+        if (!found) continue;
+        snowCapG = cap.massG;
+        snowCapDens = cap.dens;
+        snowCapX = nx;
+        snowCapZ = nz;
+        c->n--;
+      }
+      if (volM3) *volM3 += static_cast<float>(want) / (static_cast<float>(sp.dens) * 1000.0F);
+      for (int k = c->n; k > s + 1; k--) c->s[k] = c->s[k - 1];
+      c->n++;
+      Span& lowS = c->s[s];
+      Span& upS = c->s[s + 1];
+      float top = lowS.top;
+      upS = lowS;
+      upS.massG = upper;
+      upS.bot = top - thicknessOf(upper, upS.dens);
+      refreshTop(&upS);
+      lowS.massG = lower;
+      refreshTop(&lowS);
+      lowS.flags |= 1;
+      taken += want;
+      gap = true;
+    }
+  }
+  if (taken > 0) {
+    markDirty(ix, iz);
+    if (gap) {
+      Chunk* ch = findChunk(chunkCoord(ix), chunkCoord(iz));
+      if (ch) ch->gaps = true;
+    }
+  }
+  if (snowCapG > 0) {
+    // The lifted cap lands beside the cut. The neighbour was checked to have
+    // room; if it still refuses, the cap goes back on this column.
+    if (deposit(snowCapX, snowCapZ, MatSnow, snowCapG, snowCapDens) <= 0) {
+      Column* back = editColumn(ix, iz);
+      if (back && back->n < kMaxSpans) {
+        float base = columnTop(*back);
+        Span sp = {base, base, snowCapG, snowCapDens, MatSnow, 1};
+        refreshTop(&sp);
+        back->s[back->n++] = sp;
+        markDirty(ix, iz);
+      }
+    }
+  }
+  return taken;
+}
+
+int compactSoilLayer(int ix, int iz, float depthUnits, unsigned short dens) {
+  Column* c = editColumn(ix, iz);
+  if (!c) return 0;
+  for (int s = c->n - 1; s >= 0; s--) {
+    Span& sp = c->s[s];
+    if (sp.mat != MatSoil) continue;
+    float thick = sp.top - sp.bot;
+    if (thick <= depthUnits || c->n >= kMaxSpans || sp.massG <= 1) return 0;
+    int upper = static_cast<int>(static_cast<float>(sp.massG) * depthUnits / thick + 0.5F);
+    if (upper <= 0 || upper >= sp.massG) return 0;
+    for (int k = c->n; k > s + 1; k--) c->s[k] = c->s[k - 1];
+    c->n++;
+    Span& lowS = c->s[s];
+    Span& upS = c->s[s + 1];
+    upS = lowS;
+    lowS.massG -= upper;
+    refreshTop(&lowS);
+    upS.massG = upper;
+    upS.bot = lowS.top;
+    upS.dens = dens;
+    upS.flags = static_cast<unsigned char>((upS.flags & ~1) | 2);
+    refreshTop(&upS);
+    // Whatever rested on the soil settles onto the thinner layer.
+    float drop = 0.0F;
+    for (int k = s + 2; k < c->n; k++) {
+      if (k == s + 2) drop = c->s[k].bot - upS.top;
+      c->s[k].bot -= drop;
+      refreshTop(&c->s[k]);
+    }
+    markDirty(ix, iz);
+    return upper;
+  }
+  return 0;
+}
+
 int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG) {
   if (maxG <= 0) return 0;
   Column* c = editColumn(ix, iz);
@@ -607,6 +776,26 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
     sp.massG += massG;
     refreshTop(&sp);
     sp.flags |= 1;
+  } else if (c->n >= kMaxSpans && c->n >= 2 && c->s[c->n - 2].mat == mat &&
+             c->s[c->n - 1].bot <= c->s[c->n - 2].top + 0.001F) {
+    // A full column topped by another material (a spoil pile poured in
+    // alternating snow and soil): the new material joins the same material
+    // just under the top span, which rides up on it. Without this a full
+    // column refuses what its neighbours slump into it, and they stand as
+    // one-cell spikes.
+    Span& under = c->s[c->n - 2];
+    Span& top = c->s[c->n - 1];
+    float v = static_cast<float>(under.massG) / static_cast<float>(under.dens) +
+              static_cast<float>(massG) / static_cast<float>(dens);
+    under.dens = static_cast<unsigned short>(static_cast<float>(under.massG + massG) / v + 0.5F);
+    under.massG += massG;
+    refreshTop(&under);
+    under.flags |= 1;
+    if (static_cast<float>(under.dens) <= packedAt) under.flags &= static_cast<unsigned char>(~2);
+    float thick = top.top - top.bot;
+    top.bot = under.top;
+    top.top = top.bot + thick;
+    top.flags |= 1;
   } else {
     if (c->n >= kMaxSpans) return 0;
     float base = columnTop(*c);
