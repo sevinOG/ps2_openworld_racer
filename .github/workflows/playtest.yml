@@ -1,0 +1,104 @@
+# Rolling playtest ELF + ISO for the current master.
+# Triggered on every push to master (merges included) and by hand.
+name: Playtest
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Only one publish at a time; a newer push cancels an in-flight older one
+# so playtest-latest always tracks the tip of master.
+concurrency:
+  group: playtest-latest
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  playtest:
+    name: Build and publish playtest
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install ISO tools
+        run: sudo apt-get update && sudo apt-get install -y genisoimage
+
+      - name: Build normal game
+        # Same path as scripts/build.sh: Tyra patches, h4570/tyra Docker,
+        # no test/profile flags. The PCSX2 copy in build.sh is a no-op here
+        # (the Windows games folder is not present on the runner).
+        run: ./scripts/build.sh
+
+      - name: Make disc image
+        run: |
+          mkdir -p dist
+          cp -f bin/racer.elf dist/racer.elf
+          cp -f docs/CONTROLS.txt dist/CONTROLS.txt
+          ./scripts/make-iso.sh dist/racer.elf dist/PS2_Openworld_Racer.iso
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          SHA="${GITHUB_SHA}"
+          SHORT="$(echo "$SHA" | cut -c1-7)"
+          DATE="$(git show -s --format=%cI "$SHA")"
+          {
+            echo "Playtest from master \`${SHORT}\` (${DATE})."
+            echo
+            echo "Built automatically from the latest push to master. This is a prerelease, not the Latest release."
+            echo
+            echo "**Files**"
+            echo "- \`PS2_Openworld_Racer.iso\` — bootable disc image for Android and handheld emulators such as NetherSX2 / AetherSX2."
+            echo "- \`racer.elf\` — the same build, for PCSX2 via Boot ELF."
+            echo "- \`CONTROLS.txt\` — DualShock control list."
+            echo
+            echo "The ISO boots \`SLUS_999.99\` (\`BOOT2 = cdrom0:\\SLUS_999.99;1\`, NTSC)."
+            echo
+            echo "**SHA-256**"
+            echo '```'
+            (cd dist && sha256sum racer.elf PS2_Openworld_Racer.iso CONTROLS.txt)
+            echo '```'
+          } > dist/NOTES.md
+          cat dist/NOTES.md
+
+      - name: Publish playtest-latest
+        # Move the rolling tag to this commit, then create or update the
+        # prerelease in place. Force is required to move the tag; master
+        # itself is never force-pushed. Other releases (such as
+        # playtest-bc6c2fc) are left alone.
+        run: |
+          set -euo pipefail
+          git tag -f playtest-latest "${GITHUB_SHA}"
+          git push origin refs/tags/playtest-latest --force
+          if gh release view playtest-latest >/dev/null 2>&1; then
+            gh release edit playtest-latest \
+              --title "Playtest build (latest master)" \
+              --notes-file dist/NOTES.md \
+              --prerelease \
+              --latest=false
+            gh release upload playtest-latest \
+              dist/racer.elf \
+              dist/PS2_Openworld_Racer.iso \
+              dist/CONTROLS.txt \
+              --clobber
+          else
+            gh release create playtest-latest \
+              --target "${GITHUB_SHA}" \
+              --prerelease \
+              --latest=false \
+              --title "Playtest build (latest master)" \
+              --notes-file dist/NOTES.md \
+              dist/racer.elf \
+              dist/PS2_Openworld_Racer.iso \
+              dist/CONTROLS.txt
+          fi

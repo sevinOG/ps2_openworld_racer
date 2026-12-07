@@ -1,0 +1,168 @@
+PS2 Open-World Racer — controls
+For a normal (no test/profile flags) build from master.
+A playtest ELF and ISO of the current master are on the
+playtest-latest GitHub prerelease.
+These are PS2 DualShock buttons as wired in the game. Map them 1:1 on a
+handheld. Analog-stick "forward" means pushed up, "back" means pulled down.
+
+There is no crane you can drive in this build (the depot gantry is scenery
+only). There is no save menu; terrain save/load is not hooked to a button.
+
+
+Enter and exit
+--------------
+Triangle    Get in when the prompt appears (near a door or the cab), sit at
+            the wax bench, or open the depot service sheet (see Depot).
+            Press again to get out / leave the bench or sheet.
+
+If more than one thing is in range, Triangle picks in this order:
+  bench (or service sheet), excavator, dozer, skid steer, dump truck,
+  wheel loader, then the ute.
+
+R3 (on foot only, not at the bench)
+            Summon the wheel loader. It parks just ahead with the cab door
+            in front of you so Triangle gets you straight in.
+
+
+Camera
+------
+Select      First person / third person, everywhere except the bench (the
+            bench has its own camera and ignores Select).
+
+            On foot and in the ute, first person is a look-around view
+            (driver's seat vs chase camera in the ute). The loader,
+            excavator, dozer and skid steer also have a cab view.
+
+            The dump truck's camera has no first-person path, so Select
+            does not change how it looks.
+
+Right stick (on foot and in the ute only; machines use it for implements)
+            Look around. Third person and the ute's driver's seat settle
+            back when you let go; on foot in first person the look stays.
+
+
+On foot (the penguin)
+---------------------
+Left stick  Walk. Third person: move and turn relative to the camera.
+            First person: walk and strafe relative to the view.
+Right stick Look (see Camera).
+Cross       Jump (only when standing on the ground).
+Triangle    Enter, as above.
+Select      First / third person.
+R3          Call the loader over.
+
+
+Ute (the El Camino-style truck)
+-------------------------------
+Left stick  Steer.
+R2          Throttle (forward).
+L2          Brake; once you are nearly stopped, L2 reverses.
+Circle      Toggle the anti-roll bars (display only; handling is unchanged).
+Triangle    Get out the driver's door.
+Select      Driver's seat / chase camera.
+
+Standing next to the ute (not in it, not at the bench), you can fit wax
+arms you copied at the bench:
+Square      Mount the first item in your pack on a free socket
+            (upper arms go on the rear corners, lower arms on the front).
+R1          Move the unwelded part to the next free socket in its group.
+Circle      Weld that part (costs 1 wax).
+L1          Unbolt the nearest mount back into your pack (refunds the weld
+            wax if it was already welded).
+
+
+Wheel loader
+------------
+Left stick  Steer (articulated).
+R2          Drive forward.
+L2          Drive backward.
+Right stick ISO-style lift and tilt, but note the vertical sign in this
+            build: stick forward/up raises the arms, back lowers them.
+            Stick left racks the bucket back; stick right dumps.
+Triangle    Get out.
+Select      Cab / chase camera.
+
+
+Excavator
+---------
+L1 / L2     Left track forward / back.
+R1 / R2     Right track forward / back.
+Left stick  Left/right swings the house (right is clockwise from above).
+            Forward/back runs the stick (arm): forward retracts, back
+            extends it out.
+Right stick Forward/back runs the boom: forward/up raises, back lowers.
+            Left curls the bucket in; right dumps.
+Triangle    Get out.
+Select      Cab / chase camera.
+
+
+Crawler dozer
+-------------
+Left stick  Drive. Forward/back runs both tracks; left/right skid-steers.
+Right stick Blade: forward/up lowers, back raises; left/right tilts
+            (right raises the right-hand end).
+L1          Raise the ripper.
+L2          Lower the ripper.
+Triangle    Get out.
+Select      Cab / chase camera.
+
+
+Skid steer (compact track loader)
+---------------------------------
+Left stick  Drive (skid-steer tracks).
+Right stick Forward/up lowers the arms, back raises them.
+            Left dumps; right curls / racks back.
+L1 / L2     Aux circuit: with the angle blade fitted, swings its angle
+            (L1 swings the right-hand end back, L2 the other way).
+R3          Swap bucket and angle blade. Only works when you are parked,
+            arms down, and the attachment is empty; otherwise you get
+            "PARK, ARMS DOWN, EMPTY TO SWAP".
+Triangle    Get out.
+Select      Cab / chase camera.
+
+
+Articulated dump truck
+----------------------
+Left stick  Steer (articulated).
+R2          Drive forward.
+L2          Drive backward.
+Right stick Vertical only: stick forward/up hoists (raises) the body,
+            back lowers it so the load slides out the tail.
+Triangle    Get out.
+Select      Has no visible camera change (chase view only).
+
+
+Wax bench
+---------
+Walk up to the bench and press Triangle. Start with 28 wax.
+
+Left stick  Move the trace cursor on the table.
+Right stick Orbit the camera around the bench.
+Hold Square Trace the guide outline (costs 1 wax when a part pops out).
+            Release and press again to start the next part.
+D-pad up/down
+            Switch the guide between lower arm and upper arm
+            (clears a half-drawn trace).
+D-pad left/right
+            Make the guide narrower or wider (0.7 to 1.4).
+Circle      Copy the part on the table into your pack (costs 2 wax).
+L1          Put the first packed part back on the table
+            (the table's part goes into the pack if there is room).
+Start       Show or hide the help sheet.
+Triangle    Leave the bench.
+Select      Does nothing at the bench.
+
+
+Depot service sheet
+-------------------
+Park the wheel loader in the framed bay beside the bench (drive in toward
+the closed back wall). Get out, walk to the bench, press Triangle. If the
+loader is in the bay, the bench becomes its service sheet instead of the
+wax table. Only the loader is serviced this way.
+
+D-pad up/down
+            Move the selection: left lift hose, right lift hose, then oil.
+Square      On a hose row: take the hose off, or fit a new one from the
+            catalog. On the oil row: hold Square to pour oil (30 L/min)
+            until the tank is full.
+Triangle    Leave the sheet.
