@@ -57,10 +57,14 @@ class GroundRenderer {
   // patch still building, 'C' coarse quad, '.' nothing.
   char debugChunk(int cx, int cz) const;
   int lastOuterQuads() const { return outerN / 6; }
-  int lastRingQuads() const { return ringLive; }  // coarse ring quads drawn
+  int lastRingQuads() const { return ringLive; }  // live coarse quads in the window
   int lastFinePatches() const { return finePatches; }  // fine chunks drawn
   int lastNearQuads() const { return nearQuads; }  // coarse quads subdivided
   int lastDetailDropped() const { return detailDropped; }  // overflowed quads
+  // Fine patches plus ring/outer groups the frustum skipped this frame,
+  // and VU kicks actually submitted (one per microprogram start).
+  int lastCulled() const { return culled; }
+  unsigned lastKicks() const { return kicks; }
   // EE cycles this frame in tops / corners / colours / quads.
   unsigned int lastPhase(int i) const { return phase[i]; }
 
@@ -163,6 +167,14 @@ private:
   void spanCell(FineSlot* s, int lx, int lz);
   void fillTops(FineSlot* s, int x0, int z0, int x1, int z1);
   int buildNearCoarse(Tyra::Vec4* v, Tyra::Color* c);
+  // Copy live ring quads into per-tile buffers. Degenerate slots stay in
+  // the toroidal list and are not part of the copy, so they are not DMA'd.
+  void packRing(int fcx, int fcz);
+  // True when the padded height box is wholly outside the view. The box
+  // is kept when it meets the camera's near region. RACER_NO_GROUND_CULL
+  // never rejects.
+  bool rejectBox(float x0, float y0, float z0, float x1, float y1, float z1) const;
+  bool fineHidden(const FineSlot* s) const;
 
   Tyra::M4x4 model;
   Tyra::StaPipInfoBag info;
@@ -175,10 +187,29 @@ private:
   float ringH[kRingCache][kRingCache];
   Tyra::Color ringC[kRingCache][kRingCache];
   static constexpr int kRingSlots = 2 * kRing + 1;  // toroidal quad list side
+  // The 28-chunk window, in 7-chunk tiles. A tile is one frustum test and
+  // one chain, and only its live quads are packed into it.
+  static constexpr int kTile = 7;
+  static constexpr int kTiles = 4;
+  static constexpr int kGroups = kTiles * kTiles;
+  static constexpr int kGroupVerts = kTile * kTile * 6;
+  static_assert(kTiles * kTile == 2 * kRing, "ring tiles cover the window");
   int ringQX[kRingSlots][kRingSlots];
   int ringQZ[kRingSlots][kRingSlots];
   unsigned char ringQMode[kRingSlots][kRingSlots];  // 0 degenerate, 1 coarse
   int ringLive = 0;
+  // Packed live quads, one tile of the window. Heights are the min/max of
+  // the corners copied in, not a cached box pointer.
+  Tyra::Vec4 ringPackV[kGroups][kGroupVerts];
+  Tyra::Color ringPackC[kGroups][kGroupVerts];
+  int ringPackN[kGroups] = {};
+  float ringMinY[kGroups] = {};
+  float ringMaxY[kGroups] = {};
+  int ringX0[kGroups] = {};
+  int ringZ0[kGroups] = {};
+  void* ringGChain[kGroups] = {};
+  bool ringGDirty[kGroups] = {};
+  bool ringPackDirty = true;
   int finePatches = 0;
   // Ring quads, then the near coarse quads cut up (buildNearCoarse): one
   // draw call, since every call waits on the VU1.
@@ -187,6 +218,7 @@ private:
   // kOuter of them each way (~110 units), generator heights.
   static constexpr int kOuter = 14;
   static constexpr int kOuterSide = 2 * kOuter;
+  static_assert(kTiles * kTile == kOuterSide, "outer tiles cover the skirt");
   static constexpr int kOuterVerts = kOuterSide * kOuterSide * 6;
   static constexpr int kOuterCache = 64;   // > kOuterSide + 1, power of 2
   static constexpr int kOuterBudget = 48;  // new corners a frame
@@ -195,6 +227,15 @@ private:
   float outerH[kOuterCache][kOuterCache];
   Tyra::Color outerC[kOuterCache][kOuterCache];
   int outerN = 0;                 // vertices written after the ring
+  // Outer quads are packed per tile inside ringTriV, after the ring slots.
+  int outerOff[kGroups] = {};
+  int outerCnt[kGroups] = {};
+  float outerMinY[kGroups] = {};
+  float outerMaxY[kGroups] = {};
+  int outerX0[kGroups] = {};
+  int outerZ0[kGroups] = {};
+  void* outerChain[kGroups] = {};
+  bool outerDirty[kGroups] = {};
   int outerFx = 0x7fffffff, outerFz = 0x7fffffff;
   bool outerPending = true;
   bool outerCorner(int ox, int oz, int* budget, float* h, Tyra::Color* c);
@@ -213,8 +254,9 @@ private:
   unsigned int phase[5] = {};  // tops, corners, colours, quads, span detail
   Tyra::Vec4 eyePos, eyeLook;
   Tyra::RendererCore* renderer = nullptr;
-  // Ring/outer/near share one chain. nearCount is kept so a still camera
-  // does not rebuild it. chainEyeValid is false until the first send.
+  // The reject path's near batch. Ring tiles and outer tiles have their
+  // own chains. nearCount is kept so a still camera does not rebuild it.
+  // chainEyeValid is false until the first send.
   void* ringChain = nullptr;
   bool ringChainDirty = true;
   int nearCount = 0;
@@ -225,6 +267,8 @@ private:
   static_assert((2 * kNearR + 1) * (2 * kNearR + 1) * kNearSub * kNearSub * 6 <= kNearVertsMax,
                 "near buffer");
   int nearQuads = 0;
+  int culled = 0;
+  unsigned kicks = 0;
 };
 
 }  // namespace Racer

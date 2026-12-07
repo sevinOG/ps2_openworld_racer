@@ -609,6 +609,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   frame++;
   gDetailDropped = 0;
   tris = 0;
+  culled = 0;
+  kicks = 0;
   remeshes = 0;
   quadUpdates = 0;
   detailQuadsDrawn = 0;
@@ -796,17 +798,19 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     bag.info = &quadInfo;
     stapip->core.render(&bag);
 #endif
+#ifdef RACER_TYRA_DRAW
     tris += kFineVerts / kQV * 2;
+#endif
     if (s->detailVerts > 0 && s->dbuf >= 0) {
 #ifdef RACER_TYRA_DRAW
       bag.vertices = dbufs[s->dbuf].v;
       colorBag.many = dbufs[s->dbuf].c;
       bag.count = static_cast<u32>(s->detailVerts);
       stapip->core.render(&bag);
-#endif
       tris += s->detailVerts / kQV * 2;
       detailTris += s->detailVerts / kQV * 2;
       detailQuadsDrawn += s->detailQuads;
+#endif
     }
   }
 
@@ -868,6 +872,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 #ifndef RACER_NO_OUTER_LOD
   if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
 #endif
+  packRing(fcx, fcz);
 #ifdef RACER_TYRA_DRAW
   // The pre-chain path: one deferred StaPip submission per frame.
   int nearN = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
@@ -881,32 +886,44 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   tris += ringLive * 2 + outerN / 3 + nearN / 3;
 #ifdef RACER_PROFILE
   gProf.noteChains(0);
+  gProf.noteGround(0, 0);
 #endif
 #else
 #ifdef RACER_HF
-  // The microprogram clips. buildNearCoarse stays for the reject fallbacks,
-  // and nearN stays 0 here so it is not uploaded.
+  // The microprogram clips, so buildNearCoarse is not uploaded here. It
+  // remains on the reject fallback, which still drops a whole quad.
   //
-  // Loader tris, both paths:
-  //   fine    kFineVerts/kQV*2 = 512 per patch
-  //   detail  detailVerts/kQV*2
-  //   ring    ringLive*2
-  //   outer   outerN/3          (6 verts, 2 tris)
-  //   near    reject path only: nearQuads * kNearSub * kNearSub * 2
-  //           = nearQuads * 32. Each coarse quad is 4x4 pieces of 2 tris,
-  //           and the parent stays in ringLive, so the gap is exactly 32
-  //           per near quad. A remainder of 2 is one ring, outer, or
-  //           detail quad; a remainder of 4 is two. It is not a partial
-  //           near quad.
+  // Tris are what this frame submits:
+  //   fine    512 per patch that the frustum kept
+  //   detail  detailVerts/kQV*2 of those patches
+  //   ring    two tris per live quad in a kept tile
+  //   outer   outer tile verts / 3
+  //   near    reject path only (nearQuads * 32)
   (void)stapip;
-  int nearN = 0;
   constexpr unsigned kGridVerts = (kFineQuads + 1) * (kFineQuads + 1);
   static_assert(kGridVerts == 289, "VU grid is 17x17");
-  Hf::Mesh meshes[kFineSlots + kDetailBufs + 1];
+  constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 1;
+  Hf::Mesh meshes[kSubMax];
   int nMeshes = 0;
+  int culledN = 0;
+  unsigned kickN = 0;
+  auto take = [&](unsigned pkg, unsigned count) -> int {
+    if (nMeshes >= kSubMax) {
+      printf("ASSERT ground meshes %d\n", nMeshes);
+      for (;;) {
+      }
+    }
+    if (pkg == 1) kickN += 1;
+    else if (count > 0) kickN += (count + pkg - 1) / pkg;
+    return nMeshes++;
+  };
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
-    Hf::Mesh& fm = meshes[nMeshes++];
+    if (fineHidden(s)) {
+      culledN++;
+      continue;
+    }
+    Hf::Mesh& fm = meshes[take(1, kGridVerts)];
     fm.chain = &s->chain;
     fm.verts = s->v;
     fm.colors = &s->col[0][0];
@@ -915,9 +932,10 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     fm.reserve = kGridVerts;
     fm.kind = Hf::Grid;
     fm.dirty = &s->chainDirty;
+    tris += kFineVerts / kQV * 2;
     if (s->detailVerts > 0 && s->dbuf >= 0) {
       DetailBuf& b = dbufs[s->dbuf];
-      Hf::Mesh& dm = meshes[nMeshes++];
+      Hf::Mesh& dm = meshes[take(128, static_cast<unsigned>(s->detailVerts))];
       dm.chain = &b.chain;
       dm.verts = b.v;
       dm.colors = b.c;
@@ -926,19 +944,59 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       dm.reserve = kDetailVerts;
       dm.kind = Hf::Quads4;
       dm.dirty = &b.chainDirty;
+      tris += s->detailVerts / kQV * 2;
+      detailTris += s->detailVerts / kQV * 2;
+      detailQuadsDrawn += s->detailQuads;
     }
   }
-  unsigned ringVerts = static_cast<unsigned>(base + outerN);
-  unsigned ringReserve = static_cast<unsigned>(kRingSlots * kRingSlots * 6 + kOuterVerts);
-  Hf::Mesh& rm = meshes[nMeshes++];
-  rm.chain = &ringChain;
-  rm.verts = ringTriV;
-  rm.colors = ringTriC;
-  rm.mask = nullptr;
-  rm.count = ringVerts;
-  rm.reserve = ringReserve;
-  rm.kind = Hf::Quads6;
-  rm.dirty = &ringChainDirty;
+  for (int g = 0; g < kGroups; g++) {
+    if (ringPackN[g] <= 0) continue;
+    float x0 = static_cast<float>(ringX0[g]) * kChunkSize;
+    float z0 = static_cast<float>(ringZ0[g]) * kChunkSize;
+    float x1 = x0 + static_cast<float>(kTile) * kChunkSize;
+    float z1 = z0 + static_cast<float>(kTile) * kChunkSize;
+    if (!(ringMinY[g] <= ringMaxY[g]) || rejectBox(x0, ringMinY[g], z0, x1, ringMaxY[g], z1)) {
+      culledN++;
+      continue;
+    }
+    Hf::Mesh& rm = meshes[take(120, static_cast<unsigned>(ringPackN[g]))];
+    rm.chain = &ringGChain[g];
+    rm.verts = ringPackV[g];
+    rm.colors = ringPackC[g];
+    rm.mask = nullptr;
+    rm.count = static_cast<unsigned>(ringPackN[g]);
+    rm.reserve = kGroupVerts;
+    rm.kind = Hf::Quads6;
+    rm.dirty = &ringGDirty[g];
+    tris += ringPackN[g] / 3;
+  }
+#ifndef RACER_NO_OUTER_LOD
+  for (int g = 0; g < kGroups; g++) {
+    if (outerCnt[g] <= 0) continue;
+    const float e = 2.0F * kChunkSize;
+    float x0 = static_cast<float>(outerX0[g]) * e;
+    float z0 = static_cast<float>(outerZ0[g]) * e;
+    float x1 = x0 + static_cast<float>(kTile) * e;
+    float z1 = z0 + static_cast<float>(kTile) * e;
+    if (!(outerMinY[g] <= outerMaxY[g]) ||
+        rejectBox(x0, outerMinY[g], z0, x1, outerMaxY[g], z1)) {
+      culledN++;
+      continue;
+    }
+    Hf::Mesh& om = meshes[take(120, static_cast<unsigned>(outerCnt[g]))];
+    om.chain = &outerChain[g];
+    om.verts = &ringTriV[base + outerOff[g]];
+    om.colors = &ringTriC[base + outerOff[g]];
+    om.mask = nullptr;
+    om.count = static_cast<unsigned>(outerCnt[g]);
+    om.reserve = kGroupVerts;
+    om.kind = Hf::Quads6;
+    om.dirty = &outerDirty[g];
+    tris += outerCnt[g] / 3;
+  }
+#endif
+  culled = culledN;
+  kicks = kickN;
 #ifdef RACER_HF_FLAT
   // One green plane in the first fine patch's XZ. A spike or a missing
   // quad is the strip/transform path; the clip and the ring are not in
@@ -965,8 +1023,10 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     fm.kind = Hf::Flat;
     fm.dirty = &s->chainDirty;
     nMeshes = 1;
+    kicks = 1;
   } else {
     nMeshes = 0;
+    kicks = 0;
   }
 #endif
 #else
@@ -997,11 +1057,28 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   unsigned maxTri = stapip->core.getMaxVertCountByBag(&bag);
   unsigned progQuad = Gfx::cullProgram(true);
   unsigned progTri = Gfx::cullProgram(false);
-  Hf::Batch batches[kFineSlots + kDetailBufs + 1];
+  constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 2;
+  Hf::Batch batches[kSubMax];
   int nBatches = 0;
+  int culledN = 0;
+  unsigned kickN = 0;
+  unsigned finePkg = quads ? maxQuad : maxTri;
+  auto take = [&](unsigned count, unsigned pkg) -> int {
+    if (nBatches >= kSubMax) {
+      printf("ASSERT ground batches %d\n", nBatches);
+      for (;;) {
+      }
+    }
+    if (count > 0 && pkg > 0) kickN += (count + pkg - 1) / pkg;
+    return nBatches++;
+  };
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
-    Hf::Batch& fb = batches[nBatches++];
+    if (fineHidden(s)) {
+      culledN++;
+      continue;
+    }
+    Hf::Batch& fb = batches[take(kFineVerts, finePkg)];
     fb.chain = &s->chain;
     fb.verts = s->v;
     fb.colors = s->c;
@@ -1009,29 +1086,82 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     fb.reserve = kFineVerts;
     fb.quads = quads;
     fb.dirty = &s->chainDirty;
+    tris += kFineVerts / kQV * 2;
     if (s->detailVerts > 0 && s->dbuf >= 0) {
       DetailBuf& b = dbufs[s->dbuf];
-      Hf::Batch& db = batches[nBatches++];
+      unsigned dv = static_cast<unsigned>(s->detailVerts);
+      Hf::Batch& db = batches[take(dv, finePkg)];
       db.chain = &b.chain;
       db.verts = b.v;
       db.colors = b.c;
-      db.count = static_cast<unsigned>(s->detailVerts);
+      db.count = dv;
       db.reserve = kDetailVerts;
       db.quads = quads;
       db.dirty = &b.chainDirty;
+      tris += s->detailVerts / kQV * 2;
+      detailTris += s->detailVerts / kQV * 2;
+      detailQuadsDrawn += s->detailQuads;
     }
   }
-  unsigned ringVerts = static_cast<unsigned>(base + outerN + nearN);
-  unsigned ringReserve =
-      static_cast<unsigned>(kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax);
-  Hf::Batch& rb = batches[nBatches++];
-  rb.chain = &ringChain;
-  rb.verts = ringTriV;
-  rb.colors = ringTriC;
-  rb.count = ringVerts;
-  rb.reserve = ringReserve;
-  rb.quads = false;
-  rb.dirty = &ringChainDirty;
+  for (int g = 0; g < kGroups; g++) {
+    if (ringPackN[g] <= 0) continue;
+    float x0 = static_cast<float>(ringX0[g]) * kChunkSize;
+    float z0 = static_cast<float>(ringZ0[g]) * kChunkSize;
+    float x1 = x0 + static_cast<float>(kTile) * kChunkSize;
+    float z1 = z0 + static_cast<float>(kTile) * kChunkSize;
+    if (!(ringMinY[g] <= ringMaxY[g]) || rejectBox(x0, ringMinY[g], z0, x1, ringMaxY[g], z1)) {
+      culledN++;
+      continue;
+    }
+    unsigned rv = static_cast<unsigned>(ringPackN[g]);
+    Hf::Batch& rb = batches[take(rv, maxTri)];
+    rb.chain = &ringGChain[g];
+    rb.verts = ringPackV[g];
+    rb.colors = ringPackC[g];
+    rb.count = rv;
+    rb.reserve = kGroupVerts;
+    rb.quads = false;
+    rb.dirty = &ringGDirty[g];
+    tris += ringPackN[g] / 3;
+  }
+#ifndef RACER_NO_OUTER_LOD
+  for (int g = 0; g < kGroups; g++) {
+    if (outerCnt[g] <= 0) continue;
+    const float e = 2.0F * kChunkSize;
+    float x0 = static_cast<float>(outerX0[g]) * e;
+    float z0 = static_cast<float>(outerZ0[g]) * e;
+    float x1 = x0 + static_cast<float>(kTile) * e;
+    float z1 = z0 + static_cast<float>(kTile) * e;
+    if (!(outerMinY[g] <= outerMaxY[g]) ||
+        rejectBox(x0, outerMinY[g], z0, x1, outerMaxY[g], z1)) {
+      culledN++;
+      continue;
+    }
+    unsigned ov = static_cast<unsigned>(outerCnt[g]);
+    Hf::Batch& ob = batches[take(ov, maxTri)];
+    ob.chain = &outerChain[g];
+    ob.verts = &ringTriV[base + outerOff[g]];
+    ob.colors = &ringTriC[base + outerOff[g]];
+    ob.count = ov;
+    ob.reserve = kGroupVerts;
+    ob.quads = false;
+    ob.dirty = &outerDirty[g];
+    tris += outerCnt[g] / 3;
+  }
+#endif
+  if (nearN > 0) {
+    Hf::Batch& nb = batches[take(static_cast<unsigned>(nearN), maxTri)];
+    nb.chain = &ringChain;
+    nb.verts = &ringTriV[base + outerN];
+    nb.colors = &ringTriC[base + outerN];
+    nb.count = static_cast<unsigned>(nearN);
+    nb.reserve = kNearVertsMax;
+    nb.quads = false;
+    nb.dirty = &ringChainDirty;
+    tris += nearN / 3;
+  }
+  culled = culledN;
+  kicks = kickN;
 #endif
   if (!renderer) {
     printf("ASSERT ground chain: bindCore was not called\n");
@@ -1047,10 +1177,10 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 #endif
 #ifdef RACER_PROFILE
   gProf.noteChains(static_cast<unsigned>(rebuilt));
+  gProf.noteGround(static_cast<unsigned>(culled), kicks);
 #else
   (void)rebuilt;
 #endif
-  tris += ringLive * 2 + outerN / 3 + nearN / 3;
 #endif
   detailDropped = gDetailDropped;
 }
@@ -1084,10 +1214,139 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
   return true;
 }
 
-// Rebuilt only when the focus crosses a chunk line or corners are still
-// missing. Cells wholly inside the ring (one chunk in from its edge) are
-// left out; the rest overlap the ring's outer row by up to a chunk, sunk
+// A box this close to the eye is drawn even when a plane test would drop
+// it. That is the camera's near ground. The AABB is also grown by a chunk
+// so a seam or a one-ulp corner cannot open a hole.
+constexpr float kCullPad = kChunkSize;
+constexpr float kCullPadY = 4.0F;
+constexpr float kCullKeep = 12.0F;
+
+bool GroundRenderer::rejectBox(float x0, float y0, float z0, float x1, float y1,
+                               float z1) const {
+#ifdef RACER_NO_GROUND_CULL
+  (void)x0;
+  (void)y0;
+  (void)z0;
+  (void)x1;
+  (void)y1;
+  (void)z1;
+  return false;
+#else
+  x0 -= kCullPad;
+  x1 += kCullPad;
+  z0 -= kCullPad;
+  z1 += kCullPad;
+  y0 -= kCullPadY;
+  y1 += kCullPadY;
+  float cx = eyePos.x < x0 ? x0 : (eyePos.x > x1 ? x1 : eyePos.x);
+  float cy = eyePos.y < y0 ? y0 : (eyePos.y > y1 ? y1 : eyePos.y);
+  float cz = eyePos.z < z0 ? z0 : (eyePos.z > z1 ? z1 : eyePos.z);
+  float dx = eyePos.x - cx, dy = eyePos.y - cy, dz = eyePos.z - cz;
+  if (dx * dx + dy * dy + dz * dz <= kCullKeep * kCullKeep) return false;
+  if (!renderer) return false;
+  const Tyra::Plane* planes = renderer->renderer3D.frustumPlanes.getAll();
+  const float xs[2] = {x0, x1};
+  const float ys[2] = {y0, y1};
+  const float zs[2] = {z0, z1};
+  for (int p = 0; p < 6; p++) {
+    bool inside = false;
+    for (int c = 0; c < 8; c++) {
+      Vec4 corner(xs[c & 1], ys[(c >> 1) & 1], zs[c >> 2], 1.0F);
+      if (planes[p].distanceTo(corner) > 0.0F) {
+        inside = true;
+        break;
+      }
+    }
+    if (!inside) return true;
+  }
+  return false;
+#endif
+}
+
+bool GroundRenderer::fineHidden(const FineSlot* s) const {
+  float minY = 1.0e30F, maxY = -1.0e30F;
+  for (int j = 0; j < kCorners; j++) {
+    for (int i = 0; i < kCorners; i++) {
+      float y = s->h[j][i];
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (s->detailVerts > 0 && s->dbuf >= 0) {
+    const Vec4* dv = dbufs[s->dbuf].v;
+    for (int i = 0; i < s->detailVerts; i++) {
+      float y = dv[i].y;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!(minY <= maxY)) return false;
+  float apron = static_cast<float>(kApron) * Terrain::kCell;
+  float x0 = static_cast<float>(s->cx) * kChunkSize - apron;
+  float z0 = static_cast<float>(s->cz) * kChunkSize - apron;
+  float x1 = static_cast<float>(s->cx + 1) * kChunkSize + apron;
+  float z1 = static_cast<float>(s->cz + 1) * kChunkSize + apron;
+  return rejectBox(x0, minY, z0, x1, maxY, z1);
+}
+
+void GroundRenderer::packRing(int fcx, int fcz) {
+  if (!ringPackDirty) return;
+  const int lo = -kRing;
+  int copied = 0;
+  for (int gz = 0; gz < kTiles; gz++) {
+    for (int gx = 0; gx < kTiles; gx++) {
+      int g = gz * kTiles + gx;
+      int n = 0;
+      float minY = 1.0e30F, maxY = -1.0e30F;
+      int cx0 = fcx + lo + gx * kTile;
+      int cz0 = fcz + lo + gz * kTile;
+      for (int j = 0; j < kTile; j++) {
+        for (int i = 0; i < kTile; i++) {
+          int cx = cx0 + i;
+          int cz = cz0 + j;
+          int si = ((cx % kRingSlots) + kRingSlots) % kRingSlots;
+          int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
+          if (ringQMode[sj][si] != 1 || ringQX[sj][si] != cx || ringQZ[sj][si] != cz) continue;
+          int k0 = (sj * kRingSlots + si) * 6;
+          if (n + 6 > kGroupVerts) {
+            printf("ASSERT ring tile %d verts %d\n", g, n + 6);
+            for (;;) {
+            }
+          }
+          for (int q = 0; q < 6; q++) {
+            float y = ringTriV[k0 + q].y;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            ringPackV[g][n] = ringTriV[k0 + q];
+            ringPackC[g][n] = ringTriC[k0 + q];
+            n++;
+          }
+          copied++;
+        }
+      }
+      ringPackN[g] = n;
+      ringMinY[g] = minY;
+      ringMaxY[g] = maxY;
+      ringX0[g] = cx0;
+      ringZ0[g] = cz0;
+      ringGDirty[g] = true;
+      if (n > 0) {
+        Gfx::syncRange(ringPackV[g], static_cast<unsigned>(n) * sizeof(Vec4));
+        Gfx::syncRange(ringPackC[g], static_cast<unsigned>(n) * sizeof(Color));
+      }
+    }
+  }
+  if (copied != ringLive) {
+    printf("ASSERT ring pack copied=%d live=%d\n", copied, ringLive);
+    for (;;) {
+    }
+  }
+  ringPackDirty = false;
+}
+
 // 0.08 units so the ring wins there and no crack opens at the T-junctions.
+// Quads are written tile by tile so a frustum miss drops a whole tile and
+// the DMA list has no hole where the inner ring already covers the ground.
 void GroundRenderer::buildOuter(int fcx, int fcz) {
   outerFx = fcx;
   outerFz = fcz;
@@ -1101,32 +1360,65 @@ void GroundRenderer::buildOuter(int fcx, int fcz) {
   const int in0z = fcz - kRing + 1, in1z = fcz + kRing - 1;
   const float e = 2.0F * kChunkSize;
   constexpr float kSink = 0.08F;
-  for (int j = 0; j < kOuterSide; j++) {
-    for (int i = 0; i < kOuterSide; i++) {
-      int ox = ox0 + i, oz = oz0 + j;
-      int cx0 = ox * 2, cz0 = oz * 2;  // chunks cx0..cx0+1
-      if (cx0 >= in0x && cx0 + 1 < in1x && cz0 >= in0z && cz0 + 1 < in1z) continue;
-      float h00, h10, h01, h11;
-      Color a00, a10, a01, a11;
-      if (!outerCorner(ox, oz, &budget, &h00, &a00) ||
-          !outerCorner(ox + 1, oz, &budget, &h10, &a10) ||
-          !outerCorner(ox, oz + 1, &budget, &h01, &a01) ||
-          !outerCorner(ox + 1, oz + 1, &budget, &h11, &a11)) {
-        outerPending = true;
-        continue;
+  for (int gz = 0; gz < kTiles; gz++) {
+    for (int gx = 0; gx < kTiles; gx++) {
+      int g = gz * kTiles + gx;
+      int start = n;
+      float minY = 1.0e30F, maxY = -1.0e30F;
+      int tileOx = ox0 + gx * kTile;
+      int tileOz = oz0 + gz * kTile;
+      for (int j = 0; j < kTile; j++) {
+        for (int i = 0; i < kTile; i++) {
+          int ox = tileOx + i, oz = tileOz + j;
+          int cx0 = ox * 2, cz0 = oz * 2;  // chunks cx0..cx0+1
+          if (cx0 >= in0x && cx0 + 1 < in1x && cz0 >= in0z && cz0 + 1 < in1z) continue;
+          float h00, h10, h01, h11;
+          Color a00, a10, a01, a11;
+          if (!outerCorner(ox, oz, &budget, &h00, &a00) ||
+              !outerCorner(ox + 1, oz, &budget, &h10, &a10) ||
+              !outerCorner(ox, oz + 1, &budget, &h01, &a01) ||
+              !outerCorner(ox + 1, oz + 1, &budget, &h11, &a11)) {
+            outerPending = true;
+            continue;
+          }
+          float xa = static_cast<float>(ox) * e, za = static_cast<float>(oz) * e;
+          Vec4 p00(xa, h00 - kSink, za), p10(xa + e, h10 - kSink, za);
+          Vec4 p01(xa, h01 - kSink, za + e), p11(xa + e, h11 - kSink, za + e);
+          if (n + 6 > kOuterVerts) {
+            printf("ASSERT outer verts %d\n", n + 6);
+            for (;;) {
+            }
+          }
+          float ys[4] = {p00.y, p10.y, p11.y, p01.y};
+          for (int t = 0; t < 4; t++) {
+            if (ys[t] < minY) minY = ys[t];
+            if (ys[t] > maxY) maxY = ys[t];
+          }
+          v[n] = p00; c[n++] = a00;
+          v[n] = p10; c[n++] = a10;
+          v[n] = p11; c[n++] = a11;
+          v[n] = p00; c[n++] = a00;
+          v[n] = p11; c[n++] = a11;
+          v[n] = p01; c[n++] = a01;
+        }
       }
-      float xa = static_cast<float>(ox) * e, za = static_cast<float>(oz) * e;
-      Vec4 p00(xa, h00 - kSink, za), p10(xa + e, h10 - kSink, za);
-      Vec4 p01(xa, h01 - kSink, za + e), p11(xa + e, h11 - kSink, za + e);
-      v[n] = p00; c[n++] = a00;
-      v[n] = p10; c[n++] = a10;
-      v[n] = p11; c[n++] = a11;
-      v[n] = p00; c[n++] = a00;
-      v[n] = p11; c[n++] = a11;
-      v[n] = p01; c[n++] = a01;
+      outerOff[g] = start;
+      outerCnt[g] = n - start;
+      outerMinY[g] = minY;
+      outerMaxY[g] = maxY;
+      outerX0[g] = tileOx;
+      outerZ0[g] = tileOz;
+      outerDirty[g] = true;
     }
   }
   outerN = n;
+  int packed = 0;
+  for (int g = 0; g < kGroups; g++) packed += outerCnt[g];
+  if (packed != n) {
+    printf("ASSERT outer pack packed=%d n=%d\n", packed, n);
+    for (;;) {
+    }
+  }
   if (n > 0) {
     Gfx::syncRange(v, static_cast<unsigned>(n) * sizeof(Vec4));
     Gfx::syncRange(c, static_cast<unsigned>(n) * sizeof(Color));
@@ -1237,6 +1529,7 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringQX[sj][si] = cx;
   ringQZ[sj][si] = cz;
   ringQMode[sj][si] = live ? 1 : 0;
+  ringPackDirty = true;
   float xa = static_cast<float>(cx) * kChunkSize;
   float za = static_cast<float>(cz) * kChunkSize;
   if (!live) {

@@ -150,11 +150,12 @@ void syncPacket(packet2_t* packet) {
 Chain* asChain(void* slot) { return static_cast<Chain*>(slot); }
 
 packet2_t* framePacket() {
-  // Inline MVP is 5 qwords, options about 4, one qword per CALL (23),
-  // a FLUSH and an END. 64 covers that.
+  // Inline MVP is 5 qwords, options about 4, a CALL (tag plus two VIF
+  // nops) per chain, a FLUSH and an END. One chain per fine patch,
+  // detail buffer, and ring/outer tile is more than the old single ring.
   static packet2_t* pkt = nullptr;
-  if (!pkt) pkt = packet2_create(64, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
-  if (!pkt) trapChain("frame alloc", 0, 64);
+  if (!pkt) pkt = packet2_create(256, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+  if (!pkt) trapChain("frame alloc", 0, 256);
   return pkt;
 }
 
@@ -305,7 +306,7 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains,
   packet2_utils_vu_add_end_tag(frame);
 
   unsigned used = packet2_get_qw_count(frame);
-  if (used > 64) trapChain("frame", used, 64);
+  if (used > 256) trapChain("frame", used, 256);
   syncPacket(frame);
   unsigned bytes = (used << 4) + chainBytes;
 

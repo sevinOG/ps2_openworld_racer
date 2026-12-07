@@ -4337,11 +4337,9 @@ void RacerGame::loop() {
   PROF_LAP(ProfBegin);
 #ifndef RACER_NO_GROUND
   {
-    // Filled ground first (z-buffered, VU1), crayon lines on top. The line
-    // path's wide near-clip margin would cut the ground at the camera, so
-    // the ground uses the first-person margin.
-    float margin = Tyra::PlanesClipAlgorithm::clipMargin;
-    Tyra::PlanesClipAlgorithm::clipMargin = kFpClipMargin;
+    // Filled ground first (z-buffered, VU1), crayon lines on top. The
+    // terrain program clips on its own planes, so the line clip margin
+    // is not swapped around this draw.
     const Vec4& f = inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
     TCOST(3);
     ground.setEye(camPos, camLook);
@@ -4362,7 +4360,6 @@ void RacerGame::loop() {
     testCurQuads = ground.lastQuadUpdates();
     for (int i = 0; i < 5; i++) testCurPhase[i] = ground.lastPhase(i);
 #endif
-    Tyra::PlanesClipAlgorithm::clipMargin = margin;
   }
 #endif
 #ifndef RACER_EE_LINES
