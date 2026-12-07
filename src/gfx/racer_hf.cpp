@@ -32,11 +32,11 @@ void trap(const char* what, unsigned used, unsigned cap) {
 int sendReject(const Tyra::M4x4& mvp, unsigned zMethod, Batch* batches,
                int nBatches, unsigned progQuad, unsigned progTri,
                unsigned maxQuad, unsigned maxTri) {
-  // 16 fine + 6 detail + the ring.
-  void* list[24];
+  // Fine patches, detail, and the ring/outer tiles.
+  void* list[64];
   int nlist = 0;
   int rebuilt = 0;
-  if (nBatches < 0 || nBatches > 24) trap("batches", static_cast<unsigned>(nBatches), 24);
+  if (nBatches < 0 || nBatches > 64) trap("batches", static_cast<unsigned>(nBatches), 64);
   for (int i = 0; i < nBatches; i++) {
     Batch& b = batches[i];
     if (b.count == 0) continue;
@@ -45,7 +45,7 @@ int sendReject(const Tyra::M4x4& mvp, unsigned zMethod, Batch* batches,
                                 quads ? progQuad : progTri, quads ? maxQuad : maxTri,
                                 b.dirty ? *b.dirty : true);
     if (b.dirty) *b.dirty = false;
-    if (nlist >= 24) trap("list", static_cast<unsigned>(nlist), 24);
+    if (nlist >= 64) trap("list", static_cast<unsigned>(nlist), 64);
     list[nlist++] = *b.chain;
   }
   if (nlist > 0) Gfx::sendFrame(mvp, zMethod, list, nlist);
@@ -239,9 +239,11 @@ void addPrim(packet2_t* packet, u32 addr, u32 hi) {
 
 void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChains,
                unsigned* chainBytes) {
+  // One qword per CALL, plus the MVP and the clip constants. 64 chains
+  // (fine, detail, ring tiles, outer tiles) still fit.
   static packet2_t* frame = nullptr;
-  if (!frame) frame = packet2_create(160, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
-  if (!frame) trap("frame alloc", 0, 160);
+  if (!frame) frame = packet2_create(256, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+  if (!frame) trap("frame alloc", 0, 256);
   packet2_reset(frame, false);
 
   packet2_utils_vu_open_unpack(frame, 0, false);
@@ -309,7 +311,7 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
   packet2_utils_vu_add_end_tag(frame);
 
   unsigned used = packet2_get_qw_count(frame);
-  if (used > 160) trap("frame", used, 160);
+  if (used > 256) trap("frame", used, 256);
   syncPacket(frame);
   *chainBytes = bytes + (used << 4);
   tyra_prof_wait_vif1();
@@ -319,9 +321,9 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
 }
 
 int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
-  if (nMeshes < 0 || nMeshes > 24) trap("meshes", static_cast<unsigned>(nMeshes), 24);
+  if (nMeshes < 0 || nMeshes > 64) trap("meshes", static_cast<unsigned>(nMeshes), 64);
   uploadProgram();
-  void* list[24];
+  void* list[64];
   int nlist = 0;
   int rebuilt = 0;
   for (int i = 0; i < nMeshes; i++) {
@@ -329,7 +331,7 @@ int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
     if (m.count == 0) continue;
     rebuilt += updateChain(m);
     if (m.dirty) *m.dirty = false;
-    if (nlist >= 24) trap("list", static_cast<unsigned>(nlist), 24);
+    if (nlist >= 64) trap("list", static_cast<unsigned>(nlist), 64);
     list[nlist++] = *m.chain;
   }
   if (nlist > 0) {
