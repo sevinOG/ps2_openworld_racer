@@ -8,7 +8,7 @@
 
 #include "racer_game.hpp"
 #include "racer_terrain.hpp"
-#ifdef RACER_LOADER_TEST
+#if defined(RACER_LOADER_TEST) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_BACKDRAG)
 #include <stdio.h>
 #endif
 
@@ -503,11 +503,122 @@ float RacerGame::dzSteer(float latT, float yawT) {
   return clampD(-2.5F * ye, -0.4F, 0.4F);
 }
 
+#ifdef RACER_TEST_BACKDRAG
+// Short script: push a load forward with the blade down, then reverse still
+// down (a back-drag). Logs the max surface height in a fixed box around the
+// start so a spike would show up in the emulog.
+namespace {
+void backdragScan(const Dozer& D, const char* tag, float t) {
+  const float u = Terrain::kUnitsPerMetre;
+  // Fixed world box around the start pose (yaw 0: +Z), so later scans still
+  // cover the push and the back-drag, not only the machine's new position.
+  static float ox = 0.0F, oz = 0.0F;
+  static bool origin = false;
+  if (!origin) {
+    ox = D.x;
+    oz = D.z;
+    origin = true;
+  }
+  const float x0 = ox - 5.0F * u, x1 = ox + 5.0F * u;
+  const float z0 = oz - 6.0F * u, z1 = oz + 14.0F * u;
+  int ix0 = Terrain::cellOf(x0), ix1 = Terrain::cellOf(x1);
+  int iz0 = Terrain::cellOf(z0), iz1 = Terrain::cellOf(z1);
+  float maxH = -1e9F, minH = 1e9F, maxEx = 0.0F, maxStep = 0.0F;
+  int n = 0, spikes = 0;
+  for (int iz = iz0; iz <= iz1; iz++) {
+    for (int ix = ix0; ix <= ix1; ix++) {
+      Terrain::Column c;
+      Terrain::columnAt(ix, iz, &c);
+      if (c.n == 0) continue;
+      float h = Terrain::columnTop(c);
+      float gen = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+      float ex = h - gen;
+      if (h > maxH) maxH = h;
+      if (h < minH) minH = h;
+      if (ex > maxEx) maxEx = ex;
+      float neigh = h;
+      static const int ox[4] = {1, -1, 0, 0};
+      static const int oz[4] = {0, 0, 1, -1};
+      for (int k = 0; k < 4; k++) {
+        Terrain::Column nb;
+        Terrain::columnAt(ix + ox[k], iz + oz[k], &nb);
+        float th = nb.n > 0 ? Terrain::columnTop(nb)
+                            : Terrain::generator(Terrain::cellCentre(ix + ox[k]),
+                                                 Terrain::cellCentre(iz + oz[k]));
+        if (th < neigh) neigh = th;
+      }
+      float step = h - neigh;
+      if (step > maxStep) maxStep = step;
+      // A skyline column: more than 1.5 m above the generated surface and
+      // more than 1.2 m above its lowest neighbour.
+      if (ex > 1.5F * u && step > 1.2F * u) spikes++;
+      n++;
+    }
+  }
+  printf("BACKDRAG %s t=%.2f cells=%d maxH=%.2fm minH=%.2fm maxExcess=%.2fm maxStep=%.2fm spikes=%d "
+         "load=%.0fkg dropped=%lldg cutG=%d dropG=%d v=%.2f gap=%.2fm blade=%.2fm\n",
+         tag, t, n, maxH / u, minH / u, maxEx / u, maxStep / u, spikes, D.loadKg(),
+         D.droppedG, D.cutThisFrameG, D.dropThisFrameG, D.groundV, D.edgeGapM, D.bladeH);
+}
+}  // namespace
+#endif
+
 void RacerGame::testDozerInput(float dt, DozerInput* in) {
   scoopClock += dt;
   dzStepClock += dt;
   testPhaseClock += dt;
   Dozer& D = dozer;
+#ifdef RACER_TEST_BACKDRAG
+  // 0-2 s: lower the blade into the snow.
+  // 2-8 s: push forward and pick up a load.
+  // 8-20 s: reverse with the blade still down (the back-drag).
+  // 20-24 s: sit and let slump finish, then final scan.
+  if (dzStep < 0) {
+    dzStep = 0;
+    printf("BACKDRAG start at (%.2f,%.2f) yaw %.2f bladeH %.2f\n", D.x, D.z, D.yaw, D.bladeH);
+    backdragScan(D, "before", scoopClock);
+  }
+  in->trackL = in->trackR = 0.0F;
+  in->lift = 0.0F;
+  in->tilt = 0.0F;
+  in->ripper = 0.0F;
+  if (scoopClock < 2.0F) {
+    in->lift = -1.0F;
+  } else if (scoopClock < 8.0F) {
+    in->trackL = in->trackR = 1.0F;
+    if (D.edgeGapM > 0.05F) in->lift = -0.4F;
+    if (D.edgeGapM < -0.25F) in->lift = 0.4F;
+  } else if (scoopClock < 20.0F) {
+    in->trackL = in->trackR = -1.0F;
+    if (D.edgeGapM > 0.05F) in->lift = -0.4F;
+    if (D.edgeGapM < -0.25F) in->lift = 0.4F;
+  }
+  static float sLastScan = -1.0F;
+  if (dzStep == 0 && scoopClock >= 2.0F) {
+    backdragScan(D, "blade-down", scoopClock);
+    dzStep = 1;
+  }
+  if (dzStep == 1 && scoopClock >= 8.0F) {
+    backdragScan(D, "after-push", scoopClock);
+    dzStep = 2;
+  }
+  if (dzStep == 2 && scoopClock >= 20.0F) {
+    backdragScan(D, "after-backdrag", scoopClock);
+    dzStep = 3;
+  }
+  if (dzStep == 3 && scoopClock >= 24.0F) {
+    backdragScan(D, "final", scoopClock);
+    dzStep = 4;
+    printf("BACKDRAG done\n");
+  }
+  if (scoopClock - sLastScan >= 2.0F && dzStep >= 1 && dzStep < 4) {
+    char tag[16];
+    snprintf(tag, sizeof(tag), "t%.0f", scoopClock);
+    backdragScan(D, tag, scoopClock);
+    sLastScan = scoopClock;
+  }
+  return;
+#endif
   if (dzStep < 0) {
     testDozerSetup();
     testDozerReport("start", true);

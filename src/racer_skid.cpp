@@ -369,17 +369,23 @@ void SkidSteer::cut() {
   if (!prevValid) return;
   if (attach == Bucket && curl < -0.20F) return;  // tipped forward: dumping, not scooping
   float moved = groundV * (1.0F / 60.0F);
-  if (moved < 0.0F) return;
+  // Buckets only scoop going forward. A lowered blade back-drags: cut the
+  // ground just in front of the edge, the same as the dozer.
+  if (moved < 0.0F && attach != Blade) return;
+  const bool reverse = moved < 0.0F;
+  const float dist = reverse ? -moved : moved;
   const float st = 0.07F;
   const float w = widthM();
-  int nr = static_cast<int>(moved / st) + 2;
+  int nr = static_cast<int>(dist / st) + 2;
   int nx = static_cast<int>(w / st) + 1;
   const bool bucket = attach == Bucket;
+  const float sign = reverse ? 1.0F : -1.0F;
   for (int a = 0; a < nr; a++) {
     for (int b = 0; b < nx; b++) {
       float lat = -0.5F * w + w * (static_cast<float>(b) + 0.5F) / nx;
       Vec4 p0 = edgePoint(lat);
-      Vec4 p = Vec4(p0.x - tF.x * st * static_cast<float>(a) * kU, p0.y, p0.z - tF.z * st * static_cast<float>(a) * kU);
+      Vec4 p = Vec4(p0.x + tF.x * sign * st * static_cast<float>(a) * kU, p0.y,
+                    p0.z + tF.z * sign * st * static_cast<float>(a) * kU);
       int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
       for (int k = 0; k < 3; k++) {
         Terrain::Column col;
@@ -476,14 +482,14 @@ void SkidSteer::castAndSpill(float movedM) {
   castG += castThisFrameG;
 }
 
-// Blade lifted clear of the load's footing, or backing away: the load stays
-// behind as a pile in front of where the blade was.
+// Blade lifted clear of the load's footing: the load stays behind as a
+// pile in front of where the blade was. Backing with the blade down is a
+// back-drag, not a dump (see Dozer::drop).
 void SkidSteer::dropBlade(float dt) {
   dropThisFrameG = 0;
   if (attach != Blade || loadTotalG() <= 0) return;
   bool lifted = edgeGapM > 0.30F;
-  bool backing = groundV < -0.05F;
-  if (!lifted && !backing) return;
+  if (!lifted) return;
   float frac = clampf(3.0F * dt, 0.0F, 1.0F);
   const float f = edgeF();
   for (int m = 0; m < 3; m++) {

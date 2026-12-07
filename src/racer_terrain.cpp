@@ -762,6 +762,56 @@ int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG) {
   return 0;
 }
 
+// Safety net: no single deposit may raise a cell into a spike. A cell may
+// sit up to kMaxFillM above the generated surface (a real stockpile), but
+// not more than kMaxStepM above its highest neighbour — so a plateau can
+// grow into a mound, not a needle or a city-skyline of isolated columns.
+// Leftover grams are returned as unplaced; callers such as depositStrip
+// already carry them to the next cell or keep them in the blade.
+constexpr float kMaxFillM = 2.5F;
+constexpr float kMaxStepM = 0.80F;
+
+float depositCap(int ix, int iz) {
+  float gen = generator(cellCentre(ix), cellCentre(iz));
+  float cap = gen + kMaxFillM * kUnitsPerMetre;
+  float neighMax = gen;
+  static const int kOx[4] = {1, -1, 0, 0};
+  static const int kOz[4] = {0, 0, 1, -1};
+  for (int k = 0; k < 4; k++) {
+    Column n;
+    columnAt(ix + kOx[k], iz + kOz[k], &n);
+    float top = n.n > 0 ? columnTop(n)
+                        : generator(cellCentre(ix + kOx[k]), cellCentre(iz + kOz[k]));
+    if (top > neighMax) neighMax = top;
+  }
+  float step = neighMax + kMaxStepM * kUnitsPerMetre;
+  return step < cap ? step : cap;
+}
+
+int trimToCap(Column* c, int ix, int iz, int placed) {
+  if (!c || c->n == 0 || placed <= 0) return placed;
+  float cap = depositCap(ix, iz);
+  int removed = 0;
+  while (c->n > 0 && columnTop(*c) > cap + 0.0001F) {
+    Span& sp = c->s[c->n - 1];
+    if (cap <= sp.bot) {
+      removed += sp.massG;
+      c->n--;
+      continue;
+    }
+    int keep = massOf(cap - sp.bot, sp.dens);
+    if (keep < 0) keep = 0;
+    if (keep >= sp.massG) break;
+    removed += sp.massG - keep;
+    sp.massG = keep;
+    refreshTop(&sp);
+    break;
+  }
+  if (c->n > 0) c->s[c->n - 1].flags |= 1;
+  if (removed > placed) removed = placed;
+  return placed - removed;
+}
+
 int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
   if (massG <= 0) return 0;
   Column* c = editColumn(ix, iz);
@@ -839,7 +889,7 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
         c->s[j].flags |= 1;
       }
       markDirty(ix, iz);
-      return massG;
+      return trimToCap(c, ix, iz, massG);
     }
     float base = columnTop(*c);
     unsigned char fl = static_cast<float>(dens) > packedAt ? 3 : 1;
@@ -848,7 +898,7 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
     c->s[c->n++] = sp;
   }
   markDirty(ix, iz);
-  return massG;
+  return trimToCap(c, ix, iz, massG);
 }
 
 int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {

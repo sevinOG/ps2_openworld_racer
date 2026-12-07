@@ -346,16 +346,20 @@ void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat
 
 // Whatever lies above the edge in the cells it passed this frame goes into
 // the load: snow, soil and rubble, in the order they are exposed.
+// Forward, those cells sit just behind the edge. Reverse (back-dragging
+// with the blade down), they sit just in front: the ground the blade has
+// just left, levelled to the edge rather than left as a spike.
 void Dozer::cut() {
   cutThisFrameG = 0;
   if (!prevValid) return;
   float moved = groundV * (1.0F / 60.0F);
-  if (moved < 0.0F) return;
+  const bool reverse = moved < 0.0F;
+  const float dist = reverse ? -moved : moved;
   const float st = 0.07F;
-  int nr = static_cast<int>(moved / st) + 2;
+  int nr = static_cast<int>(dist / st) + 2;
   int nx = static_cast<int>(kBladeWM / st) + 1;
   for (int a = 0; a < nr; a++) {
-    float f = kBladeF - st * static_cast<float>(a);
+    float f = kBladeF + (reverse ? st : -st) * static_cast<float>(a);
     for (int b = 0; b < nx; b++) {
       float lat = -0.5F * kBladeWM + kBladeWM * (static_cast<float>(b) + 0.5F) / nx;
       Vec4 p = trackPoint(f, edgeUpM(lat), lat);
@@ -406,15 +410,16 @@ void Dozer::spill(float dt, float movedM) {
   spilledG += spillThisFrameG;
 }
 
-// Blade lifted clear of the load's footing, or backing away: the load stays
-// behind as a pile in front of where the blade was.
+// Blade lifted clear of the load's footing: the load stays behind as a
+// pile in front of where the blade was. Backing with the blade still down
+// is a back-drag (cut() grades the path) and must not dump the load into
+// the same cells every frame — that stacked skyline spikes.
 void Dozer::drop(float dt) {
   dropThisFrameG = 0;
   int tot = loadTotalG();
   if (tot <= 0) return;
   bool lifted = edgeGapM > 0.30F;
-  bool backing = groundV < -0.05F;
-  if (!lifted && !backing) return;
+  if (!lifted) return;
   float frac = clampf(3.0F * dt, 0.0F, 1.0F);
   for (int m = 0; m < 3; m++) {
     if (loadG[m] <= 0) continue;
