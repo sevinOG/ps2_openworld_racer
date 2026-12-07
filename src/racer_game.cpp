@@ -49,6 +49,17 @@ constexpr float kCarDrag = 1.2F;
 // turnShape() eases small stick deflections on top of that.
 constexpr float kSteer = 1.37F;
 constexpr float kFootFollow = 10.4F;
+// On-foot third person used to snap playerYaw to the left-stick move
+// direction every frame (atan2 of the camera-relative walk vector). The
+// chase camera is glued behind that facing (kFootFollow), so even a small
+// deflection spun the penguin and the view instantly. Turn toward the
+// move heading instead, shortest arc, at this capped rate (210 deg/s).
+// A 0.3*x + 0.7*x^3 curve on the heading error (full rate at 90 deg)
+// keeps small adjustments from sitting on the cap: cap*dt is only a few
+// degrees per frame, so a raw clamp would be full speed for almost any
+// off-forward stick once the camera has followed. Vehicles use kSteer,
+// not this; tweak kFootYawRate if the walker still feels off.
+constexpr float kFootYawRate = 3.665F;  // 210 deg/s
 // First person: eye height above the feet (the penguin's eyes sit at ~1.6),
 // right-stick look speed at full deflection (rad/s), pitch limit (85 deg),
 // and the stick deadzone used for first-person move and look.
@@ -966,8 +977,39 @@ void RacerGame::updateOnFoot(float dt) {
   if (firstPerson) {
     playerYaw = fpYaw;
   } else if (lx != 0.0F || ly != 0.0F) {
-    playerYaw = Math::atan2(move.x, move.z);
+    float target = Math::atan2(move.x, move.z);
+    float d = target - playerYaw;
+    while (d > Math::PI) d -= Math::PI * 2.0F;
+    while (d < -Math::PI) d += Math::PI * 2.0F;
+    // Full kFootYawRate at 90 deg of error, eased near center, and never
+    // step past the target (a long frame must not overshoot).
+    float x = d / (Math::PI * 0.5F);
+    if (x > 1.0F) x = 1.0F;
+    if (x < -1.0F) x = -1.0F;
+    float ax = fabsf(x);
+    float step = x * (0.3F + 0.7F * ax * ax) * kFootYawRate * dt;
+    if (fabsf(step) >= fabsf(d)) {
+      playerYaw = target;
+    } else {
+      playerYaw += step;
+    }
+    while (playerYaw > Math::PI) playerYaw -= Math::PI * 2.0F;
+    while (playerYaw < -Math::PI) playerYaw += Math::PI * 2.0F;
   }
+#ifdef RACER_TEST_FP
+  {
+    static float yawLog = 0.0F;
+    yawLog += dt;
+    if (yawLog >= 0.25F) {
+      yawLog = 0.0F;
+      printf("FOOTYAW t=%dms fp=%d yaw=%d cam=%d lx=%d ly=%d (milli, x100)\n",
+             static_cast<int>(testClock * 1000.0F), firstPerson ? 1 : 0,
+             static_cast<int>(playerYaw * 1000.0F),
+             static_cast<int>(camYaw * 1000.0F),
+             static_cast<int>(lx * 100.0F), static_cast<int>(ly * 100.0F));
+    }
+  }
+#endif
 }
 
 void RacerGame::updateInCar(float dt) {
