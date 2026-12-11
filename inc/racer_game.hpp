@@ -145,7 +145,30 @@ class RacerGame : public Tyra::Game {
   float deny = 0.0F;
   float helpHold = 0.0F;
   bool helpVisible = true;
-  char helpMsg[32] = {};
+  char helpMsg[96] = {};
+  // M14 controls bubble (seated): shown for a while on getting in, START
+  // pins it open or hides it. ctlSeat is the seat it was last shown for.
+  float ctlHold = 0.0F;
+  bool ctlPinned = false;
+  int ctlSeat = 0;
+  int seatId() const;
+#ifdef RACER_TEST_VIEWS
+  void testViews(float dt);
+  void viewsLeaveSeat();
+  void viewsSpikeScan(const char* tag);
+  float viewsClock = 0.0F;
+  int viewsSeat = -1;
+  int viewsRing = -1;
+  int viewsPass = -1;
+  bool viewsCam = false;
+  bool viewsDozerOn = false;
+  bool viewsDone = false;
+  float viewsDigX = 0.0F, viewsDigZ = 0.0F;
+  Tyra::Vec4 viewsCamPos, viewsCamLook;
+  DozerInput viewsDozerIn{};
+#endif
+  void keepCamOverGround();
+  bool machineInView(const Tyra::Vec4& c, float r, float* dist) const;
   float cursorX = 0.0F;
   float cursorZ = 0.0F;
   float benchYaw = 0.0F;
@@ -201,6 +224,7 @@ class RacerGame : public Tyra::Game {
   void drawCubes();
   void drawBench();
   void drawHelp(float dt);
+  void drawBubbles(float dt);
   void say(const char* text);
   void armGuide(Tyra::Vec4* a, Tyra::Vec4* b, Tyra::Vec4* tip) const;
   void drawWaxPips(const Tyra::Vec4& head, const Tyra::Vec4& right,
@@ -350,6 +374,7 @@ class RacerGame : public Tyra::Game {
   void updateGraderCamera(float dt);
   void keepGraderOutOfNearClip();
   void drawGrader();
+  void drawGraderFar();
 #ifdef RACER_TEST_GRADER
   void testGraderInput(float dt, GraderInput* in);
   void testGraderReport(const char* tag);
@@ -367,6 +392,7 @@ class RacerGame : public Tyra::Game {
   void updateCraneCamera(float dt);
   void keepCraneOutOfNearClip();
   void drawCrane();
+  void drawCraneFar();
 #ifdef RACER_TEST_CRANE
   void testCraneInput(float dt, CraneInput* in);
   void testCraneReport(const char* tag);

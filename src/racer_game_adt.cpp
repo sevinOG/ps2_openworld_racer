@@ -56,7 +56,8 @@ void RacerGame::enterAdt() {
   fpYaw = 0.0F;
   fpPitch = 0.0F;
   lookHeld = lookWasHeld = lookReturning = false;
-  say("R STICK HOISTS THE BODY");
+  // M14: the controls bubble lists every button (drawBubbles).
+  helpHold = 0.0F;
 }
 
 void RacerGame::exitAdt() {
@@ -127,6 +128,8 @@ void RacerGame::updateAdtCamera(float dt) {
 }
 
 void RacerGame::drawAdt() {
+  // M14: a parked machine wholly outside the view cone is skipped.
+  if (!inAdt && !machineInView(adt.joint, 10.0F, nullptr)) return;
   const DumpTruck& T = adt;
   Color yellow(250.0F, 196.0F, 40.0F);
   Color dark(90.0F, 86.0F, 104.0F);

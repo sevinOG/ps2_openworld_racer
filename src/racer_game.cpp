@@ -1196,33 +1196,59 @@ void RacerGame::updateInCar(float dt) {
   rollVel = 0.0F;
 }
 
+// M14: seated chase cameras sit 14-15 units behind the machine. Backed into a
+// hill or looking out of a pit, the camera went under the ground and the
+// ground hid the machine. Keep the eye above the ground and the sight line
+// to the machine over it.
+void RacerGame::keepCamOverGround() {
+  const float kClear = 1.2F;
+  float g = Terrain::heightAt(camPos.x, camPos.z);
+  if (camPos.y < g + kClear) camPos.y = g + kClear;
+  // The far half of the sight line only: near the machine the look point
+  // sits at blade height, often below the ground around a cut.
+  for (int k = 1; k <= 2; k++) {
+    float t = 0.25F * static_cast<float>(k);
+    float px = camPos.x + (camLook.x - camPos.x) * t;
+    float pz = camPos.z + (camLook.z - camPos.z) * t;
+    float py = camPos.y + (camLook.y - camPos.y) * t;
+    float gh = Terrain::heightAt(px, pz) + 0.4F;
+    if (gh > py) camPos.y += (gh - py) / (1.0F - t);
+  }
+}
+
+// M14: is a machine (bounding sphere centre c, radius r, world units) inside
+// the view cone? Conservative: a 46 degree half-angle cone covers the 62
+// degree (vertical) frustum's corners. *dist gets the camera distance.
+bool RacerGame::machineInView(const Vec4& c, float r, float* dist) const {
+  float dx = c.x - camPos.x, dy = c.y - camPos.y, dz = c.z - camPos.z;
+  float d2 = dx * dx + dy * dy + dz * dz;
+  float d = sqrtf(d2);
+  if (dist) *dist = d;
+  if (d <= r + 0.5F) return true;
+  float fx = camLook.x - camPos.x, fy = camLook.y - camPos.y, fz = camLook.z - camPos.z;
+  float fl = sqrtf(fx * fx + fy * fy + fz * fz);
+  if (fl < 1e-4F) return true;
+  float cosT = (dx * fx + dy * fy + dz * fz) / (d * fl);
+  // cos(46 deg + asin(r / d))
+  float sr = r / d;
+  float cr = sqrtf(1.0F - sr * sr);
+  const float c46 = 0.69466F, s46 = 0.71934F;
+  float lim = c46 * cr - s46 * sr;
+  return cosT >= lim;
+}
+
 void RacerGame::updateCamera(float dt) {
-  if (inLoader) {
-    updateLoaderCamera(dt);
-    return;
-  }
-  if (inExcav) {
-    updateExcavCamera(dt);
-    return;
-  }
-  if (inDozer) {
-    updateDozerCamera(dt);
-    return;
-  }
-  if (inSkid) {
-    updateSkidCamera(dt);
-    return;
-  }
-  if (inGrader) {
-    updateGraderCamera(dt);
-    return;
-  }
-  if (inCrane) {
-    updateCraneCamera(dt);
-    return;
-  }
-  if (inAdt) {
-    updateAdtCamera(dt);
+  if (inLoader || inExcav || inDozer || inSkid || inGrader || inCrane || inAdt) {
+    if (inLoader) updateLoaderCamera(dt);
+    else if (inExcav) updateExcavCamera(dt);
+    else if (inDozer) updateDozerCamera(dt);
+    else if (inSkid) updateSkidCamera(dt);
+    else if (inGrader) updateGraderCamera(dt);
+    else if (inCrane) updateCraneCamera(dt);
+    else updateAdtCamera(dt);
+#ifndef RACER_LOADER_TEST
+    if (!firstPerson) keepCamOverGround();
+#endif
     return;
   }
   if (atBench) {
@@ -3473,12 +3499,14 @@ void RacerGame::armGuide(Vec4* a, Vec4* b, Vec4* tip) const {
 
 void RacerGame::say(const char* text) {
   int i = 0;
-  while (text[i] != '\0' && i < 31) {
+  while (text[i] != '\0' && i < static_cast<int>(sizeof(helpMsg)) - 1) {
     helpMsg[i] = text[i];
     i++;
   }
   helpMsg[i] = '\0';
-  helpHold = 2.2F;
+  // Longer messages stay up longer (the old bar cut them at 31 letters).
+  helpHold = 2.2F + 0.04F * static_cast<float>(i);
+  if (helpHold > 5.0F) helpHold = 5.0F;
 }
 
 #ifdef RACER_TEST_TRACE
@@ -4015,6 +4043,41 @@ static void glyphRows(char ch, unsigned char out[7]) {
       g = r;
       break;
     }
+    case '/': {
+      static const unsigned char r[7] = {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10};
+      g = r;
+      break;
+    }
+    case '+': {
+      static const unsigned char r[7] = {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+      g = r;
+      break;
+    }
+    case ':': {
+      static const unsigned char r[7] = {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
+      g = r;
+      break;
+    }
+    case '.': {
+      static const unsigned char r[7] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+      g = r;
+      break;
+    }
+    case ',': {
+      static const unsigned char r[7] = {0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08};
+      g = r;
+      break;
+    }
+    case '<': {
+      static const unsigned char r[7] = {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02};
+      g = r;
+      break;
+    }
+    case '=': {
+      static const unsigned char r[7] = {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00};
+      g = r;
+      break;
+    }
     default:
       break;
   }
@@ -4027,9 +4090,280 @@ static int textLen(const char* s) {
   return n;
 }
 
+int RacerGame::seatId() const {
+  if (inCar) return 1;
+  if (inLoader) return 2;
+  if (inExcav) return 3;
+  if (inDozer) return 4;
+  if (inAdt) return 5;
+  if (inSkid) return 6;
+  if (inGrader) return 7;
+  if (inCrane) return 8;
+  return 0;
+}
+
+#ifndef RACER_EE_LINES
+// M14 bubbles: small type drawn straight in screen pixels (512 x 448), one
+// pixel per glyph cell and a 6 px advance, on a rounded dark panel. The old
+// message bar used ~2.5 px cells and cut anything past 31 letters.
+namespace {
+constexpr float kInkAdv = 6.0F;    // px per letter
+constexpr float kInkPitch = 10.0F; // px per text row
+constexpr float kInkPad = 6.0F;    // panel padding
+
+void inkText(const char* s, float x, float y, const Color& c) {
+  for (int i = 0; s[i] != '\0'; i++) {
+    if (s[i] == ' ') continue;
+    unsigned char rows[7];
+    glyphRows(s[i], rows);
+    float gx = x + kInkAdv * static_cast<float>(i);
+    for (int row = 0; row < 7; row++) {
+      unsigned char bits = rows[row];
+      int col = 0;
+      while (col < 5) {
+        if ((bits & static_cast<unsigned char>(0x10 >> col)) == 0) {
+          col++;
+          continue;
+        }
+        int run = col;
+        while (run < 5 && (bits & static_cast<unsigned char>(0x10 >> run)) != 0) run++;
+        float yy = y + static_cast<float>(row);
+        Lines::pushScreen(gx + static_cast<float>(col), yy, gx + static_cast<float>(run), yy, c);
+        col = run;
+      }
+    }
+  }
+}
+
+// Rounded panel, filled a scanline at a time, with a thin cream edge.
+void inkPanel(float x, float y, float w, float h, const Color& fill, const Color& edge) {
+  const float r = 5.0F;
+  int rows = static_cast<int>(h);
+  for (int i = 0; i <= rows; i++) {
+    float fi = static_cast<float>(i);
+    float dy = fi < r ? r - fi : (fi > h - r ? fi - (h - r) : 0.0F);
+    float inset = dy > 0.0F ? r - sqrtf(r * r - dy * dy) : 0.0F;
+    Lines::pushScreen(x + inset, y + fi, x + w - inset, y + fi, fill);
+  }
+  Lines::pushScreen(x + r, y, x + w - r, y, edge);
+  Lines::pushScreen(x + r, y + h, x + w - r, y + h, edge);
+  Lines::pushScreen(x, y + r, x, y + h - r, edge);
+  Lines::pushScreen(x + w, y + r, x + w, y + h - r, edge);
+  // Corner arcs, three segments each.
+  const float cs[4] = {1.0F, 0.866F, 0.5F, 0.0F};
+  const float sn[4] = {0.0F, 0.5F, 0.866F, 1.0F};
+  const float cx[4] = {x + r, x + w - r, x + r, x + w - r};
+  const float cy[4] = {y + r, y + r, y + h - r, y + h - r};
+  const float sx[4] = {-1.0F, 1.0F, -1.0F, 1.0F};
+  const float sy[4] = {-1.0F, -1.0F, 1.0F, 1.0F};
+  for (int k = 0; k < 4; k++) {
+    for (int a = 0; a < 3; a++) {
+      Lines::pushScreen(cx[k] + sx[k] * r * cs[a], cy[k] + sy[k] * r * sn[a],
+                        cx[k] + sx[k] * r * cs[a + 1], cy[k] + sy[k] * r * sn[a + 1], edge);
+    }
+  }
+}
+
+// One panel of text rows. Row 0 can be a title in the accent colour.
+void inkBubble(const char* const* rows, int n, float x, float y, bool title, const Color& ink,
+               const Color& accent) {
+  int maxLen = 0;
+  for (int i = 0; i < n; i++) {
+    int l = textLen(rows[i]);
+    if (l > maxLen) maxLen = l;
+  }
+  float w = kInkAdv * static_cast<float>(maxLen) - 1.0F + 2.0F * kInkPad;
+  float h = kInkPitch * static_cast<float>(n) - 3.0F + 2.0F * kInkPad;
+  if (x < 0.0F) x = 256.0F - 0.5F * w;  // centred
+  if (y < 0.0F) y = 448.0F + y - h;     // from the bottom
+  inkPanel(x, y, w, h, Color(34.0F, 18.0F, 50.0F), Color(255.0F, 236.0F, 214.0F));
+  for (int i = 0; i < n; i++) {
+    inkText(rows[i], x + kInkPad, y + kInkPad + kInkPitch * static_cast<float>(i),
+            (title && i == 0) ? accent : ink);
+  }
+}
+}  // namespace
+#endif
+
+// Controls for each seat, as short as they can be and still say what every
+// button does. Row 0 is the machine's name.
+static int seatControls(int seat, const char* const** out) {
+  static const char* const car[] = {"UTE",
+                                    "L STICK    STEER",
+                                    "R2 / L2    GAS / BRAKE+REVERSE",
+                                    "CIRCLE     SWAY BARS LOCK/FREE",
+                                    "SELECT     COCKPIT / CHASE VIEW",
+                                    "TRIANGLE   GET OUT"};
+  static const char* const loader[] = {"WHEEL LOADER",
+                                       "L STICK    STEER",
+                                       "R2 / L2    DRIVE / REVERSE",
+                                       "R STICK    FWD LOWER, BACK RAISE",
+                                       "           LEFT CURL, RIGHT DUMP",
+                                       "SELECT     CAB / CHASE VIEW",
+                                       "TRIANGLE   GET OUT"};
+  static const char* const excav[] = {"EXCAVATOR",
+                                      "L STICK    L/R SWING",
+                                      "           FWD STICK OUT, BACK IN",
+                                      "R STICK    FWD BOOM DOWN, BACK UP",
+                                      "           LEFT CURL, RIGHT DUMP",
+                                      "L1 / L2    LEFT TRACK FWD / BACK",
+                                      "R1 / R2    RIGHT TRACK FWD / BACK",
+                                      "SELECT     CAB / CHASE VIEW",
+                                      "TRIANGLE   GET OUT"};
+  static const char* const dozer[] = {"DOZER",
+                                      "L STICK    DRIVE + STEER",
+                                      "R STICK    FWD LOWER, BACK RAISE",
+                                      "           LEFT / RIGHT TILT BLADE",
+                                      "L1 / L2    RIPPER UP / DOWN",
+                                      "SELECT     CAB / CHASE VIEW",
+                                      "TRIANGLE   GET OUT"};
+  static const char* const adt[] = {"DUMP TRUCK",
+                                    "L STICK    STEER",
+                                    "R2 / L2    DRIVE / REVERSE",
+                                    "R STICK    RAISE / LOWER THE BODY",
+                                    "SELECT     CAB / CHASE VIEW",
+                                    "TRIANGLE   GET OUT"};
+  static const char* const skid[] = {"SKID STEER",
+                                     "L STICK    DRIVE + STEER",
+                                     "R STICK    FWD LOWER, BACK RAISE",
+                                     "           LEFT CURL, RIGHT DUMP",
+                                     "L1 / L2    SWING ANGLE BLADE",
+                                     "R3         SWAP BUCKET / BLADE",
+                                     "           PARKED, ARMS DOWN, EMPTY",
+                                     "L3         START A CHALLENGE",
+                                     "SELECT     CAB / CHASE VIEW",
+                                     "TRIANGLE   GET OUT"};
+  static const char* const grader[] = {"MOTOR GRADER",
+                                       "L STICK    DRIVE + STEER",
+                                       "R STICK    FWD LOWER, BACK RAISE",
+                                       "           LEFT / RIGHT SWING CIRCLE",
+                                       "L1 / L2    TILT BLADE",
+                                       "R1 / R2    WING DOWN / UP",
+                                       "L3         START A CHALLENGE",
+                                       "SELECT     CAB / CHASE VIEW",
+                                       "TRIANGLE   GET OUT"};
+  static const char* const crane[] = {"CRANE TRUCK",
+                                      "L STICK    DRIVE + STEER",
+                                      "R STICK    BACK RAISE, FWD LOWER BOOM",
+                                      "           LEFT / RIGHT SLEW",
+                                      "L1 / L2    BOOM OUT / IN",
+                                      "R1 / R2    ROPE OUT / IN",
+                                      "DPAD UP/DN JIB UP / DOWN",
+                                      "SQUARE     HOLD: OUTRIGGERS OUT",
+                                      "CIRCLE     HOLD: OUTRIGGERS IN",
+                                      "CROSS      HOOK / LET GO CRATE",
+                                      "SELECT     CAB / CHASE VIEW",
+                                      "TRIANGLE   GET OUT"};
+  switch (seat) {
+    case 1: *out = car; return static_cast<int>(sizeof(car) / sizeof(car[0]));
+    case 2: *out = loader; return static_cast<int>(sizeof(loader) / sizeof(loader[0]));
+    case 3: *out = excav; return static_cast<int>(sizeof(excav) / sizeof(excav[0]));
+    case 4: *out = dozer; return static_cast<int>(sizeof(dozer) / sizeof(dozer[0]));
+    case 5: *out = adt; return static_cast<int>(sizeof(adt) / sizeof(adt[0]));
+    case 6: *out = skid; return static_cast<int>(sizeof(skid) / sizeof(skid[0]));
+    case 7: *out = grader; return static_cast<int>(sizeof(grader) / sizeof(grader[0]));
+    case 8: *out = crane; return static_cast<int>(sizeof(crane) / sizeof(crane[0]));
+    default: break;
+  }
+  *out = nullptr;
+  return 0;
+}
+
+// Seated: the controls bubble (top left) for a while after getting in, then
+// a small "START CONTROLS" tab; START pins it open or hides it. Any short
+// message goes in its own bubble at the bottom, word-wrapped. On foot next
+// to something you can get into, a one-line hint.
+void RacerGame::drawBubbles(float dt) {
+#ifndef RACER_EE_LINES
+  const Color ink(255.0F, 236.0F, 214.0F);
+  const Color accent(255.0F, 200.0F, 60.0F);
+  const int seat = seatId();
+  if (seat != ctlSeat) {
+    ctlSeat = seat;
+#ifdef RACER_LOADER_TEST
+    ctlHold = 0.0F;  // scripted runs keep the screen as before
+#else
+    ctlHold = seat != 0 ? 12.0F : 0.0F;
+#endif
+  }
+  if (ctlHold > 0.0F) {
+    ctlHold -= dt;
+    if (ctlHold < 0.0F) ctlHold = 0.0F;
+  }
+  const float mx = 14.0F, my = 12.0F;
+  if (seat != 0) {
+    const char* const* rows = nullptr;
+    int n = seatControls(seat, &rows);
+    if (n > 0 && (ctlPinned || ctlHold > 0.0F)) {
+      static const char* const tail = "START      HIDE CONTROLS";
+      const char* all[16];
+      int k = 0;
+      for (int i = 0; i < n && k < 15; i++) all[k++] = rows[i];
+      all[k++] = tail;
+      inkBubble(all, k, mx, my, true, ink, accent);
+    } else {
+#ifndef RACER_LOADER_TEST
+      static const char* const tab[] = {"START  CONTROLS"};
+      inkBubble(tab, 1, mx, my, false, ink, accent);
+#endif
+    }
+  } else if (!atBench) {
+    const char* hint = nullptr;
+    if (nearBench()) hint = "TRIANGLE  SIT AT THE BENCH";
+    else if (nearExcav()) hint = "TRIANGLE  GET IN THE EXCAVATOR";
+    else if (nearDozer()) hint = "TRIANGLE  GET IN THE DOZER";
+    else if (nearSkid()) hint = "TRIANGLE  GET IN THE SKID STEER";
+    else if (nearGrader()) hint = "TRIANGLE  GET IN THE GRADER";
+    else if (nearCrane()) hint = "TRIANGLE  GET IN THE CRANE TRUCK";
+    else if (nearAdt()) hint = "TRIANGLE  GET IN THE DUMP TRUCK";
+    else if (nearLoader()) hint = "TRIANGLE  GET IN THE LOADER";
+    else if (nearCarDoor()) hint = "TRIANGLE  GET IN THE UTE";
+    if (hint != nullptr) {
+      const char* one[1] = {hint};
+      inkBubble(one, 1, -1.0F, my, false, ink, accent);
+    }
+  }
+  if (helpHold > 0.0F && helpMsg[0] != '\0') {
+    // Word-wrap at 40 letters, at most 3 rows.
+    static char wrap[3][44];
+    const char* rowp[3];
+    int nr = 0;
+    int i = 0;
+    while (helpMsg[i] != '\0' && nr < 3) {
+      while (helpMsg[i] == ' ') i++;
+      int len = 0;
+      int lastSpace = -1;
+      while (helpMsg[i + len] != '\0' && len < 40) {
+        if (helpMsg[i + len] == ' ') lastSpace = len;
+        len++;
+      }
+      if (helpMsg[i + len] != '\0' && helpMsg[i + len] != ' ' && lastSpace > 0) len = lastSpace;
+      for (int c = 0; c < len; c++) wrap[nr][c] = helpMsg[i + c];
+      wrap[nr][len] = '\0';
+      if (len > 0) {
+        rowp[nr] = wrap[nr];
+        nr++;
+      }
+      i += len;
+      if (len == 0) break;
+    }
+    if (nr > 0) inkBubble(rowp, nr, -1.0F, -my - 4.0F, false, accent, accent);
+  }
+#else
+  (void)dt;
+#endif
+}
+
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
   bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
+#ifndef RACER_EE_LINES
+  // M14: away from the bench everything is a small bubble.
+  if (!atBench) {
+    drawBubbles(dt);
+    return;
+  }
+#endif
   bool seated = inCar || inLoader || inExcav || inDozer || inAdt || inSkid || inGrader || inCrane;
   if ((seated && !msgUp) || (!seated && !atBench && !nearBench() && !msgUp)) {
     return;
@@ -4360,6 +4694,17 @@ void RacerGame::loop() {
   // Select flips first/third person on foot and in the car (driver's seat
   // vs chase camera). The bench keeps its own camera and ignores it.
   if (!atBench && selectClick) toggleView();
+#ifndef RACER_LOADER_TEST
+  // M14: START shows or hides the controls bubble while seated.
+  if (!atBench && seatId() != 0 && engine->pad.getClicked().Start) {
+    if (ctlPinned || ctlHold > 0.0F) {
+      ctlPinned = false;
+      ctlHold = 0.0F;
+    } else {
+      ctlPinned = true;
+    }
+  }
+#endif
 #ifdef RACER_TEST_FPCAR
   testFpCarView(dt);
 #endif
@@ -4505,6 +4850,9 @@ void RacerGame::loop() {
   updateCamera(dt);
 #ifdef RACER_TEST_CAR
   testCarCamera(dt);
+#endif
+#ifdef RACER_TEST_VIEWS
+  testViews(dt);
 #endif
   PROF_LAP(ProfUpdate);
 

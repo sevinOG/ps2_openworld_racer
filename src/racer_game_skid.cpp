@@ -46,7 +46,8 @@ void RacerGame::enterSkid() {
   lookHeld = false;
   lookWasHeld = false;
   lookReturning = false;
-  say("L STICK DRIVE R ARMS+CURL L1/L2 AUX R3 SWAP");
+  // M14: the controls bubble lists every button (drawBubbles).
+  helpHold = 0.0F;
 }
 
 void RacerGame::exitSkid() {
@@ -166,6 +167,8 @@ void RacerGame::keepSkidOutOfNearClip() {
 }
 
 void RacerGame::drawSkid() {
+  // M14: a parked machine wholly outside the view cone is skipped.
+  if (!inSkid && !machineInView(skid.origin, 5.5F, nullptr)) return;
   const SkidSteer& D = skid;
   Color yellow(250.0F, 186.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);

@@ -67,7 +67,8 @@ void RacerGame::enterLoader() {
   lookHeld = false;
   lookWasHeld = false;
   lookReturning = false;
-  say("R STICK LIFT / TILT");
+  // M14: the controls bubble lists every button (drawBubbles).
+  helpHold = 0.0F;
 }
 
 void RacerGame::exitLoader() {
@@ -201,6 +202,8 @@ void RacerGame::keepLoaderOutOfNearClip() {
 }
 
 void RacerGame::drawLoader() {
+  // M14: a parked machine wholly outside the view cone is skipped.
+  if (!inLoader && !machineInView(loader.joint, 8.0F, nullptr)) return;
   const WheelLoader& L = loader;
   Color yellow(250.0F, 196.0F, 40.0F);
   Color dark(90.0F, 86.0F, 104.0F);

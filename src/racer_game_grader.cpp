@@ -46,7 +46,8 @@ void RacerGame::enterGrader() {
   lookHeld = false;
   lookWasHeld = false;
   lookReturning = false;
-  say("L STICK DRIVE+STEER R BLADE+CIRCLE L1/L2 TILT R1/R2 WING");
+  // M14: the controls bubble lists every button (drawBubbles).
+  helpHold = 0.0F;
 }
 
 void RacerGame::exitGrader() {
@@ -157,12 +158,65 @@ void RacerGame::keepGraderOutOfNearClip() {
   }
 }
 
+// M14: the parked grader past 20 units: frame, engine, cab, blade and the
+// six wheels as squares, about 70 lines instead of several hundred.
+void RacerGame::drawGraderFar() {
+  const Grader& D = grader;
+  Color yellow(240.0F, 190.0F, 30.0F);
+  Color tire(36.0F, 36.0F, 44.0F);
+  Color lipC(255.0F, 120.0F, 60.0F);
+  auto TP = [&](float f, float u, float r) { return D.trackPoint(f, u, r); };
+  auto box = [&](float f0, float f1, float u0, float u1, float r0, float r1, const Color& c) {
+    Vec4 v[8];
+    int n = 0;
+    for (int yi = 0; yi < 2; yi++)
+      for (int zi = 0; zi < 2; zi++)
+        for (int xi = 0; xi < 2; xi++) v[n++] = TP(zi ? f1 : f0, yi ? u1 : u0, xi ? r1 : r0);
+    static const int e[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                 {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (int k = 0; k < 12; k++) line(v[e[k][0]], v[e[k][1]], c);
+  };
+  const float wr = Grader::kWheelR;
+  const float wf[3] = {Grader::kFrontF, -2.8F, -4.0F};
+  for (int s = -1; s <= 1; s += 2) {
+    float rc = 1.15F * static_cast<float>(s);
+    for (int w = 0; w < 3; w++) {
+      Vec4 a = TP(wf[w] - wr, 0.0F, rc), b = TP(wf[w] + wr, 0.0F, rc);
+      Vec4 c = TP(wf[w] + wr, 2.0F * wr, rc), d = TP(wf[w] - wr, 2.0F * wr, rc);
+      line(a, b, tire);
+      line(b, c, tire);
+      line(c, d, tire);
+      line(d, a, tire);
+    }
+  }
+  box(-1.0F, 4.2F, 1.15F, 1.45F, -0.30F, 0.30F, yellow);
+  box(-5.4F, -3.0F, 0.85F, 2.35F, -1.0F, 1.0F, yellow);
+  box(-2.95F, -1.15F, 1.45F, 3.35F, -1.0F, 1.0F, yellow);
+  line(TP(Grader::kFrontF, wr, 0.0F), TP(3.6F, 1.30F, 0.0F), yellow);
+  const float hw = 0.5F * Grader::kBladeWM;
+  Vec4 e0 = TP(D.edgeF(-hw), D.edgeUp(-hw), D.edgeLat(-hw));
+  Vec4 e1 = TP(D.edgeF(hw), D.edgeUp(hw), D.edgeLat(hw));
+  Vec4 t0 = TP(D.edgeF(-hw) - 0.05F, D.edgeUp(-hw) + Grader::kBladeHM, D.edgeLat(-hw));
+  Vec4 t1 = TP(D.edgeF(hw) - 0.05F, D.edgeUp(hw) + Grader::kBladeHM, D.edgeLat(hw));
+  line(e0, e1, lipC);
+  line(t0, t1, yellow);
+  line(e0, t0, yellow);
+  line(e1, t1, yellow);
+}
+
 void RacerGame::drawGrader() {
   // A parked machine far from the camera is not worth its few hundred lines
-  // a frame (they cost the busy test scenes about half a millisecond).
-  {
-    const float cdx = grader.origin.x - camPos.x, cdz = grader.origin.z - camPos.z;
-    if (!inGrader && cdx * cdx + cdz * cdz > 20.0F * 20.0F) return;
+  // a frame (they cost the busy test scenes about half a millisecond), but
+  // it must not vanish either (M13's 20 unit cut made it pop in and out as
+  // the camera swung): outside the view cone it is skipped, past 20 units
+  // it is drawn as a cheap outline (M14).
+  if (!inGrader) {
+    float camD = 0.0F;
+    if (!machineInView(grader.origin, 10.0F, &camD)) return;
+    if (camD > 20.0F) {
+      drawGraderFar();
+      return;
+    }
   }
   const Grader& D = grader;
   Color yellow(240.0F, 190.0F, 30.0F);

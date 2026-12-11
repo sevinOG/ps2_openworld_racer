@@ -62,7 +62,8 @@ void RacerGame::enterCrane() {
   lookHeld = false;
   lookWasHeld = false;
   lookReturning = false;
-  say("L STICK DRIVE R SLEW+BOOM SQUARE SETS OUTRIGGERS X HOOK");
+  // M14: the controls bubble lists every button (drawBubbles).
+  helpHold = 0.0F;
 }
 
 void RacerGame::exitCrane() {
@@ -212,12 +213,72 @@ void RacerGame::keepCraneOutOfNearClip() {
   }
 }
 
+// M14: the parked crane truck past 20 units: chassis, cab, pedestal, the six
+// wheels as squares and the boom, jib and rope, about 70 lines.
+void RacerGame::drawCraneFar() {
+  const CraneTruck& D = crane;
+  Color yellow(240.0F, 190.0F, 30.0F);
+  Color tire(36.0F, 36.0F, 44.0F);
+  Color steel(170.0F, 168.0F, 182.0F);
+  Color lipC(255.0F, 120.0F, 60.0F);
+  auto TP = [&](float f, float u, float r) { return D.trackPoint(f, u, r); };
+  auto box = [&](float f0, float f1, float u0, float u1, float r0, float r1, const Color& c) {
+    Vec4 v[8];
+    int n = 0;
+    for (int yi = 0; yi < 2; yi++)
+      for (int zi = 0; zi < 2; zi++)
+        for (int xi = 0; xi < 2; xi++) v[n++] = TP(zi ? f1 : f0, yi ? u1 : u0, xi ? r1 : r0);
+    static const int e[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                 {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (int k = 0; k < 12; k++) line(v[e[k][0]], v[e[k][1]], c);
+  };
+  const float wr = 0.55F;
+  const float wf[3] = {CraneTruck::kFrontF, CraneTruck::kRearF, CraneTruck::kRearF + 1.1F};
+  const float lift = -0.14F * D.jack;
+  for (int s = -1; s <= 1; s += 2) {
+    float rc = 1.05F * static_cast<float>(s);
+    for (int w = 0; w < 3; w++) {
+      Vec4 a = TP(wf[w] - wr, lift, rc), b = TP(wf[w] + wr, lift, rc);
+      Vec4 c = TP(wf[w] + wr, 2.0F * wr + lift, rc), d = TP(wf[w] - wr, 2.0F * wr + lift, rc);
+      line(a, b, tire);
+      line(b, c, tire);
+      line(c, d, tire);
+      line(d, a, tire);
+    }
+  }
+  box(-3.4F, 2.7F, 0.9F, 1.15F, -1.0F, 1.0F, yellow);
+  box(0.7F, 2.7F, 1.15F, 2.9F, -1.0F, 1.0F, yellow);
+  box(-3.2F, -2.0F, 1.15F, 1.75F, -0.6F, 0.6F, yellow);
+  {
+    float cs = cosf(D.slew), sn = sinf(D.slew);
+    float L = CraneTruck::kBoomBaseM + D.ext * CraneTruck::kBoomExtM;
+    float rb = L * cosf(D.elev), hb = L * sinf(D.elev);
+    Vec4 foot = TP(CraneTruck::kSlewF, CraneTruck::kSlewU, 0.0F);
+    Vec4 bt = TP(CraneTruck::kSlewF + rb * cs, CraneTruck::kSlewU + hb, rb * sn);
+    float je = D.elev - D.jibA;
+    Vec4 jt = TP(CraneTruck::kSlewF + (rb + CraneTruck::kJibM * cosf(je)) * cs,
+                 CraneTruck::kSlewU + hb + CraneTruck::kJibM * sinf(je),
+                 (rb + CraneTruck::kJibM * cosf(je)) * sn);
+    line(foot, bt, lipC);
+    line(bt, jt, yellow);
+    Vec4 hk = D.hookPoint();
+    line(jt, hk, steel);
+  }
+}
+
 void RacerGame::drawCrane() {
   // A parked machine far from the camera is not worth its few hundred lines
-  // a frame (they cost the busy test scenes about half a millisecond).
-  {
-    const float cdx = crane.origin.x - camPos.x, cdz = crane.origin.z - camPos.z;
-    if (!inCrane && cdx * cdx + cdz * cdz > 20.0F * 20.0F) return;
+  // a frame (they cost the busy test scenes about half a millisecond), but
+  // it must not vanish either (M13's 20 unit cut made it pop in and out as
+  // the camera swung): outside the view cone it is skipped, past 20 units
+  // it is drawn as a cheap outline (M14).
+  if (!inCrane) {
+    float camD = 0.0F;
+    if (!machineInView(crane.origin, 20.0F, &camD)) return;
+    if (camD > 20.0F) {
+      drawCraneFar();
+      return;
+    }
   }
   const CraneTruck& D = crane;
   Color yellow(240.0F, 190.0F, 30.0F);

@@ -47,7 +47,8 @@ void RacerGame::enterDozer() {
   lookHeld = false;
   lookWasHeld = false;
   lookReturning = false;
-  say("L STICK DRIVE R BLADE L1/L2 RIPPER");
+  // M14: the controls bubble lists every button (drawBubbles).
+  helpHold = 0.0F;
 }
 
 void RacerGame::exitDozer() {
@@ -86,6 +87,9 @@ void RacerGame::updateInDozer(float dt) {
   in.lift = analog(r.v);
   in.tilt = analog(r.h);
   in.ripper = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
+#endif
+#ifdef RACER_TEST_VIEWS
+  if (viewsDozerOn) in = viewsDozerIn;
 #endif
   dozer.update(dt, in);
   if (dozer.relaxHeavy) ground.holdDetail();
@@ -159,6 +163,8 @@ void RacerGame::keepDozerOutOfNearClip() {
 }
 
 void RacerGame::drawDozer() {
+  // M14: a parked machine wholly outside the view cone is skipped.
+  if (!inDozer && !machineInView(dozer.origin, 8.0F, nullptr)) return;
   const Dozer& D = dozer;
   Color yellow(250.0F, 186.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);

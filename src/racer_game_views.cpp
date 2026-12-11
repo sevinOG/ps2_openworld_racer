@@ -1,0 +1,230 @@
+// M14 visual check build (RACER_TEST_VIEWS): a tour of every seat so the
+// controls bubble can be seen, camera rings around the parked machines at
+// several distances, then a scripted deep dozer dig with a spike scan.
+// Not part of the timed regression set; build with -DRACER_TEST_VIEWS
+// (add -DRACER_PROFILE for frame-section timings).
+#include "racer_game.hpp"
+#include "racer_terrain.hpp"
+
+#include <math.h>
+#include <stdio.h>
+
+namespace Racer {
+
+#ifdef RACER_TEST_VIEWS
+using Tyra::Vec4;
+
+namespace {
+constexpr float kVU = Terrain::kUnitsPerMetre;
+constexpr float kSeatT = 4.0F;   // seconds in each seat
+constexpr int kSeats = 8;
+constexpr float kRingT = 8.0F;   // seconds per camera ring
+constexpr int kRings = 5;
+constexpr float kPassT = 6.0F;   // seconds per dozer pass
+constexpr int kPasses = 14;
+float gTop[96][360];
+}  // namespace
+
+void RacerGame::viewsLeaveSeat() {
+  if (inLoader) exitLoader();
+  if (inExcav) exitExcav();
+  if (inDozer) exitDozer();
+  if (inSkid) exitSkid();
+  if (inGrader) exitGrader();
+  if (inCrane) exitCrane();
+  if (inAdt) exitAdt();
+  if (inCar) inCar = false;
+}
+
+// Cells in the dig box: spikes (a top over 0.30 m above all four
+// neighbours), the steepest step between neighbours, and how far the
+// ground stands above / sits below the generated surface.
+void RacerGame::viewsSpikeScan(const char* tag) {
+  const int nx = 96, nz = 360;
+  int ix0 = Terrain::cellOf(viewsDigX) - nx / 2;
+  int iz0 = Terrain::cellOf(viewsDigZ) - nz / 2 + Terrain::cellOf(6.0F * kVU);
+  for (int j = 0; j < nz; j++)
+    for (int i = 0; i < nx; i++) {
+      Terrain::Column c;
+      Terrain::columnAt(ix0 + i, iz0 + j, &c);
+      gTop[i][j] = c.n > 0 ? Terrain::columnTop(c) : 0.0F;
+    }
+  int spikes = 0, steep = 0, walls = 0;
+  float worstWall = 0.0F;
+  int wwI = 0, wwJ = 0;
+  float worstSpike = 0.0F, worstStep = 0.0F, maxUp = -1e9F, maxDown = 1e9F;
+  int wsI = 0, wsJ = 0, wtI = 0, wtJ = 0;
+  for (int j = 1; j < nz - 1; j++)
+    for (int i = 1; i < nx - 1; i++) {
+      float t = gTop[i][j];
+      float n0 = gTop[i - 1][j], n1 = gTop[i + 1][j], n2 = gTop[i][j - 1], n3 = gTop[i][j + 1];
+      float nmax = fmaxf(fmaxf(n0, n1), fmaxf(n2, n3));
+      float over = t - nmax;
+      if (over > 0.30F * kVU) spikes++;
+      if (over > worstSpike) {
+        worstSpike = over;
+        wsI = i;
+        wsJ = j;
+      }
+      float nmin = fminf(fminf(n0, n1), fminf(n2, n3));
+      float step = t - nmin;
+      if (step > 1.0F * kVU) steep++;
+      if (step > worstStep) {
+        worstStep = step;
+        wtI = i;
+        wtJ = j;
+      }
+      float gen = Terrain::generator(Terrain::cellCentre(ix0 + i), Terrain::cellCentre(iz0 + j));
+      float d = t - gen;
+      // A wall standing above the old surface: over 0.6 m above its lowest
+      // neighbour and over 0.5 m above the generated ground.
+      if (step > 0.6F * kVU && d > 0.5F * kVU) {
+        walls++;
+        if (d > worstWall) {
+          worstWall = d;
+          wwI = i;
+          wwJ = j;
+        }
+      }
+      if (d > maxUp) maxUp = d;
+      if (d < maxDown) maxDown = d;
+    }
+  printf("VIEWS WALLS %s t=%.1f cells=%d worst %.2f m above the old ground at (%.2f,%.2f) | relax-stalls %d\n", tag,
+         viewsClock, walls, worstWall / kVU, Terrain::cellCentre(ix0 + wwI), Terrain::cellCentre(iz0 + wwJ),
+         Terrain::refusedEdits());
+  printf("VIEWS SPIKES %s t=%.1f spikes(>0.30m over all 4)=%d worst %.2f m at (%.2f,%.2f) | steps>1.0m %d worst %.2f m at "
+         "(%.2f,%.2f) | above gen max %.2f m, below gen max %.2f m | dozer blade %.2f rip %.2f at (%.2f,%.2f)\n",
+         tag, viewsClock, spikes, worstSpike / kVU, Terrain::cellCentre(ix0 + wsI), Terrain::cellCentre(iz0 + wsJ), steep,
+         worstStep / kVU, Terrain::cellCentre(ix0 + wtI), Terrain::cellCentre(iz0 + wtJ), maxUp / kVU, -maxDown / kVU,
+         dozer.bladeH, dozer.ripD, dozer.x, dozer.z);
+}
+
+void RacerGame::testViews(float dt) {
+#ifdef RACER_VIEWS_DIGONLY
+  if (viewsClock == 0.0F) viewsClock = 2.0F + kSeatT * kSeats + kRingT * kRings - 2.0F;
+#endif
+  viewsClock += dt;
+  const float t = viewsClock;
+  viewsCam = false;
+  // 1. Seat tour, 2 s on foot first.
+  const float t1 = 2.0F;
+  if (t >= t1 && t < t1 + kSeatT * kSeats) {
+    int k = static_cast<int>((t - t1) / kSeatT);
+    if (k != viewsSeat) {
+      viewsLeaveSeat();
+      viewsSeat = k;
+      printf("VIEWS seat %d t=%.1f\n", k + 1, t);
+      switch (k) {
+        case 0:
+          inCar = true;
+          camYaw = carYaw;
+          break;
+        case 1: enterLoader(); break;
+        case 2: enterExcav(); break;
+        case 3: enterDozer(); break;
+        case 4: enterAdt(); break;
+        case 5:
+          enterSkid();
+          say("PARK, ARMS DOWN, EMPTY TO SWAP");
+          break;
+        case 6: enterGrader(); break;
+        default:
+          enterCrane();
+          say("HOOK OVER THE CRATE FIRST");
+          break;
+      }
+    }
+    return;
+  }
+  // 2. On foot, camera rings: grader + crane at 14 / 26 / 42 units, then
+  //    the whole fleet at 30 and 55.
+  const float t2 = t1 + kSeatT * kSeats;
+  if (t >= t2 && t < t2 + kRingT * kRings) {
+    if (viewsSeat >= 0) {
+      viewsLeaveSeat();
+      viewsSeat = -1;
+      playerPos = Vec4(4.0F, 0.0F, -18.0F);
+      playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
+    }
+    int r = static_cast<int>((t - t2) / kRingT);
+    float u = (t - t2) / kRingT - static_cast<float>(r);
+    static const float cx[kRings] = {17.5F, 17.5F, 17.5F, 27.0F, 27.0F};
+    static const float cz[kRings] = {-28.0F, -28.0F, -28.0F, -14.0F, -14.0F};
+    static const float rad[kRings] = {14.0F, 26.0F, 42.0F, 30.0F, 55.0F};
+    static const float hgt[kRings] = {6.0F, 8.0F, 10.0F, 9.0F, 14.0F};
+    if (r != viewsRing) {
+      viewsRing = r;
+      printf("VIEWS ring %d t=%.1f centre (%.1f,%.1f) radius %.0f\n", r + 1, t, cx[r], cz[r], rad[r]);
+    }
+    float a = u * 6.2831853F;
+    float gy = Terrain::heightAt(cx[r], cz[r]);
+    viewsCamLook = Vec4(cx[r], gy + 1.5F, cz[r]);
+    viewsCamPos = Vec4(cx[r] + sinf(a) * rad[r], 0.0F, cz[r] + cosf(a) * rad[r]);
+    float ch = Terrain::heightAt(viewsCamPos.x, viewsCamPos.z);
+    viewsCamPos.y = fmaxf(gy + hgt[r], ch + 2.0F);
+    viewsCam = true;
+    camPos = viewsCamPos;
+    camLook = viewsCamLook;
+    return;
+  }
+  // 3. Deep dozer dig: blade fully down, shanks down, forward and back over
+  //    the same lane, a little steer on alternate passes.
+  const float t3 = t2 + kRingT * kRings;
+  if (t >= t3 && t < t3 + kPassT * kPasses) {
+    if (!inDozer) {
+      enterDozer();
+      viewsDigX = dozer.x;
+      viewsDigZ = dozer.z;
+      viewsSpikeScan("before");
+    }
+    int p = static_cast<int>((t - t3) / kPassT);
+    float u = (t - t3) / kPassT - static_cast<float>(p);
+    if (p != viewsPass) {
+      if (viewsPass >= 0) {
+        char tag[16];
+        snprintf(tag, sizeof(tag), "pass%d", viewsPass + 1);
+        viewsSpikeScan(tag);
+      }
+      viewsPass = p;
+    }
+    viewsDozerOn = true;
+    // Forward to 12 m past the start, back to the start, again and again.
+    float goal = (p & 1) ? viewsDigZ : viewsDigZ + 12.0F * kVU;
+    float v = (goal - dozer.z) * 0.6F;
+    v = fmaxf(-1.0F, fminf(1.0F, v));
+    if (u > 0.92F) v = 0.0F;
+    viewsDozerIn.trackL = v;
+    viewsDozerIn.trackR = v;
+    viewsDozerIn.lift = -1.0F;
+    viewsDozerIn.tilt = 0.0F;
+    viewsDozerIn.ripper = -1.0F;
+    return;
+  }
+  // 4. Look at the dig from around it.
+  const float t4 = t3 + kPassT * kPasses;
+  if (viewsDozerOn) {
+    viewsDozerOn = false;
+    viewsSpikeScan("final");
+    viewsLeaveSeat();
+    printf("VIEWS dig views t=%.1f\n", t);
+  }
+  if (t < t4 + 16.0F) {
+    float u = (t - t4) / 16.0F;
+    float a = u * 6.2831853F;
+    float cx = viewsDigX, cz = viewsDigZ + 6.0F * kVU;
+    float gy = Terrain::heightAt(cx, cz);
+    viewsCamLook = Vec4(cx, gy, cz);
+    viewsCamPos = Vec4(cx + sinf(a) * 16.0F, gy + 9.0F, cz + cosf(a) * 16.0F);
+    camPos = viewsCamPos;
+    camLook = viewsCamLook;
+    viewsCam = true;
+    return;
+  }
+  if (!viewsDone) {
+    viewsDone = true;
+    printf("VIEWS DONE t=%.1f\n", t);
+  }
+}
+#endif
+
+}  // namespace Racer
