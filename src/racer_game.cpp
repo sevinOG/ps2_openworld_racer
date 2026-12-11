@@ -4112,11 +4112,44 @@ constexpr float kInkPitch = 10.0F; // px per text row
 constexpr float kInkPad = 6.0F;    // panel padding
 
 void inkText(const char* s, float x, float y, const Color& c) {
+  // Each glyph as horizontal or vertical runs, whichever takes fewer
+  // strokes (the screen batch holds 2048 before it has to send early).
   for (int i = 0; s[i] != '\0'; i++) {
     if (s[i] == ' ') continue;
     unsigned char rows[7];
     glyphRows(s[i], rows);
     float gx = x + kInkAdv * static_cast<float>(i);
+    int nh = 0, nv = 0;
+    for (int row = 0; row < 7; row++) {
+      unsigned char b = rows[row];
+      nh += __builtin_popcount(static_cast<unsigned>(b & ~(b >> 1)) & 0x1Fu);
+    }
+    for (int col = 0; col < 5; col++) {
+      bool prev = false;
+      for (int row = 0; row < 7; row++) {
+        bool on = (rows[row] & static_cast<unsigned char>(0x10 >> col)) != 0;
+        if (on && !prev) nv++;
+        prev = on;
+      }
+    }
+    if (nv < nh) {
+      for (int col = 0; col < 5; col++) {
+        const unsigned char m = static_cast<unsigned char>(0x10 >> col);
+        int row = 0;
+        while (row < 7) {
+          if ((rows[row] & m) == 0) {
+            row++;
+            continue;
+          }
+          int end = row;
+          while (end < 7 && (rows[end] & m) != 0) end++;
+          float xx = gx + static_cast<float>(col);
+          Lines::pushScreen(xx, y + static_cast<float>(row), xx, y + static_cast<float>(end), c);
+          row = end;
+        }
+      }
+      continue;
+    }
     for (int row = 0; row < 7; row++) {
       unsigned char bits = rows[row];
       int col = 0;
@@ -4138,13 +4171,15 @@ void inkText(const char* s, float x, float y, const Color& c) {
 // Rounded panel, filled a scanline at a time, with a thin cream edge.
 void inkPanel(float x, float y, float w, float h, const Color& fill, const Color& edge) {
   const float r = 5.0F;
-  int rows = static_cast<int>(h);
-  for (int i = 0; i <= rows; i++) {
+  // Rounded ends a scanline at a time, the middle as one sprite.
+  for (int i = 0; i < 5; i++) {
     float fi = static_cast<float>(i);
-    float dy = fi < r ? r - fi : (fi > h - r ? fi - (h - r) : 0.0F);
-    float inset = dy > 0.0F ? r - sqrtf(r * r - dy * dy) : 0.0F;
+    float dy = r - fi;
+    float inset = r - sqrtf(r * r - dy * dy);
     Lines::pushScreen(x + inset, y + fi, x + w - inset, y + fi, fill);
+    Lines::pushScreen(x + inset, y + h - fi, x + w - inset, y + h - fi, fill);
   }
+  Lines::pushScreenRect(x, y + r, x + w, y + h - r + 1.0F, fill);
   Lines::pushScreen(x + r, y, x + w - r, y, edge);
   Lines::pushScreen(x + r, y + h, x + w - r, y + h, edge);
   Lines::pushScreen(x, y + r, x, y + h - r, edge);

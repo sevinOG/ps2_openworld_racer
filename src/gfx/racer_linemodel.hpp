@@ -28,6 +28,9 @@ void push(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Color& c);
 
 // Pixels, origin top-left, y down. Emitted after the z-tested world lines.
 void pushScreen(float x0, float y0, float x1, float y1, const Tyra::Color& c);
+// A filled screen rectangle (GS sprite), drawn before every pushScreen line
+// of the same batch, so it can back a panel of text.
+void pushScreenRect(float x0, float y0, float x1, float y1, const Tyra::Color& c);
 
 // Later push() calls are in this part's local space until endPart().
 // Each segment is transformed by that matrix, then by the view-projection.

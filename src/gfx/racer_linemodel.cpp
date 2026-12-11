@@ -49,6 +49,11 @@ Seg segs[kMaxSeg];
 int nSeg = 0;
 Pix pix[kMaxScreen];
 int nPix = 0;
+// M14: screen rectangles (GS sprites), drawn before the screen lines so a
+// panel fill sits under its text. One sprite replaces a scanline per row.
+constexpr int kMaxRect = 64;
+Pix rects[kMaxRect];
+int nRect = 0;
 Tyra::M4x4 parts[kMaxParts];
 int nParts = 0;
 int curPart = 0;
@@ -190,7 +195,7 @@ unsigned payloadQw = 0;
 
 u64* at(unsigned qw) { return reinterpret_cast<u64*>(payload + qw * 16); }
 
-void writeHeader(unsigned qw, bool depth, u64** nloopAt) {
+void writeHeader(unsigned qw, bool depth, u64** nloopAt, bool sprite = false) {
   u64* p = at(qw);
   p[0] = GIF_SET_TAG(2, 0, 0, 0, GIF_FLG_PACKED, 1);
   p[1] = GIF_REG_AD;
@@ -201,7 +206,7 @@ void writeHeader(unsigned qw, bool depth, u64** nloopAt) {
     p[2] = GS_SET_TEST(0, 0, 0, 0, 0, 0, DRAW_ENABLE, ZTEST_METHOD_ALLPASS);
   }
   p[3] = GS_REG_TEST;
-  p[4] = GS_SET_PRIM(PRIM_LINE, PRIM_SHADE_FLAT, DRAW_DISABLE, DRAW_DISABLE, DRAW_DISABLE,
+  p[4] = GS_SET_PRIM(sprite ? PRIM_SPRITE : PRIM_LINE, PRIM_SHADE_FLAT, DRAW_DISABLE, DRAW_DISABLE, DRAW_DISABLE,
                      DRAW_ENABLE, PRIM_MAP_ST, 0, PRIM_UNFIXED);
   p[5] = GS_REG_PRIM;
   p[6] = GIF_SET_TAG(0, 1, 0, 0, GIF_FLG_REGLIST, 3);
@@ -244,7 +249,7 @@ int packClass(bool depth, int kind) {
   auto open = [&]() {
     chunkQw = payloadQw;
     if (chunkQw + 1024 > kPayloadQw) trap("payload", chunkQw + 1024, kPayloadQw);
-    writeHeader(chunkQw, depth, &nloopAt);
+    writeHeader(chunkQw, depth, &nloopAt, kind == 2);
     dst = at(chunkQw + 4);
     pending = 0;
   };
@@ -266,6 +271,30 @@ int packClass(bool depth, int kind) {
       u32 zb = static_cast<u32>(ftoi4(b.z)) + zBias;
       emitSeg(dst, packColor(segs[i].c), static_cast<u16>(ftoi4(a.x)), static_cast<u16>(ftoi4(a.y)),
               za, static_cast<u16>(ftoi4(b.x)), static_cast<u16>(ftoi4(b.y)), zb);
+      pending++;
+      written++;
+    }
+  } else if (kind == 2) {
+    float left = 2048.0F - scrW * 0.5F;
+    float top = 2048.0F - scrH * 0.5F;
+    for (int i = 0; i < nRect; i++) {
+      if (pending == 0) open();
+      if (pending == kLinesPerRef) {
+        close();
+        open();
+      }
+      u16 ax = static_cast<u16>(ftoi4(left + rects[i].x0));
+      u16 ay = static_cast<u16>(ftoi4(top + rects[i].y0));
+      u16 bx = static_cast<u16>(ftoi4(left + rects[i].x1));
+      u16 by = static_cast<u16>(ftoi4(top + rects[i].y1));
+      u64 col = packColor(rects[i].c);
+      // Same three registers as a line; the second copy is the same sprite.
+      *dst++ = col;
+      *dst++ = packXyz(ax, ay, 0);
+      *dst++ = packXyz(bx, by, 0);
+      *dst++ = col;
+      *dst++ = packXyz(ax, ay, 0);
+      *dst++ = packXyz(bx, by, 0);
       pending++;
       written++;
     }
@@ -488,6 +517,7 @@ void send(bool frameEnd, unsigned pushed) {
 #endif
   if (!vu && nSeg > 0) visible += packClass(depthOn, 0);
   else if (vu) visible += nSeg;
+  if (nRect > 0) visible += packClass(false, 2);
   if (nPix > 0) visible += packClass(false, 1);
 
   static packet2_t* tag = nullptr;
@@ -522,6 +552,7 @@ void send(bool frameEnd, unsigned pushed) {
   }
   nSeg = 0;
   nPix = 0;
+  nRect = 0;
 }
 
 }  // namespace
@@ -538,6 +569,7 @@ void begin(const Tyra::M4x4& viewProj, float zNear, float zFar, bool depth, unsi
   stats = st;
   nSeg = 0;
   nPix = 0;
+  nRect = 0;
   parts[0] = Tyra::M4x4::Identity;
   nParts = 1;
   curPart = 0;
@@ -558,6 +590,17 @@ void pushScreen(float x0, float y0, float x1, float y1, const Tyra::Color& c) {
   if (!begun) return;
   if (nPix >= kMaxScreen) send(false, static_cast<unsigned>(nSeg + nPix));
   Pix& s = pix[nPix++];
+  s.x0 = x0;
+  s.y0 = y0;
+  s.x1 = x1;
+  s.y1 = y1;
+  s.c = c;
+}
+
+void pushScreenRect(float x0, float y0, float x1, float y1, const Tyra::Color& c) {
+  if (!begun) return;
+  if (nRect >= kMaxRect) send(false, static_cast<unsigned>(nSeg + nPix + nRect));
+  Pix& s = rects[nRect++];
   s.x0 = x0;
   s.y0 = y0;
   s.x1 = x1;
