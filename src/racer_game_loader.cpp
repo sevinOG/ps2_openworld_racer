@@ -347,25 +347,52 @@ void RacerGame::drawLoader() {
     line(L.bucketPoint(-0.12F, -0.22F, x), L.bucketPoint(-0.12F, 0.32F, x), dark);
   }
 
-  // The load: a mound of snow inside the bucket, filling from the floor and
-  // heaping above the rim once it is past struck capacity.
+  // The load, in the bucket frame (bucketPoint applies lift and tilt).
+  // Every sample is inset from the shell taken from kProfile: above the
+  // floor, in front of the back wall, under the spill guard, short of the
+  // mouth, and inside the side plates. Past struck capacity a low crown
+  // sits in that opening. Dirt is the soil share of the load; the rest is snow.
   float f = L.fill();
   if (f > 0.01F) {
+    const float* lip = WheelLoader::kProfile[0];
+    const float* heel = WheelLoader::kProfile[1];
+    const float* backLo = WheelLoader::kProfile[2];
+    const float* backHi = WheelLoader::kProfile[3];
+    const float* spill = WheelLoader::kProfile[4];
+    const float kOff = 0.06F;
     float fs = f > 1.0F ? 1.0F : f;
-    float level = -0.42F + fs * 0.70F;
-    float heap = f > 0.55F ? (f - 0.55F) * 0.55F : 0.0F;
-    if (heap > 0.32F) heap = 0.32F;
-    // Front of the load where the level plane meets the side-plate edge
-    // (spill guard -> lip).
-    float tEdge = (level - (-0.42F)) / (0.36F + 0.42F);
-    float uFront = 1.05F + tEdge * (0.18F - 1.05F) - 0.04F;
-    float uBack = -0.08F;
-    if (uFront < uBack + 0.1F) uFront = uBack + 0.1F;
+    float wLo = lip[1] + kOff;
+    float wHi = backHi[1] - kOff;
+    float level = wLo + fs * (wHi - wLo - 0.10F);
+    float heap = f > 1.0F ? (f - 1.0F) * 0.40F : 0.0F;
+    if (heap > 0.10F) heap = 0.10F;
+    const float xIn = hw - 0.08F;
+    Color dirtC(150.0F, 110.0F, 70.0F);
+    const Color& lc = L.loadSoilG * 2 > L.loadG ? dirtC : snowC;
     auto surf = [&](float un, float xn) {
-      float u = uBack + (uFront - uBack) * un;
-      float bump = heap * (1.0F - (2.0F * un - 1.0F) * (2.0F * un - 1.0F)) *
-                   (1.0F - xn * xn);
-      return L.bucketPoint(u, level + bump, xn * (hw - 0.06F));
+      float peak = un < 0.70F ? un / 0.70F : (1.0F - un) / 0.30F;
+      if (peak < 0.0F) peak = 0.0F;
+      float w = level + heap * peak * (1.0F - xn * xn);
+      if (w > wHi) w = wHi;
+      if (w < wLo) w = wLo;
+      // Back: slant from the heel up to the low back, then the vertical wall.
+      float uWall = backLo[0];
+      if (w < backLo[1]) {
+        float dw = backLo[1] - heel[1];
+        float t = dw > 1.0e-4F ? (w - heel[1]) / dw : 0.0F;
+        if (t < 0.0F) t = 0.0F;
+        if (t > 1.0F) t = 1.0F;
+        uWall = heel[0] + t * (backLo[0] - heel[0]);
+      }
+      float u0 = uWall + kOff;
+      // Mouth: lip up to the spill guard, pulled back inside the edge.
+      float dwm = spill[1] - lip[1];
+      float tm = dwm > 1.0e-4F ? (w - lip[1]) / dwm : 0.0F;
+      if (tm < 0.0F) tm = 0.0F;
+      if (tm > 1.0F) tm = 1.0F;
+      float u1 = lip[0] + tm * (spill[0] - lip[0]) - kOff;
+      if (u1 < u0) u1 = u0;
+      return L.bucketPoint(u0 + (u1 - u0) * un, w, xn * xIn);
     };
     const int nu = 5;
     const int nx = 8;
@@ -374,15 +401,15 @@ void RacerGame::drawLoader() {
       for (int b = 0; b < nx; b++) {
         float x0 = -1.0F + 2.0F * static_cast<float>(b) / static_cast<float>(nx);
         float x1 = -1.0F + 2.0F * static_cast<float>(b + 1) / static_cast<float>(nx);
-        line(surf(un, x0), surf(un, x1), snowC);
+        line(surf(un, x0), surf(un, x1), lc);
       }
     }
     for (int b = 0; b <= 4; b++) {
       float xn = -1.0F + 2.0F * static_cast<float>(b) / 4.0F;
       for (int a = 0; a < nu; a++) {
-        float u0 = static_cast<float>(a) / static_cast<float>(nu);
-        float u1 = static_cast<float>(a + 1) / static_cast<float>(nu);
-        line(surf(u0, xn), surf(u1, xn), snowC);
+        float u0n = static_cast<float>(a) / static_cast<float>(nu);
+        float u1n = static_cast<float>(a + 1) / static_cast<float>(nu);
+        line(surf(u0n, xn), surf(u1n, xn), lc);
       }
     }
   }

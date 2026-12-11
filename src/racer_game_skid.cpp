@@ -235,12 +235,20 @@ void RacerGame::drawSkid() {
     line(BP(4, -hw), BP(4, hw), yellow);
     float f = D.fill();
     if (f > 0.01F) {
-      float hgt = clampS(f, 0.0F, 1.2F) * 0.55F;
+      // Bucket-local, rotated by the same curl as the side plates, and
+      // inset from the lip, the floor and the sides.
+      float fs = f > 1.0F ? 1.0F : f;
+      float hgt = 0.05F + fs * 0.34F;
       const Color& lc = D.loadG[2] > D.loadG[1] ? rubC : (D.loadG[1] > D.loadG[0] / 4 ? dirtC : snowC);
+      auto BL = [&](float a, float b, float r) {
+        return TP(pf + a * cc - b * sc, pu + a * sc + b * cc, r);
+      };
       for (int k = 0; k <= 4; k++) {
-        float r = -hw + 0.1F + (2.0F * hw - 0.2F) * static_cast<float>(k) / 4.0F;
-        line(BP(1, r), TP(pf + 0.35F, pu + hgt, r), lc);
-        line(TP(pf + 0.35F, pu + hgt, r), BP(0, r), lc);
+        float r = -hw + 0.12F + (2.0F * hw - 0.24F) * static_cast<float>(k) / 4.0F;
+        float crown = hgt * (1.0F - 0.15F * fabsf(r) / hw);
+        // Inside prof: above the floor, short of the lip, under the mouth.
+        line(BL(0.34F, 0.06F, r), BL(0.48F, crown, r), lc);
+        line(BL(0.48F, crown, r), BL(0.66F, 0.07F, r), lc);
       }
     }
   } else {
