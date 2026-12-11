@@ -618,7 +618,7 @@ void Grader::settle() {
     if (cr < 1000u) cr = 1000u;
     int band = static_cast<int>(static_cast<float>(relaxBand) * 300000.0F / static_cast<float>(cr));
     if (band > relaxBand + 1 + relaxBand / 4) band = relaxBand + 1 + relaxBand / 4;  // grow slowly, shrink at once
-    int maxBand = 300 / (w > 1 ? w : 1);  // a band that moves every cell must stay near 5 ms (was 600: a 9 ms peak in the wing plow)
+    int maxBand = 150 / (w > 1 ? w : 1);  // a band that moves every cell must stay under ~6 ms (300 gave a 12.6 ms wing-plow peak once M14 slump moved trimmed deposits too)
     relaxBand = band < 1 ? 1 : (band > maxBand ? maxBand : band);
     if (relaxBand < 1) relaxBand = 1;
   }
