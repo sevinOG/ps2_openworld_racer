@@ -162,7 +162,7 @@ void RacerGame::drawGrader() {
   // a frame (they cost the busy test scenes about half a millisecond).
   {
     const float cdx = grader.origin.x - camPos.x, cdz = grader.origin.z - camPos.z;
-    if (!inGrader && cdx * cdx + cdz * cdz > 70.0F * 70.0F) return;
+    if (!inGrader && cdx * cdx + cdz * cdz > 20.0F * 20.0F) return;
   }
   const Grader& D = grader;
   Color yellow(240.0F, 190.0F, 30.0F);

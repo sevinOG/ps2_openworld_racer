@@ -217,7 +217,7 @@ void RacerGame::drawCrane() {
   // a frame (they cost the busy test scenes about half a millisecond).
   {
     const float cdx = crane.origin.x - camPos.x, cdz = crane.origin.z - camPos.z;
-    if (!inCrane && cdx * cdx + cdz * cdz > 70.0F * 70.0F) return;
+    if (!inCrane && cdx * cdx + cdz * cdz > 20.0F * 20.0F) return;
   }
   const CraneTruck& D = crane;
   Color yellow(240.0F, 190.0F, 30.0F);
