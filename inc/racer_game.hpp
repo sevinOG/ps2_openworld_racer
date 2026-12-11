@@ -136,6 +136,9 @@ class RacerGame : public Tyra::Game {
   float glitchClock = 0.0F;
   unsigned int lastFrameCycles = 0;
   bool frameCyclesValid = false;
+  float simAcc = 0.0F;  // F1: sim time owed, seconds
+  void serviceTerrain();
+  bool simWasBehind = false;  // F1: last frame owed more than its fields
   float deny = 0.0F;
   float helpHold = 0.0F;
   bool helpVisible = true;
@@ -535,6 +538,7 @@ class RacerGame : public Tyra::Game {
   void testBuildUndercut();
   void testBuildUndercutCam();
   void testScoopReport(const char* tag);
+  void testHashReport(const char* tag);
   void testScoopNoteFrame(unsigned int frameCycles, unsigned int cpuCycles);
 #endif
   void ink(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Color& c);

@@ -13,6 +13,7 @@
 #include <math.h>
 #include <new>
 #include <stdio.h>
+#include <string.h>
 #if defined(RACER_TEST_TRACE) || defined(RACER_TEST_FP) || \
     defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER)
 #include <stdio.h>
@@ -4208,6 +4209,32 @@ void RacerGame::drawHelp(float dt) {
   (void)dt;
 }
 
+// Terrain streaming: finish the chunk being filled, bring back evicted
+// edits near whoever is active. Once per presented frame.
+void RacerGame::serviceTerrain() {
+  const Vec4& f = inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
+  TCOST(0);
+  Terrain::service(f.x, f.z, 10.0F);
+  TCOST(2);
+}
+
+#ifdef RACER_LOADER_TEST
+// F1: terrain + active machine state, printed beside every MASS line. The
+// report frame is already excluded from the frame timing.
+void RacerGame::testHashReport(const char* tag) {
+  const Vec4& f = inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : playerPos)));
+  unsigned int m = 2166136261u;
+  float v[4] = {f.x, f.y, f.z, loader.lift};
+  for (int i = 0; i < 4; i++) {
+    unsigned int b;
+    memcpy(&b, &v[i], 4);
+    m = (m ^ b) * 16777619u;
+  }
+  printf("HASH %s t=%.2f terrain=%08x machine=%08x x=%.4f z=%.4f oil=%.3f\n", tag, scoopClock,
+         Terrain::stateHash(), m, f.x, f.z, loader.hyd.state().oilC);
+}
+#endif
+
 void RacerGame::loop() {
   // First local. The EE stack grows down, so this word is above the rest of
   // the frame. Checked when endFrame returns; logged once if it changed.
@@ -4238,6 +4265,7 @@ void RacerGame::loop() {
   testCostStamp = nowCycles;
 #endif
   float dt = 1.0F / kFieldHz;
+  bool dtSnapped = true;  // F1: dt is a whole number of fields
   if (frameCyclesValid) {
     float raw = static_cast<float>(nowCycles - lastFrameCycles) / kEeHz;
     float fields = floorf(raw * kFieldHz + 0.5F);
@@ -4245,6 +4273,7 @@ void RacerGame::loop() {
       dt = fields / kFieldHz;
     } else {
       dt = raw;
+      dtSnapped = false;
     }
     if (dt < 1.0F / 120.0F) dt = 1.0F / 120.0F;
     if (dt > 1.0F / 15.0F) dt = 1.0F / 15.0F;
@@ -4284,68 +4313,116 @@ void RacerGame::loop() {
     summonLoader();
   }
 #endif
-  if (inCar) {
-    PROF_LAP(ProfUpdate);
-    updateInCar(dt);
-    PROF_LAP(ProfPhysics);
-  } else if (inLoader) {
-    PROF_LAP(ProfUpdate);
-    TCOST(0);
-    updateInLoader(dt);
-    TCOST(1);
-    PROF_LAP(ProfPhysics);
-  } else if (inExcav) {
-    PROF_LAP(ProfUpdate);
-    TCOST(0);
-    updateInExcav(dt);
-    TCOST(1);
-    PROF_LAP(ProfPhysics);
-  } else if (inDozer) {
-    PROF_LAP(ProfUpdate);
-    TCOST(0);
-    updateInDozer(dt);
-    TCOST(1);
-    PROF_LAP(ProfPhysics);
-  } else if (inSkid) {
-    PROF_LAP(ProfUpdate);
-    TCOST(0);
-    updateInSkid(dt);
-    TCOST(1);
-    PROF_LAP(ProfPhysics);
-  } else if (inAdt) {
-    PROF_LAP(ProfUpdate);
-    TCOST(0);
-    updateInAdt(dt);
-    TCOST(1);
-    PROF_LAP(ProfPhysics);
-  } else if (!atBench) {
-    updateOnFoot(dt);
-  }
-#ifdef RACER_TEST_DEPOT
-  if (atBench) {
-    LoaderInput idle{};
-    testLoaderInput(dt, &idle);
-  }
+#ifdef RACER_VARIABLE_DT
+  // Fallback: one sim step of the frame's dt (pre-F1 behaviour).
+  int simSteps = 1;
+  const float h = dt;
+#else
+  // F1: the sim steps at a fixed field rate from an accumulator. dt is
+  // snapped to whole fields, so a 2-field frame is exactly two steps and a
+  // 1-field frame is one step of the same h as before (bit-identical).
+#ifdef RACER_CAP_FIELDS
+  const int simExpect = RACER_CAP_FIELDS;
+#else
+  const int simExpect = 1;
 #endif
-  if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid) updateCraft(dt);
-  // Terrain streaming: finish the chunk being filled, bring back evicted
-  // edits near whoever is active.
-  {
-    const Vec4& f = inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
-    TCOST(0);
-    Terrain::service(f.x, f.z, 10.0F);
+  simAcc += dt;
+  int simSteps = static_cast<int>(simAcc * kFieldHz + 0.25F);
+  float h = 1.0F / kFieldHz;
+  const bool simBehind = simSteps > simExpect;
+  if (!dtSnapped) {
+    // An off-field frame (boot, a load hitch) is one step of its own dt,
+    // as before F1, so it leaves no fraction of a field owed: the sim
+    // never runs a sub-field behind what is drawn.
+    h = dt;
+    simSteps = 1;
+    simAcc = 0.0F;
+  } else if (simBehind && simWasBehind) {
+    // Spiral guard: the frame that caught up overran too. Catching up
+    // again would double the machine work every frame from here, so take
+    // the usual number of steps, stretched over the time owed (the pre-F1
+    // variable step), until a frame fits again.
+    h = simAcc / static_cast<float>(simExpect);
+    if (h > 4.0F / kFieldHz) h = 4.0F / kFieldHz;
+    simSteps = simExpect;
+    simAcc = 0.0F;
+  } else if (simSteps > 4) {
+    simSteps = 4;
+    simAcc = 0.0F;  // a long stall drops time instead of spiralling
+  } else {
+    simAcc -= static_cast<float>(simSteps) / kFieldHz;
+    if (simAcc < 0.0F) simAcc = 0.0F;
+  }
+  simWasBehind = simBehind;
+#endif
+  for (int simK = 0; simK < simSteps; simK++) {
+    // Slump (relax) only on the first step of a presented frame.
+    Terrain::gSimRelax = simK == 0;
+    if (inCar) {
+      PROF_LAP(ProfUpdate);
+      updateInCar(h);
+      PROF_LAP(ProfPhysics);
+    } else if (inLoader) {
+      PROF_LAP(ProfUpdate);
+      TCOST(0);
+      updateInLoader(h);
+      TCOST(1);
+      PROF_LAP(ProfPhysics);
+    } else if (inExcav) {
+      PROF_LAP(ProfUpdate);
+      TCOST(0);
+      updateInExcav(h);
+      TCOST(1);
+      PROF_LAP(ProfPhysics);
+    } else if (inDozer) {
+      PROF_LAP(ProfUpdate);
+      TCOST(0);
+      updateInDozer(h);
+      TCOST(1);
+      PROF_LAP(ProfPhysics);
+    } else if (inSkid) {
+      PROF_LAP(ProfUpdate);
+      TCOST(0);
+      updateInSkid(h);
+      TCOST(1);
+      PROF_LAP(ProfPhysics);
+    } else if (inAdt) {
+      PROF_LAP(ProfUpdate);
+      TCOST(0);
+      updateInAdt(h);
+      TCOST(1);
+      PROF_LAP(ProfPhysics);
+    } else if (!atBench) {
+      updateOnFoot(h);
+    }
+#ifdef RACER_TEST_DEPOT
+    if (atBench) {
+      LoaderInput idle{};
+      testLoaderInput(h, &idle);
+    }
+#endif
+    if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid) updateCraft(h);
+    // Streaming runs once per presented frame, after the last machine step
+    // (the same order as before F1 for a one-step frame).
+    if (simK == simSteps - 1) serviceTerrain();
     Terrain::updateFalling(1.0F / 60.0F);
-    TCOST(2);
+#ifdef RACER_VARIABLE_DT
+    {
+      int steps = static_cast<int>(dt * kFieldHz + 0.5F);
+      if (steps < 1) steps = 1;
+      if (steps > 4) steps = 4;
+      float hc = dt / static_cast<float>(steps);
+      for (int k = 0; k < steps; k++) updateCubes(hc);
+    }
+#else
+    // Cubes step at the fixed sim rate so stacks settle the same at any
+    // frame rate.
+    updateCubes(h);
+#endif
   }
+  Terrain::gSimRelax = true;
+  if (simSteps == 0) serviceTerrain();
   PROF_LAP(ProfUpdate);
-  // Cubes step at a fixed 60 Hz so stacks settle the same at any frame rate.
-  {
-    int steps = static_cast<int>(dt * kFieldHz + 0.5F);
-    if (steps < 1) steps = 1;
-    if (steps > 4) steps = 4;
-    float h = dt / static_cast<float>(steps);
-    for (int k = 0; k < steps; k++) updateCubes(h);
-  }
   PROF_LAP(ProfPhysics);
   updateCamera(dt);
 #ifdef RACER_TEST_CAR

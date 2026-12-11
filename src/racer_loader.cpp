@@ -748,7 +748,7 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   }
   costCyc[3] = 0;
   relaxHeavy = false;
-  if (relaxFrames <= 0) return;
+  if (relaxFrames <= 0 || !Terrain::simRelaxAllowed()) return;
   // A pass that cost over 1 ms (a whole face slumping) gets the next frame
   // off, so the slump runs at half rate instead of missing frames; the
   // ground's span-detail rebuild waits for that off frame too.

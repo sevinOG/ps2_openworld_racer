@@ -401,6 +401,7 @@ void RacerGame::testDozerSetup() {
 }
 
 void RacerGame::testDozerReport(const char* tag, bool books) {
+  testHashReport(tag);
   testSkipNext = true;
   const Dozer& D = dozer;
   long long now = Terrain::snowMassNowG();

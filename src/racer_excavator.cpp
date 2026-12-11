@@ -563,7 +563,7 @@ void Excavator::update(float dt, const ExcavatorInput& in) {
   }
   costCyc[3] = 0;
   relaxHeavy = false;
-  if (relaxFrames <= 0) return;
+  if (relaxFrames <= 0 || !Terrain::simRelaxAllowed()) return;
   relaxFrames--;
   t0 = cyc();
   // The settling box is swept a band of rows per frame (the band sized to

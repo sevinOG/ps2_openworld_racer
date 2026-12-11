@@ -331,6 +331,7 @@ SkTest sk;
 }  // namespace
 
 void RacerGame::testSkidReport(const char* tag) {
+  testHashReport(tag);
   testSkipNext = true;
   const SkidSteer& D = skid;
   long long now = Terrain::snowMassNowG();

@@ -567,6 +567,7 @@ void RacerGame::drawTerrainEdits() {
 // dent is in view, hold, then tip it out (early dump, plan M2) and hold.
 // Masses and frame times go to the EE console.
 void RacerGame::testScoopReport(const char* tag) {
+  testHashReport(tag);
   testSkipNext = true;  // this frame does test-only scans and printing
   long long now = Terrain::snowMassNowG();
   long long base = Terrain::snowMassBaseG();

@@ -135,6 +135,14 @@ int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG);
 // (x0, z0, x1, z1), if given, gets the cells that gave material away.
 int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box = nullptr);
 
+// F1: the sim steps at a fixed field rate, possibly several steps in one
+// presented frame. Machines run their slump pass only on the first step of
+// a frame (two relax passes on a 2-field frame would blow the budget).
+extern bool gSimRelax;
+inline bool simRelaxAllowed() { return gSimRelax; }
+// F1: order-independent hash of every live chunk's columns (test reports).
+unsigned int stateHash();
+
 // Cave-ins (plan M4): roofs (spans above a gap) further than
 // kMaxOverhangCells from a solid column that carries them fall onto the floor
 // below, mass exact; relax() then slumps the debris. Returns cells collapsed.

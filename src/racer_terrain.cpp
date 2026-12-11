@@ -1818,5 +1818,43 @@ bool loadEdits(const void* buf, int bytes) {
   return true;
 }
 
+bool gSimRelax = true;
+
+unsigned int stateHash() {
+  // Per chunk FNV-1a over its coords and every span's fields; chunks are
+  // summed so pool order does not matter.
+  unsigned int sum = 0;
+  for (int i = 0; i < gSlots; i++) {
+    const Chunk& ch = gPool[i];
+    if (!ch.live) continue;
+    unsigned int h = 2166136261u;
+    auto mix = [&h](unsigned int v) {
+      for (int b = 0; b < 4; b++) {
+        h ^= (v >> (b * 8)) & 0xFFu;
+        h *= 16777619u;
+      }
+    };
+    mix(static_cast<unsigned int>(ch.cx));
+    mix(static_cast<unsigned int>(ch.cz));
+    for (int c = 0; c < kCols; c++) {
+      const Column& col = ch.col[c];
+      mix(col.n);
+      for (int k = 0; k < col.n; k++) {
+        const Span& sp = col.s[k];
+        unsigned int bits;
+        memcpy(&bits, &sp.bot, 4);
+        mix(bits);
+        memcpy(&bits, &sp.top, 4);
+        mix(bits);
+        mix(static_cast<unsigned int>(sp.massG));
+        mix(sp.dens | (static_cast<unsigned int>(sp.mat) << 16) |
+            (static_cast<unsigned int>(sp.flags) << 24));
+      }
+    }
+    sum += h;
+  }
+  return sum;
+}
+
 }  // namespace Terrain
 }  // namespace Racer

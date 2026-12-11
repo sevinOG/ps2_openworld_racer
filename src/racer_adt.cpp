@@ -275,7 +275,7 @@ void DumpTruck::update(float dt, const AdtInput& in) {
   tail = bedPoint(kTailZ, kFloorY, 0.0F);
   // Don't slump on the pour frame: Terrain::relax over a fresh tip is what
   // blew the 16.7 ms budget (17+ ms inside the vehicle update).
-  if (relaxFrames > 0 && dumpedThisFrameG == 0) {
+  if (relaxFrames > 0 && dumpedThisFrameG == 0 && Terrain::simRelaxAllowed()) {
     int box[4];
     int moved = Terrain::relax(relaxX - 10, relaxZ - 10, relaxX + 10, relaxZ + 10, 1, box);
     if (moved <= 0) relaxFrames = 0;

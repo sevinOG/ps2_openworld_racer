@@ -534,7 +534,7 @@ void Dozer::settle() {
     }
     ridgeRow = z1 + 1;
   }
-  if (relaxFrames > 0 && sValid) {
+  if (relaxFrames > 0 && sValid && Terrain::simRelaxAllowed()) {
     relaxFrames--;
     if (relaxRow < sBox[1] || relaxRow > sBox[3]) relaxRow = sBox[1];
     int bz1 = relaxRow + relaxBand - 1;

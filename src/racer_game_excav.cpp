@@ -449,6 +449,7 @@ long long RacerGame::exSoilBoxG() {
 }
 
 void RacerGame::testExcavReport(const char* tag, bool books) {
+  testHashReport(tag);
   testSkipNext = true;
   long long now = Terrain::snowMassNowG();
   long long base = Terrain::snowMassBaseG();
