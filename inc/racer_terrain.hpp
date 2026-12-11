@@ -115,6 +115,10 @@ int carveAbove(int ix, int iz, float cutY, unsigned char mat, int maxG,
 // is the density it arrives at; 0 means loose (the material's as-placed
 // density). Volumes add; a span denser than 1.3x loose counts as packed.
 int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 0);
+// M14: deposit for material a machine sheds (blade spill, dumps): also no
+// more than 0.30 m above the cell's lowest neighbour, so strips build
+// mounds, not slabs with vertical sides. Returns grams placed.
+int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 0);
 // Remove material of `mat` lying between y0 and y1 (an excavator bucket's
 // band): the top of a span lowers, the bottom of a span rises (leaving a
 // roof over a gap), or a span is split around the band. At most `maxG`

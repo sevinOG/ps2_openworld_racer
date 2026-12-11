@@ -322,7 +322,7 @@ void Dozer::drive(float dt, const DozerInput& in) {
 
 // Spread `g` grams of `mat` over the cells of a strip in the frame
 // (forward f0..f1, lateral lat0..lat1 metres) at the load's density.
-void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat1, int* placed) {
+void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile) {
   *placed = 0;
   if (g <= 0) return;
   const float st = Terrain::kCellM;
@@ -337,7 +337,9 @@ void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat
       int want = each + (i == 0 && j == 0 ? rest : 0) + carry;
       if (want <= 0) continue;
       Vec4 p = trackPoint(f0 + st * (static_cast<float>(i) + 0.5F), 0.0F, lat0 + st * (static_cast<float>(j) + 0.5F));
-      int put = Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), kSlotMat[m], want, dens);
+      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+      int put = pile ? Terrain::depositPile(ix, iz, kSlotMat[m], want, dens)
+                     : Terrain::deposit(ix, iz, kSlotMat[m], want, dens);
       *placed += put;
       carry = want - put;
     }
@@ -399,8 +401,8 @@ void Dozer::spill(float dt, float movedM) {
     if (g <= 0) continue;
     int half = g / 2;
     int pl = 0, pr = 0;
-    depositStrip(m, half, kBladeF - 0.45F, kBladeF + 0.35F, -e - 0.85F, -e - 0.05F, &pl);
-    depositStrip(m, g - half, kBladeF - 0.45F, kBladeF + 0.35F, e + 0.05F, e + 0.85F, &pr);
+    depositStrip(m, half, kBladeF - 0.45F, kBladeF + 0.35F, -e - 0.85F, -e - 0.05F, &pl, true);
+    depositStrip(m, g - half, kBladeF - 0.45F, kBladeF + 0.35F, e + 0.05F, e + 0.85F, &pr, true);
     int put = pl + pr;
     loadG[m] -= put;
     loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);

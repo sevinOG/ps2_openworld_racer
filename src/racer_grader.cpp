@@ -313,7 +313,7 @@ void Grader::drive(float dt, const GraderInput& in) {
   wingP = clampf(0.30F * fWingN / kWingAreaM2 + 18.0e5F, 0.0F, kImpReliefPa);
 }
 
-void Grader::depositStrip(int m, int g, float f0, float f1, float lat0, float lat1, int* placed) {
+void Grader::depositStrip(int m, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile) {
   *placed = 0;
   if (g <= 0) return;
   const float st = Terrain::kCellM;
@@ -337,7 +337,9 @@ void Grader::depositStrip(int m, int g, float f0, float f1, float lat0, float la
       int want = each + (i == 0 && j == 0 ? rest : 0) + carry;
       if (want <= 0) continue;
       Vec4 p = trackPoint(f0 + st * (static_cast<float>(i) + 0.5F), 0.0F, lat0 + st * (static_cast<float>(j) + 0.5F));
-      int put = Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), kSlotMat[m], want, dens);
+      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+      int put = pile ? Terrain::depositPile(ix, iz, kSlotMat[m], want, dens)
+                     : Terrain::deposit(ix, iz, kSlotMat[m], want, dens);
       *placed += put;
       carry = want - put;
     }
@@ -423,12 +425,12 @@ void Grader::shed(float movedM) {
     if (angled) {
       float l0 = tr ? latEnd[1] + 0.05F : latEnd[0] - 0.85F;
       float l1 = tr ? latEnd[1] + 0.85F : latEnd[0] - 0.05F;
-      depositStrip(m, gs, fEnd[tr] - 0.45F, fEnd[tr] + 0.35F, l0, l1, &placed);
+      depositStrip(m, gs, fEnd[tr] - 0.45F, fEnd[tr] + 0.35F, l0, l1, &placed, true);
       castThisFrameG += placed;
     } else {
       int half = gs / 2, pl = 0, pr = 0;
-      depositStrip(m, half, fEnd[0] - 0.45F, fEnd[0] + 0.35F, latEnd[0] - 0.85F, latEnd[0] - 0.05F, &pl);
-      depositStrip(m, gs - half, fEnd[1] - 0.45F, fEnd[1] + 0.35F, latEnd[1] + 0.05F, latEnd[1] + 0.85F, &pr);
+      depositStrip(m, half, fEnd[0] - 0.45F, fEnd[0] + 0.35F, latEnd[0] - 0.85F, latEnd[0] - 0.05F, &pl, true);
+      depositStrip(m, gs - half, fEnd[1] - 0.45F, fEnd[1] + 0.35F, latEnd[1] + 0.05F, latEnd[1] + 0.85F, &pr, true);
       placed = pl + pr;
       spillThisFrameG += placed;
     }
@@ -500,7 +502,7 @@ void Grader::wingWork() {
     if (wingG[m] <= 0) continue;
     int placed = 0;
     // Beyond the outer end, a windrow.
-    depositStrip(m, wingG[m], kWingF - 1.4F - 0.45F, kWingF - 1.4F + 0.35F, kWingLat1 + 0.05F, kWingLat1 + 1.25F, &placed);
+    depositStrip(m, wingG[m], kWingF - 1.4F - 0.45F, kWingF - 1.4F + 0.35F, kWingLat1 + 0.05F, kWingLat1 + 1.25F, &placed, true);
     wingG[m] -= placed;
     wingPlacedG += placed;
     wingPlacedThisFrameG += placed;

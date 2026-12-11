@@ -728,11 +728,16 @@ int carveBand(int ix, int iz, float y0, float y1, unsigned char mat, int maxG, f
   if (snowCapG > 0) {
     // The lifted cap lands beside the cut. The neighbour was checked to have
     // room; if it still refuses, the cap goes back on this column.
-    if (deposit(snowCapX, snowCapZ, MatSnow, snowCapG, snowCapDens) <= 0) {
+    // M14: a partial placement keeps its grams; only the rest comes back
+    // (the rest used to vanish when the neighbour's cap trimmed it).
+    int capPut = deposit(snowCapX, snowCapZ, MatSnow, snowCapG, snowCapDens);
+    if (capPut < 0) capPut = 0;
+    int capRest = snowCapG - capPut;
+    if (capRest > 0) {
       Column* back = editColumn(ix, iz);
       if (back && back->n < kMaxSpans) {
         float base = columnTop(*back);
-        Span sp = {base, base, snowCapG, snowCapDens, MatSnow, 1};
+        Span sp = {base, base, capRest, snowCapDens, MatSnow, 1};
         refreshTop(&sp);
         back->s[back->n++] = sp;
         markDirty(ix, iz);
@@ -863,7 +868,7 @@ float depositCapRef(int ix, int iz) {
   return step < cap ? step : cap;
 }
 
-int trimToCap(Column* c, int ix, int iz, int placed) {
+int trimToCap(Column* c, int ix, int iz, int placed, unsigned char mat) {
   if (!c || c->n == 0 || placed <= 0) return placed;
 #ifndef RACER_SIM_REF
   // The cap is never below gen + kMaxStepM (neighMax >= gen, and the fill
@@ -878,25 +883,75 @@ int trimToCap(Column* c, int ix, int iz, int placed) {
   }
 #endif
   float cap = depositCap(ix, iz);
+  // M14: take back at most what this deposit placed. A column already over
+  // its cap (a neighbour was dug away since) keeps its own grams; trimming
+  // those destroyed mass.
   int removed = 0;
-  while (c->n > 0 && columnTop(*c) > cap + 0.0001F) {
+  while (c->n > 0 && columnTop(*c) > cap + 0.0001F && removed < placed) {
     Span& sp = c->s[c->n - 1];
+    // Only the material that arrived goes back (a different top span that
+    // rode up on it is not this deposit's to trim).
+    if (sp.mat != mat) break;
+    int budget = placed - removed;
+    int over;
     if (cap <= sp.bot) {
+      over = sp.massG;
+    } else {
+      int keep = massOf(cap - sp.bot, sp.dens);
+      if (keep < 0) keep = 0;
+      if (keep >= sp.massG) break;
+      over = sp.massG - keep;
+    }
+    if (over > budget) over = budget;
+    if (over >= sp.massG) {
       removed += sp.massG;
       c->n--;
       continue;
     }
-    int keep = massOf(cap - sp.bot, sp.dens);
-    if (keep < 0) keep = 0;
-    if (keep >= sp.massG) break;
-    removed += sp.massG - keep;
-    sp.massG = keep;
+    removed += over;
+    sp.massG -= over;
     refreshTop(&sp);
     break;
   }
   if (c->n > 0) c->s[c->n - 1].flags |= 1;
-  if (removed > placed) removed = placed;
   return placed - removed;
+}
+
+// M14 pile deposit for machines shedding material (blade spill, dumps):
+// no cell may stand more than kMaxWallM above its LOWEST neighbour. The
+// plain cap only looks at the highest neighbour, so a strip filled cell by
+// cell rose as a slab with vertical sides, up to 2.5 m: the thin brown fins
+// beside a deep dozer cut. Grams that do not fit are returned unplaced and
+// the caller carries them on (strips) or keeps them (blade, bucket).
+constexpr float kMaxWallM = 0.30F;
+int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
+  if (massG <= 0) return 0;
+  float top, mn = 1e30F;
+  static const int kOx[4] = {1, -1, 0, 0};
+  static const int kOz[4] = {0, 0, 1, -1};
+#ifndef RACER_SIM_REF
+  bool st;
+  top = topOrGen(ix, iz, &st);
+  for (int k = 0; k < 4; k++) {
+    float t = topOrGen(ix + kOx[k], iz + kOz[k], &st);
+    if (t < mn) mn = t;
+  }
+#else
+  Column c;
+  columnAt(ix, iz, &c);
+  top = c.n > 0 ? columnTop(c) : generator(cellCentre(ix), cellCentre(iz));
+  for (int k = 0; k < 4; k++) {
+    columnAt(ix + kOx[k], iz + kOz[k], &c);
+    float t = c.n > 0 ? columnTop(c) : generator(cellCentre(ix + kOx[k]), cellCentre(iz + kOz[k]));
+    if (t < mn) mn = t;
+  }
+#endif
+  float room = mn + kMaxWallM * kUnitsPerMetre - top;
+  if (room <= 0.0F) return 0;
+  unsigned short d = dens != 0 ? dens : kMaterials[mat].densityKgM3;
+  int fit = massOf(room, d);
+  if (fit < 1) return 0;
+  return deposit(ix, iz, mat, massG < fit ? massG : fit, dens);
 }
 
 int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
@@ -976,7 +1031,7 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
         c->s[j].flags |= 1;
       }
       markDirty(ix, iz);
-      return trimToCap(c, ix, iz, massG);
+      return trimToCap(c, ix, iz, massG, mat);
     }
     float base = columnTop(*c);
     unsigned char fl = static_cast<float>(dens) > packedAt ? 3 : 1;
@@ -985,7 +1040,7 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
     c->s[c->n++] = sp;
   }
   markDirty(ix, iz);
-  return trimToCap(c, ix, iz, massG);
+  return trimToCap(c, ix, iz, massG, mat);
 }
 
 int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
@@ -1052,7 +1107,12 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
           int g = massOf(moveT, top.dens);
           if (g > top.massG) g = top.massG;
           if (g <= 0) continue;
-          if (deposit(ix + kNx[k], iz + kNz[k], mat, g, top.dens) != g) continue;
+          // M14: a deposit the cap trims still keeps what it placed; take
+          // exactly that from this cell (it used to skip the take, so a
+          // trimmed slump made mass out of nothing).
+          int put = deposit(ix + kNx[k], iz + kNz[k], mat, g, top.dens);
+          if (put <= 0) continue;
+          g = put;
           top.massG -= g;
           movedG += g;
           a->pad[0] |= 1;
@@ -1588,10 +1648,14 @@ int moveSnow(int sx, int sz, int dx, int dz, float aboveY, int maxG) {
                                 : 0;
   int put = deposit(dx, dz, MatSnow, g, d);
   if (put == g) return g;
-  // Could not place it (pool or disc): give it back where it came from.
-  int back = deposit(sx, sz, MatSnow, g, d);
-  if (back != g) gLostG += g - back;
-  return 0;
+  if (put < 0) put = 0;
+  // Could not place all of it (pool, disc or cap): give the rest back where
+  // it came from. M14: only the rest; the placed part used to be given back
+  // as well, doubling it.
+  int rest = g - put;
+  int back = deposit(sx, sz, MatSnow, rest, d);
+  if (back != rest) gLostG += rest - back;
+  return put;
 }
 
 PileStats pileStats(float cx, float cz, int r) {

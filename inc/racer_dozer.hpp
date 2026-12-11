@@ -114,7 +114,7 @@ class Dozer {
   void drop(float dt);
   void ripCells();
   void settle();
-  void depositStrip(int mat, int g, float f0, float f1, float lat0, float lat1, int* placed);
+  void depositStrip(int mat, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile = false);
 };
 
 }  // namespace Racer
