@@ -213,6 +213,12 @@ void RacerGame::keepCraneOutOfNearClip() {
 }
 
 void RacerGame::drawCrane() {
+  // A parked machine far from the camera is not worth its few hundred lines
+  // a frame (they cost the busy test scenes about half a millisecond).
+  {
+    const float cdx = crane.origin.x - camPos.x, cdz = crane.origin.z - camPos.z;
+    if (!inCrane && cdx * cdx + cdz * cdz > 70.0F * 70.0F) return;
+  }
   const CraneTruck& D = crane;
   Color yellow(240.0F, 190.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);

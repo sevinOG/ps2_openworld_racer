@@ -158,6 +158,12 @@ void RacerGame::keepGraderOutOfNearClip() {
 }
 
 void RacerGame::drawGrader() {
+  // A parked machine far from the camera is not worth its few hundred lines
+  // a frame (they cost the busy test scenes about half a millisecond).
+  {
+    const float cdx = grader.origin.x - camPos.x, cdz = grader.origin.z - camPos.z;
+    if (!inGrader && cdx * cdx + cdz * cdz > 70.0F * 70.0F) return;
+  }
   const Grader& D = grader;
   Color yellow(240.0F, 190.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);
