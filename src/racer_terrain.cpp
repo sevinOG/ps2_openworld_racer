@@ -418,6 +418,47 @@ float generator(float x, float z) {
   return h;
 }
 
+#ifndef RACER_SIM_REF
+namespace {
+// F2: generator() is three sin/cos products and three expf. relax() reaches
+// it through every deposit's cap check (and through generated neighbours),
+// several times per moved cell. It is a pure function of the cell, so a
+// direct-mapped cache returns the identical float.
+constexpr int kGenCache = 4096;  // 48 KB
+struct GenEntry {
+  int ix, iz;
+  float h;
+};
+GenEntry gGen[kGenCache];
+bool gGenInit = false;
+
+float genCell(int ix, int iz) {
+  if (!gGenInit) {
+    for (int i = 0; i < kGenCache; i++) gGen[i].ix = 0x7FFFFFFF;
+    gGenInit = true;
+  }
+  unsigned int k = (static_cast<unsigned int>(ix) * 73856093u ^
+                    static_cast<unsigned int>(iz) * 19349663u) & (kGenCache - 1);
+  GenEntry& e = gGen[k];
+  if (e.ix != ix || e.iz != iz) {
+    e.ix = ix;
+    e.iz = iz;
+    e.h = generator(cellCentre(ix), cellCentre(iz));
+  }
+  return e.h;
+}
+
+// Top of a column without copying it: a stored column's top, or the
+// generated column's top, which buildColumn sets to the generator exactly.
+inline float topOrGen(int ix, int iz, bool* stored) {
+  Column* c = anyEdits() ? storedColumn(ix, iz) : nullptr;
+  *stored = c != nullptr;
+  if (c && c->n > 0) return columnTop(*c);
+  return genCell(ix, iz);
+}
+}  // namespace
+#endif
+
 void init() {
   memset(gHash, 0, sizeof(gHash));
   gLast = nullptr;
@@ -771,7 +812,41 @@ int undercut(int ix, int iz, float cutY, unsigned char mat, int maxG) {
 constexpr float kMaxFillM = 2.5F;
 constexpr float kMaxStepM = 0.80F;
 
+float depositCapRef(int ix, int iz);
+#ifdef RACER_SIM_CHECK
+int gChkN = 0, gChkBad = 0;
+inline void simCheck(bool ok) {
+  gChkN++;
+  if (!ok) gChkBad++;
+}
+#endif
+
 float depositCap(int ix, int iz) {
+#ifndef RACER_SIM_REF
+  {
+    float gen = genCell(ix, iz);
+    float cap = gen + kMaxFillM * kUnitsPerMetre;
+    float neighMax = gen;
+    static const int kOx[4] = {1, -1, 0, 0};
+    static const int kOz[4] = {0, 0, 1, -1};
+    for (int k = 0; k < 4; k++) {
+      bool st;
+      float top = topOrGen(ix + kOx[k], iz + kOz[k], &st);
+      if (top > neighMax) neighMax = top;
+    }
+    float step = neighMax + kMaxStepM * kUnitsPerMetre;
+    float r = step < cap ? step : cap;
+#ifdef RACER_SIM_CHECK
+    float ref = depositCapRef(ix, iz);
+    simCheck(memcmp(&r, &ref, 4) == 0);
+#endif
+    return r;
+  }
+#endif
+  return depositCapRef(ix, iz);
+}
+
+float depositCapRef(int ix, int iz) {
   float gen = generator(cellCentre(ix), cellCentre(iz));
   float cap = gen + kMaxFillM * kUnitsPerMetre;
   float neighMax = gen;
@@ -790,6 +865,18 @@ float depositCap(int ix, int iz) {
 
 int trimToCap(Column* c, int ix, int iz, int placed) {
   if (!c || c->n == 0 || placed <= 0) return placed;
+#ifndef RACER_SIM_REF
+  // The cap is never below gen + kMaxStepM (neighMax >= gen, and the fill
+  // cap is higher still), so a top under that cannot be trimmed and the
+  // four neighbour reads are skipped. Same float ops as depositCap.
+  if (columnTop(*c) <= (genCell(ix, iz) + kMaxStepM * kUnitsPerMetre) + 0.0001F) {
+#ifdef RACER_SIM_CHECK
+    simCheck(!(columnTop(*c) > depositCapRef(ix, iz) + 0.0001F));
+#endif
+    c->s[c->n - 1].flags |= 1;
+    return placed;
+  }
+#endif
   float cap = depositCap(ix, iz);
   int removed = 0;
   while (c->n > 0 && columnTop(*c) > cap + 0.0001F) {
@@ -934,9 +1021,21 @@ int relax(int ix0, int iz0, int ix1, int iz1, int iters, int* box) {
             // column and only allocate it if snow actually has to flow in,
             // so a pile at a chunk edge does not stand as a wall.
             if (!(top.flags & 1)) continue;
+#ifndef RACER_SIM_REF
+#ifdef RACER_SIM_CHECK
+            {
+              Column g2;
+              buildColumn(ix + kNx[k], iz + kNz[k], &g2);
+              float a1 = genCell(ix + kNx[k], iz + kNz[k]), a2 = columnTop(g2);
+              simCheck(memcmp(&a1, &a2, 4) == 0);
+            }
+#endif
+            if (top.top - genCell(ix + kNx[k], iz + kNz[k]) <= limit) continue;
+#else
             Column gen;
             buildColumn(ix + kNx[k], iz + kNz[k], &gen);
             if (top.top - columnTop(gen) <= limit) continue;
+#endif
             b = editColumn(ix + kNx[k], iz + kNz[k]);
             if (!b) continue;
           }
@@ -1819,6 +1918,12 @@ bool loadEdits(const void* buf, int bytes) {
 }
 
 bool gSimRelax = true;
+#ifdef RACER_SIM_CHECK
+int simCheckCount(int* bad) {
+  *bad = gChkBad;
+  return gChkN;
+}
+#endif
 
 unsigned int stateHash() {
   // Per chunk FNV-1a over its coords and every span's fields; chunks are

@@ -4232,6 +4232,13 @@ void RacerGame::testHashReport(const char* tag) {
   }
   printf("HASH %s t=%.2f terrain=%08x machine=%08x x=%.4f z=%.4f oil=%.3f\n", tag, scoopClock,
          Terrain::stateHash(), m, f.x, f.z, loader.hyd.state().oilC);
+#ifdef RACER_SIM_CHECK
+  {
+    int bad = 0;
+    int n = Terrain::simCheckCount(&bad);
+    printf("SIMCHECK %s t=%.2f checks=%d mismatches=%d\n", tag, scoopClock, n, bad);
+  }
+#endif
 }
 #endif
 

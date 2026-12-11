@@ -142,6 +142,10 @@ extern bool gSimRelax;
 inline bool simRelaxAllowed() { return gSimRelax; }
 // F1: order-independent hash of every live chunk's columns (test reports).
 unsigned int stateHash();
+#ifdef RACER_SIM_CHECK
+// F2 self-check: fast-path results compared against the reference inline.
+int simCheckCount(int* bad);
+#endif
 
 // Cave-ins (plan M4): roofs (spans above a gap) further than
 // kMaxOverhangCells from a solid column that carries them fall onto the floor
