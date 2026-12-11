@@ -616,7 +616,7 @@ void Grader::settle() {
     if (cr < 1000u) cr = 1000u;
     int band = static_cast<int>(static_cast<float>(relaxBand) * 300000.0F / static_cast<float>(cr));
     if (band > relaxBand + 1 + relaxBand / 4) band = relaxBand + 1 + relaxBand / 4;  // grow slowly, shrink at once
-    int maxBand = 600 / (w > 1 ? w : 1);  // a sweep that moves every cell must still fit (d4: 10 ms)
+    int maxBand = 300 / (w > 1 ? w : 1);  // a band that moves every cell must stay near 5 ms (was 600: a 9 ms peak in the wing plow)
     relaxBand = band < 1 ? 1 : (band > maxBand ? maxBand : band);
     if (relaxBand < 1) relaxBand = 1;
   }
