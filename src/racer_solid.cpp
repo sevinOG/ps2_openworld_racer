@@ -18,7 +18,7 @@ using Tyra::Vec4;
 
 namespace {
 
-constexpr int kCap[kBatches] = {2400, 96, 192, 192};
+constexpr int kCap[kBatches] = {3600, 360, 720, 192};
 
 struct B {
   Vec4* v = nullptr;
@@ -29,6 +29,7 @@ struct B {
   Tyra::StaPipInfoBag info;
   Tyra::StaPipColorBag color;
   Tyra::StaPipTextureBag tex;
+  int cap = 0;
 };
 
 B gB[kBatches];
@@ -40,6 +41,8 @@ bool gInit = false;
 int gTris = 0;
 unsigned gCyc = 0;
 unsigned gWorst = 0;
+unsigned gBuild = 0;
+unsigned gWorstBuild = 0;
 
 inline unsigned cyc() {
   unsigned c;
@@ -84,12 +87,18 @@ float lightOf(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
 }
 
+float lightN(const V3& n) {
+  float d = n.x * gSun.x + n.y * gSun.y + n.z * gSun.z;
+  if (d < 0.0F) d = 0.0F;
+  return 0.36F + 0.16F * (n.y + 1.0F) * 0.5F + 0.62F * d;
+}
+
 inline Color lit(const Color& c, float l, float maxV) {
   float r = c.r * l, g = c.g * l, b = c.b * l;
   return Color(r > maxV ? maxV : r, g > maxV ? maxV : g, b > maxV ? maxV : b, 128.0F);
 }
 
-bool room(B& b, int k) { return b.n + k <= kCap[&b - gB]; }
+inline bool room(B& b, int k) { return b.n + k <= b.cap; }
 
 }  // namespace
 
@@ -127,6 +136,7 @@ void init() {
       b.bag.texture = nullptr;
     }
     b.n = 0;
+    b.cap = kCap[i];
   }
   gInit = true;
 }
@@ -177,6 +187,153 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
   b.n += 6;
 }
 
+inline void setC(Color& d, const Color& c, float l) {
+  float r = c.r * l, g = c.g * l, b = c.b * l;
+  d.r = r > 255.0F ? 255.0F : r;
+  d.g = g > 255.0F ? 255.0F : g;
+  d.b = b > 255.0F ? 255.0F : b;
+  d.a = 128.0F;
+}
+
+inline void put(Vec4& d, const V3& v) {
+  d.x = v.x;
+  d.y = v.y;
+  d.z = v.z;
+  d.w = 1.0F;
+}
+
+float lightF(const V3& p0, const V3& p1, const V3& p2) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) return 0.7F;
+  float il = 1.0F / sqrtf(l2);
+  nx *= il;
+  ny *= il;
+  nz *= il;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  if (d < 0.0F) d = 0.0F;
+  return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
+}
+
+void tri(int bi, const V3& p0, const V3& p1, const V3& p2, const Color& col) {
+  B& b = gB[bi];
+  if (!room(b, 3)) return;
+  float l = lightF(p0, p1, p2);
+  put(b.v[b.n], p0);
+  put(b.v[b.n + 1], p1);
+  put(b.v[b.n + 2], p2);
+  for (int k = 0; k < 3; k++) setC(b.c[b.n + k], col, l);
+  b.n += 3;
+}
+
+void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const Color& col) {
+  B& b = gB[bi];
+  if (!room(b, 6)) return;
+  float l = lightF(p0, p1, p2);
+  Vec4* v = b.v + b.n;
+  put(v[0], p0);
+  put(v[1], p1);
+  put(v[2], p2);
+  put(v[3], p0);
+  put(v[4], p2);
+  put(v[5], p3);
+  for (int k = 0; k < 6; k++) setC(b.c[b.n + k], col, l);
+  b.n += 6;
+}
+
+void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv, const Color& col) {
+  B& b = gB[bi];
+  if (!b.st || !room(b, 6)) return;
+  float l = lightF(p0, p1, p2);
+  Vec4* v = b.v + b.n;
+  put(v[0], p0);
+  put(v[1], p1);
+  put(v[2], p2);
+  put(v[3], p0);
+  put(v[4], p2);
+  put(v[5], p3);
+  static const int ix[6] = {0, 1, 2, 0, 2, 3};
+  for (int k = 0; k < 6; k++) {
+    setC(b.c[b.n + k], col, l);
+    Vec4& t = b.st[b.n + k];
+    t.x = uv[ix[k] * 2];
+    t.y = uv[ix[k] * 2 + 1];
+    t.z = 1.0F;
+    t.w = 0.0F;
+  }
+  b.n += 6;
+}
+
+void triRaw(int bi, const V3& p0, const V3& p1, const V3& p2, const Color& c0, const Color& c1, const Color& c2) {
+  B& b = gB[bi];
+  if (!room(b, 3)) return;
+  put(b.v[b.n], p0);
+  put(b.v[b.n + 1], p1);
+  put(b.v[b.n + 2], p2);
+  const Color* cs[3] = {&c0, &c1, &c2};
+  for (int k = 0; k < 3; k++) {
+    Color& d = b.c[b.n + k];
+    d.r = cs[k]->r;
+    d.g = cs[k]->g;
+    d.b = cs[k]->b;
+    d.a = cs[k]->a;
+  }
+  b.n += 3;
+}
+
+void triN(int bi, const V3* p, const V3* n, const Color& col) {
+  B& b = gB[bi];
+  if (!room(b, 3)) return;
+  for (int k = 0; k < 3; k++) {
+    put(b.v[b.n + k], p[k]);
+    setC(b.c[b.n + k], col, lightN(n[k]));
+  }
+  b.n += 3;
+}
+
+void quadN(int bi, const V3* p, const V3* n, const Color& col) {
+  B& b = gB[bi];
+  if (!room(b, 6)) return;
+  static const int ix[6] = {0, 1, 2, 0, 2, 3};
+  float l[4];
+  for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
+  for (int k = 0; k < 6; k++) {
+    put(b.v[b.n + k], p[ix[k]]);
+    setC(b.c[b.n + k], col, l[ix[k]]);
+  }
+  b.n += 6;
+}
+
+void quadUVN(int bi, const V3* p, const V3* n, const float* uv, const Color& col) {
+  B& b = gB[bi];
+  if (!b.st || !room(b, 6)) return;
+  static const int ix[6] = {0, 1, 2, 0, 2, 3};
+  float l[4];
+  for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
+  for (int k = 0; k < 6; k++) {
+    put(b.v[b.n + k], p[ix[k]]);
+    setC(b.c[b.n + k], col, l[ix[k]]);
+    Vec4& t = b.st[b.n + k];
+    t.x = uv[ix[k] * 2];
+    t.y = uv[ix[k] * 2 + 1];
+    t.z = 1.0F;
+    t.w = 0.0F;
+  }
+  b.n += 6;
+}
+
+void addBuildCycles(unsigned c) {
+  gBuild = c;
+  if (c > gWorstBuild) gWorstBuild = c;
+}
+
 void triRaw(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& c0, const Color& c1,
             const Color& c2) {
   B& b = gB[bi];
@@ -225,9 +382,12 @@ void drawAll(Tyra::StaticPipeline* stapip) {
 
 int lastTris() { return gTris; }
 unsigned lastCycles() { return gCyc; }
+unsigned lastBuildCycles() { return gBuild; }
 unsigned takeWorstCycles() {
-  unsigned w = gWorst;
+  // Build (EE side, in drawExcavatorSolid) plus send (drawAll), worst of each.
+  unsigned w = gWorst + gWorstBuild;
   gWorst = 0;
+  gWorstBuild = 0;
   return w;
 }
 

@@ -380,13 +380,86 @@ void RacerGame::drawExcavator() {
 
 #ifndef RACER_EXCAV_WIRE
 // ---------------------------------------------------------------------------
-// M16: the excavator as a solid, flat-lit low-poly model (Solid batches),
-// posed from the same joint state the wireframe used. ~420 triangles plus a
-// soft blob shadow; the track loops and the counterweight/house panels are
-// textured (scripts/gen_textures.py).
+// M16/M17 round: the excavator as a solid, smooth-lit low-poly model (Solid
+// batches), posed from the same joint state the wireframe used. Chamfered
+// boxes (hard panel edges stay hard, bevels blend the two face normals),
+// an arc-shaped counterweight, a rounded cab with a domed roof, stadium
+// track loops, 6-8 sided cylinders and pins. Lighting per vertex on the EE.
+namespace {
+inline unsigned cycE() {
+  unsigned c;
+  asm volatile("mfc0 %0, $9" : "=r"(c));
+  return c;
+}
+// Unit circle points for the few segment counts used (4, 6, 8, 12).
+void circ(int n, int i, float* c, float* s) {
+  static float tab[4][12][2];
+  static bool init = false;
+  if (!init) {
+    const int ns[4] = {4, 6, 8, 12};
+    for (int t = 0; t < 4; t++) {
+      for (int k = 0; k < ns[t]; k++) {
+        float a = 6.2831853F * static_cast<float>(k) / static_cast<float>(ns[t]);
+        tab[t][k][0] = cosf(a);
+        tab[t][k][1] = sinf(a);
+      }
+    }
+    init = true;
+  }
+  int t = n == 4 ? 0 : (n == 6 ? 1 : (n == 8 ? 2 : 3));
+  *c = tab[t][i][0];
+  *s = tab[t][i][1];
+}
+// Track loop in the (forward, up) plane: half-ellipse ends round the idler
+// and sprocket, flat top and bottom runs. 14 points, normals, arc length.
+struct TrackLoop {
+  float f[14], u[14], nf[14], nu[14], cum[15];
+  bool ok;
+};
+TrackLoop gLoop = {};
+void buildLoop() {
+  if (gLoop.ok) return;
+  const float hc = 0.5F * Excavator::kContactM, rx = 0.30F, ry = 0.5F * Excavator::kTrackHM;
+  for (int k = 0; k < 7; k++) {
+    float a = -1.5707963F + 0.5235988F * static_cast<float>(k);
+    float c = cosf(a), s = sinf(a);
+    float nx = c / rx, ny = s / ry;
+    float l = sqrtf(nx * nx + ny * ny);
+    gLoop.f[k] = hc + rx * c;
+    gLoop.u[k] = ry + ry * s;
+    gLoop.nf[k] = nx / l;
+    gLoop.nu[k] = ny / l;
+    gLoop.f[13 - k] = -gLoop.f[k];
+    gLoop.u[13 - k] = gLoop.u[k];
+    gLoop.nf[13 - k] = -gLoop.nf[k];
+    gLoop.nu[13 - k] = gLoop.nu[k];
+  }
+  gLoop.cum[0] = 0.0F;
+  for (int k = 0; k < 14; k++) {
+    int j = (k + 1) % 14;
+    float df = gLoop.f[j] - gLoop.f[k], du = gLoop.u[j] - gLoop.u[k];
+    gLoop.cum[k + 1] = gLoop.cum[k] + sqrtf(df * df + du * du);
+  }
+  gLoop.ok = true;
+}
+}  // namespace
+
+unsigned gSecCyc[10];
+unsigned gSecWorst[10];
+unsigned long long gSecSum[10];
+int gSecFrames = 0;
 void RacerGame::drawExcavatorSolid() {
   using namespace Solid;
+  unsigned tStart = cycE();
+  unsigned tSec = tStart;
+  int secN = 0;
+#ifdef RACER_TEST_EXCAV  // per-section build timers: test builds only
+#define SEC() do { unsigned tn_ = cycE(); gSecCyc[secN] = tn_ - tSec; gSecSum[secN] += gSecCyc[secN]; if (gSecCyc[secN] > gSecWorst[secN]) gSecWorst[secN] = gSecCyc[secN]; secN++; tSec = tn_; } while (0)
+#else
+#define SEC() do { } while (0)
+#endif
   const Excavator& E = excav;
+  const bool seatedFp = inExcav && firstPerson;  // camera is inside the cab
   const Color yellow(236.0F, 172.0F, 28.0F);
   const Color yellowD(196.0F, 138.0F, 22.0F);
   const Color dark(70.0F, 68.0F, 78.0F);
@@ -398,67 +471,167 @@ void RacerGame::drawExcavatorSolid() {
   const Color snowC(240.0F, 244.0F, 252.0F);
   const Color dirtC(132.0F, 96.0F, 62.0F);
 
-  // Box in a frame P(f, u, r): six faces. tex >= 0 puts its four side faces
-  // in the Paint batch (v rows: 0..0.72 worn panel, 0.78..1 hazard band on
-  // the rear face when tex == 1).
-  auto box = [&](auto P, float f0, float f1, float u0, float u1, float r0, float r1, const Color& c,
-                 int tex) {
-    Vec4 v[8];
-    for (int i = 0; i < 8; i++) v[i] = P((i & 4) ? f1 : f0, (i & 2) ? u1 : u0, (i & 1) ? r1 : r0);
-    // faces: top, bottom, front(+f), rear(-f), right(+r), left(-r)
-    quad(Body, v[2], v[3], v[7], v[6], c);
-    quad(Body, v[0], v[1], v[5], v[4], c);
-    if (tex < 0) {
-      quad(Body, v[4], v[5], v[7], v[6], c);
-      quad(Body, v[0], v[1], v[3], v[2], c);
-      quad(Body, v[1], v[5], v[7], v[3], c);
-      quad(Body, v[0], v[4], v[6], v[2], c);
-    } else {
-      float su = (f1 - f0) * 0.6F, sr = (r1 - r0) * 0.6F;
-      float side[8] = {0.0F, 0.72F, su, 0.72F, su, 0.0F, 0.0F, 0.0F};
-      float ends[8] = {0.0F, 0.72F, sr, 0.72F, sr, 0.0F, 0.0F, 0.0F};
-      float band[8] = {0.0F, 1.0F, sr, 1.0F, sr, 0.78F, 0.0F, 0.78F};
-      quadUV(Paint, v[4], v[5], v[7], v[6], ends, tint);
-      quadUV(Paint, v[0], v[1], v[3], v[2], tex == 1 ? band : ends, tint);
-      quadUV(Paint, v[1], v[5], v[7], v[3], side, tint);
-      quadUV(Paint, v[0], v[4], v[6], v[2], side, tint);
+  auto g3 = [](const Vec4& v) { return V3(v.x, v.y, v.z); };
+  const V3 hF = g3(E.hF), hU = g3(E.hU), hR = g3(E.hR), tF = g3(E.tF), tU = g3(E.tU), tR = g3(E.tR);
+  const V3 org = g3(E.origin);
+  const V3 hFk = hF * kExU, hUk = hU * kExU, hRk = hR * kExU, tFk = tF * kExU, tUk = tU * kExU, tRk = tR * kExU;
+  auto HP = [&](float f, float u, float r) {
+    return V3(org.x + hFk.x * f + hUk.x * u + hRk.x * r, org.y + hFk.y * f + hUk.y * u + hRk.y * r,
+              org.z + hFk.z * f + hUk.z * u + hRk.z * r);
+  };
+  auto TP = [&](float f, float u, float r) {
+    return V3(org.x + tFk.x * f + tUk.x * u + tRk.x * r, org.y + tFk.y * f + tUk.y * u + tRk.y * r,
+              org.z + tFk.z * f + tUk.z * u + tRk.z * r);
+  };
+  auto dot = [](const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+  auto cross = [](const V3& a, const V3& b) {
+    return V3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+  };
+  auto unit = [](const V3& v) {
+    float l = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (l < 1e-6F) return V3(0.0F, 1.0F, 0.0F);
+    float i = 1.0F / l;
+    return V3(v.x * i, v.y * i, v.z * i);
+  };
+
+  // Chamfered box in a frame P(f, u, r) with unit axes ax[3] (f, u, r).
+  // Each face is flat (hard edge to the next panel), the bevel strips run
+  // from one face's normal to the other's, the corners blend three. sides:
+  // the four side faces take the worn-paint texture.
+  auto cbox = [&](auto P, const V3* ax, const float* lo, const float* hi, float bv, const Color& c,
+                  bool sides) {
+    auto pt = [&](const float* a) { return P(a[0], a[1], a[2]); };
+    for (int k = 0; k < 3; k++) {
+      int l = (k + 1) % 3, m = (k + 2) % 3;
+      for (int s = 0; s < 2; s++) {
+        float a[4][3];
+        const float cl[4] = {lo[l] + bv, hi[l] - bv, hi[l] - bv, lo[l] + bv};
+        const float cm[4] = {lo[m] + bv, lo[m] + bv, hi[m] - bv, hi[m] - bv};
+        V3 p[4];
+        for (int i = 0; i < 4; i++) {
+          a[i][k] = s ? hi[k] : lo[k];
+          a[i][l] = cl[i];
+          a[i][m] = cm[i];
+          p[i] = pt(a[i]);
+        }
+        if (sides && k != 1) {
+          int h = k == 0 ? 2 : 0;
+          float uv[8];
+          for (int i = 0; i < 4; i++) {
+            uv[i * 2] = (a[i][h] - lo[h]) * 0.6F;
+            uv[i * 2 + 1] = (hi[1] - a[i][1]) / (hi[1] - lo[1]) * 0.72F;
+          }
+          quadUV(Paint, p[0], p[1], p[2], p[3], uv, tint);
+        } else {
+          quad(Body, p[0], p[1], p[2], p[3], c);
+        }
+      }
+    }
+    for (int k = 0; k < 3; k++) {
+      for (int l = k + 1; l < 3; l++) {
+        int m = 3 - k - l;
+        for (int sk = 0; sk < 2; sk++) {
+          for (int sl = 0; sl < 2; sl++) {
+            float a[4][3];
+            V3 p[4], n[4];
+            V3 nk = ax[k] * (sk ? 1.0F : -1.0F), nl = ax[l] * (sl ? 1.0F : -1.0F);
+            for (int i = 0; i < 4; i++) {
+              bool end = i == 1 || i == 2;
+              bool onK = i < 2;  // vertices 0,1 on face k; 2,3 on face l
+              a[i][m] = end ? hi[m] - bv : lo[m] + bv;
+              if (onK) {
+                a[i][k] = sk ? hi[k] : lo[k];
+                a[i][l] = sl ? hi[l] - bv : lo[l] + bv;
+                n[i] = nk;
+              } else {
+                a[i][l] = sl ? hi[l] : lo[l];
+                a[i][k] = sk ? hi[k] - bv : lo[k] + bv;
+                n[i] = nl;
+              }
+              p[i] = pt(a[i]);
+            }
+            // order: k-side start, k-side end, l-side end, l-side start
+            V3 q[4] = {p[0], p[1], p[2], p[3]};
+            V3 qn[4] = {n[0], n[1], n[2], n[3]};
+            quadN(Body, q, qn, c);
+          }
+        }
+      }
+    }
+    for (int sx = 0; sx < 2; sx++) {
+      for (int sy = 0; sy < 2; sy++) {
+        for (int sz = 0; sz < 2; sz++) {
+          const int sg[3] = {sx, sy, sz};
+          V3 p[3], n[3];
+          for (int f = 0; f < 3; f++) {
+            float a[3];
+            for (int k = 0; k < 3; k++) {
+              if (k == f) a[k] = sg[k] ? hi[k] : lo[k];
+              else a[k] = sg[k] ? hi[k] - bv : lo[k] + bv;
+            }
+            p[f] = pt(a);
+            n[f] = ax[f] * (sg[f] ? 1.0F : -1.0F);
+          }
+          triN(Body, p, n, c);
+        }
+      }
     }
   };
-  // Prism of n sides between world points a and b (no end caps), the
-  // cross-section's first axis along ax (a unit vector across the segment).
-  auto prism = [&](const Vec4& a, const Vec4& b, float rad, int n, const Vec4& ax, const Color& c) {
-    Vec4 d(b.x - a.x, b.y - a.y, b.z - a.z);
-    float dl = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+
+  // Cylinder / prism between world points a and b, n sides, radial normals.
+  auto prismS = [&](const V3& a, const V3& b, float rad, int n, const V3& axIn, const Color& c,
+                    bool capA, bool capB) {
+    V3 d = b - a;
+    float dl = sqrtf(dot(d, d));
     if (dl < 1e-4F) return;
-    Vec4 w(d.y * ax.z - d.z * ax.y, d.z * ax.x - d.x * ax.z, d.x * ax.y - d.y * ax.x);
-    w = w * (1.0F / dl);
+    V3 dh = d * (1.0F / dl);
+    V3 ax = unit(axIn - dh * dot(axIn, dh));
+    V3 w = cross(dh, ax);
     float rr = rad * kExU;
-    Vec4 pa[8], pb[8];
+    V3 pa[12], pb[12], nr[12];
     for (int i = 0; i < n; i++) {
-      float t = 6.2831853F * (static_cast<float>(i) + 0.5F) / static_cast<float>(n);
-      Vec4 o = ax * (cosf(t) * rr) + w * (sinf(t) * rr);
-      pa[i] = a + o;
-      pb[i] = b + o;
+      float cc, ss;
+      circ(n, i, &cc, &ss);
+      nr[i] = ax * cc + w * ss;
+      pa[i] = a + nr[i] * rr;
+      pb[i] = b + nr[i] * rr;
     }
     for (int i = 0; i < n; i++) {
       int j = (i + 1) % n;
-      quad(Body, pa[i], pb[i], pb[j], pa[j], c);
+      V3 q[4] = {pa[i], pb[i], pb[j], pa[j]};
+      V3 qn[4] = {nr[i], nr[i], nr[j], nr[j]};
+      quadN(Body, q, qn, c);
+    }
+    V3 na = dh * -1.0F;
+    for (int i = 0; i < n; i++) {
+      int j = (i + 1) % n;
+      if (capA) {
+        V3 q[3] = {a, pa[i], pa[j]};
+        V3 qn[3] = {na, na, na};
+        triN(Body, q, qn, c);
+      }
+      if (capB) {
+        V3 q[3] = {b, pb[i], pb[j]};
+        V3 qn[3] = {dh, dh, dh};
+        triN(Body, q, qn, c);
+      }
     }
   };
-  auto TP = [&](float f, float u, float r) { return E.trackPoint(f, u, r); };
-  auto HP = [&](float f, float u, float r) { return E.housePoint(f, u, r); };
+  auto pin = [&](float r, float y, float halfLat, float rad, const Color& c) {
+    prismS(HP(r, y, -halfLat), HP(r, y, halfLat), rad, 6, hU, c, true, true);
+  };
 
   // Blob shadow: a 5x5 grid on the ground under the machine, darkest under
   // the house, fading out at the rim.
   {
     const int G = 5;
-    Vec4 p[G][G];
+    V3 p[G][G];
     Color c[G][G];
     for (int i = 0; i < G; i++) {
       for (int j = 0; j < G; j++) {
         float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
         float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
-        Vec4 q = E.trackPoint(a * 2.1F, 0.0F, b * 1.75F);
+        V3 q = TP(a * 2.1F, 0.0F, b * 1.75F);
         q.y = Terrain::heightAt(q.x, q.z) + 0.07F;
         p[i][j] = q;
         float rr = a * a + b * b;
@@ -474,183 +647,398 @@ void RacerGame::drawExcavatorSolid() {
     }
   }
 
-  // Tracks: hexagonal loop (side plates, textured shoe band moving with the
-  // track), idler and sprocket hubs turning, bottom rollers.
-  const float hl = 0.5F * Excavator::kTrackLenM;
+  SEC();
+  // Tracks: stadium loop (half-circle ends), side plates, a textured shoe
+  // band that moves with the track, turning idler / sprocket cylinders and
+  // roller bolts.
+  buildLoop();
   const float hc = 0.5F * Excavator::kContactM;
-  const float th = Excavator::kTrackHM;
+  const float ry = 0.5F * Excavator::kTrackHM;
   for (int s = -1; s <= 1; s += 2) {
     float cx = 0.5F * Excavator::kGaugeM * static_cast<float>(s);
     float r0 = cx - 0.5F * Excavator::kShoeM, r1 = cx + 0.5F * Excavator::kShoeM;
-    const float of[6] = {-hc, hc, hl, hl - 0.2F, -hl + 0.2F, -hl};
-    const float ou[6] = {0.0F, 0.0F, 0.35F * th, th, th, 0.35F * th};
-    // Side plates, inset a little so the band's edges show.
+    float ph = E.trackPhase[s < 0 ? 0 : 1];
     for (int w = 0; w < 2; w++) {
       float rr = w == 0 ? r0 + 0.02F : r1 - 0.02F;
-      Vec4 o[6];
-      for (int k = 0; k < 6; k++) {
-        float f = of[k] * 0.93F, u = 0.1F + ou[k] * 0.8F;
-        o[k] = TP(f, u, rr);
+      V3 ctr = TP(0.0F, ry, rr);
+      for (int k = 0; k < 14; k++) {
+        int j = (k + 1) % 14;
+        tri(Body, ctr, TP(gLoop.f[k] * 0.9F, ry + (gLoop.u[k] - ry) * 0.9F, rr),
+            TP(gLoop.f[j] * 0.9F, ry + (gLoop.u[j] - ry) * 0.9F, rr), black);
       }
-      quad(Body, o[0], o[1], o[2], o[3], black);
-      quad(Body, o[0], o[3], o[4], o[5], black);
     }
-    // Shoe band: u runs around the loop so the tread moves like a belt.
-    float ph = E.trackPhase[s < 0 ? 0 : 1];
-    float sAcc = 0.0F;
-    for (int k = 0; k < 6; k++) {
-      int j = (k + 1) % 6;
-      float df = of[j] - of[k], du = ou[j] - ou[k];
-      float len = sqrtf(df * df + du * du);
-      float u0 = (sAcc + ph) / 0.88F, u1 = (sAcc + len + ph) / 0.88F;
-      sAcc += len;
+    for (int k = 0; k < 14; k++) {
+      int j = (k + 1) % 14;
+      float u0 = (gLoop.cum[k] + ph) / 0.88F, u1 = (gLoop.cum[k + 1] + ph) / 0.88F;
+      V3 p[4] = {TP(gLoop.f[k], gLoop.u[k], r0), TP(gLoop.f[j], gLoop.u[j], r0),
+                   TP(gLoop.f[j], gLoop.u[j], r1), TP(gLoop.f[k], gLoop.u[k], r1)};
+      V3 nk = tF * gLoop.nf[k] + tU * gLoop.nu[k];
+      V3 nj = tF * gLoop.nf[j] + tU * gLoop.nu[j];
+      V3 n[4] = {nk, nj, nj, nk};
       float uv[8] = {u0, 0.0F, u1, 0.0F, u1, 1.0F, u0, 1.0F};
-      quadUV(Tread, TP(of[k], ou[k], r0), TP(of[j], ou[j], r0), TP(of[j], ou[j], r1), TP(of[k], ou[k], r1), uv,
-             tint);
+      quadUVN(Tread, p, n, uv, tint);
     }
-    // Hubs on the outer face: idler (front) and sprocket (rear), 8 spokes
-    // alternating light and dark so the turning shows.
-    float ro = s > 0 ? r1 + 0.015F : r0 - 0.015F;
-    const float wr = 0.25F;
+    // Idler (front) and sprocket (rear): short 8-sided cylinders on the
+    // outer face, spokes alternating light and dark so the turning shows.
+    float rin = s > 0 ? r1 : r0;
+    float rout = rin + static_cast<float>(s) * 0.08F;
+    const float wr = 0.22F;
     float spin = ph / wr;
+    float cs = cosf(spin), sn = sinf(spin);
     for (int e = -1; e <= 1; e += 2) {
-      float fc = (hl - 0.30F) * static_cast<float>(e), uc = 0.36F * th;
-      Vec4 ctr = TP(fc, uc, ro);
-      for (int k = 0; k < 8; k++) {
-        float a0 = spin + 0.7853982F * k, a1 = a0 + 0.7853982F;
-        tri(Body, ctr, TP(fc + wr * cosf(a0), uc + wr * sinf(a0), ro), TP(fc + wr * cosf(a1), uc + wr * sinf(a1), ro),
-            (k & 1) ? dark : steel);
+      float fc = static_cast<float>(e) * hc;
+      V3 ctrOut = TP(fc, ry, rout);
+      V3 pi[8], po[8], nr[8];
+      for (int i = 0; i < 8; i++) {
+        float c8, s8;
+        circ(8, i, &c8, &s8);
+        float c = c8 * cs - s8 * sn, sv = s8 * cs + c8 * sn;
+        nr[i] = tF * c + tU * sv;
+        pi[i] = TP(fc + wr * c, ry + wr * sv, rin);
+        po[i] = TP(fc + wr * c, ry + wr * sv, rout);
+      }
+      V3 no = tR * static_cast<float>(s);
+      for (int i = 0; i < 8; i++) {
+        int j = (i + 1) & 7;
+        V3 q[4] = {pi[i], po[i], po[j], pi[j]};
+        V3 qn[4] = {nr[i], nr[i], nr[j], nr[j]};
+        quadN(Body, q, qn, dark);
+        V3 t[3] = {ctrOut, po[i], po[j]};
+        V3 tn[3] = {no, no, no};
+        triN(Body, t, tn, (i & 1) ? dark : steel);
       }
     }
     for (int k = 0; k < 4; k++) {
       float fr = -0.75F + 0.5F * static_cast<float>(k);
-      Vec4 ctr = TP(fr, 0.17F, ro);
+      V3 ctr = TP(fr, 0.17F, rin + static_cast<float>(s) * 0.012F);
       for (int q = 0; q < 6; q++) {
-        float a0 = 1.0471976F * q, a1 = a0 + 1.0471976F;
-        tri(Body, ctr, TP(fr + 0.09F * cosf(a0), 0.17F + 0.09F * sinf(a0), ro),
-            TP(fr + 0.09F * cosf(a1), 0.17F + 0.09F * sinf(a1), ro), dark);
+        int q2 = (q + 1) % 6;
+        float c0, s0, c1, s1;
+        circ(6, q, &c0, &s0);
+        circ(6, q2, &c1, &s1);
+        tri(Body, ctr, TP(fr + 0.09F * c0, 0.17F + 0.09F * s0, rin + static_cast<float>(s) * 0.012F),
+            TP(fr + 0.09F * c1, 0.17F + 0.09F * s1, rin + static_cast<float>(s) * 0.012F), dark);
       }
     }
   }
+
+  SEC();
   // Carbody and swing ring.
-  box(TP, -0.6F, 0.6F, 0.42F, Excavator::kRingM - 0.08F, -0.75F, 0.75F, dark, -1);
   {
-    Vec4 ring[8], ringT[8];
-    for (int k = 0; k < 8; k++) {
-      float a = 0.7853982F * k;
-      ring[k] = HP(0.62F * cosf(a), Excavator::kRingM - 0.08F, 0.62F * sinf(a));
-      ringT[k] = HP(0.62F * cosf(a), Excavator::kRingM, 0.62F * sinf(a));
+    const V3 tax[3] = {tF, tU, tR};
+    const float lo[3] = {-0.6F, 0.42F, -0.75F}, hi[3] = {0.6F, Excavator::kRingM - 0.08F, 0.75F};
+    cbox(TP, tax, lo, hi, 0.05F, dark, false);
+  }
+  prismS(HP(0.0F, Excavator::kRingM - 0.08F, 0.0F), HP(0.0F, Excavator::kRingM, 0.0F), 0.62F, 8, hF, black,
+         false, false);
+
+  SEC();
+  // House: deck and engine hood chamfered; the counterweight's rear is a
+  // half-ellipse arc (hazard band low, worn paint above, rounded top edge).
+  const V3 hax[3] = {hF, hU, hR};
+  {
+    const float lo[3] = {-1.25F, Excavator::kRingM, -1.1F}, hi[3] = {0.95F, 1.75F, 1.1F};
+    cbox(HP, hax, lo, hi, 0.07F, yellow, true);
+  }
+  {
+    const float lo[3] = {-1.20F, 1.75F, 0.05F}, hi[3] = {-0.20F, 2.05F, 1.05F};
+    cbox(HP, hax, lo, hi, 0.06F, yellowD, false);
+  }
+  {
+    const int N = 8;
+    const float fa = -1.25F, fb = 0.45F, rw = 1.1F, bv = 0.07F;
+    const float h0 = Excavator::kRingM, h1 = h0 + 0.50F, h2 = 1.80F - bv, h3 = 1.80F;
+    V3 w0[N + 1], w1[N + 1], w2[N + 1], tp[N + 1], wn[N + 1];
+    float arc[N + 1];
+    float prevF = 0.0F, prevR = 0.0F, acc = 0.0F;
+    for (int i = 0; i <= N; i++) {
+      float t = -1.5707963F + 3.1415927F * static_cast<float>(i) / static_cast<float>(N);
+      float c = cosf(t), sv = sinf(t);
+      float f = fa - fb * c, r = rw * sv;
+      float nf = -c / fb, nr = sv / rw;
+      float nl = sqrtf(nf * nf + nr * nr);
+      nf /= nl;
+      nr /= nl;
+      wn[i] = hF * nf + hR * nr;
+      w0[i] = HP(f, h0, r);
+      w1[i] = HP(f, h1, r);
+      w2[i] = HP(f, h2, r);
+      tp[i] = HP(f - nf * bv, h3, r - nr * bv);
+      if (i > 0) acc += sqrtf((f - prevF) * (f - prevF) + (r - prevR) * (r - prevR));
+      arc[i] = acc * 0.6F;
+      prevF = f;
+      prevR = r;
     }
-    for (int k = 0; k < 8; k++) quad(Body, ring[k], ring[(k + 1) & 7], ringT[(k + 1) & 7], ringT[k], black);
+    const V3 up = hU;
+    for (int i = 0; i < N; i++) {
+      int j = i + 1;
+      {  // hazard band
+        V3 p[4] = {w0[i], w0[j], w1[j], w1[i]};
+        V3 n[4] = {wn[i], wn[j], wn[j], wn[i]};
+        float uv[8] = {arc[i], 1.0F, arc[j], 1.0F, arc[j], 0.78F, arc[i], 0.78F};  // hazard band, lower half
+        quadUVN(Paint, p, n, uv, tint);
+      }
+      {  // worn panel
+        V3 p[4] = {w1[i], w1[j], w2[j], w2[i]};
+        V3 n[4] = {wn[i], wn[j], wn[j], wn[i]};
+        float uv[8] = {arc[i], 0.72F, arc[j], 0.72F, arc[j], 0.0F, arc[i], 0.0F};
+        quadUVN(Paint, p, n, uv, tint);
+      }
+      {  // rounded top edge
+        V3 p[4] = {w2[i], w2[j], tp[j], tp[i]};
+        V3 n[4] = {wn[i], wn[j], up, up};
+        quadN(Body, p, n, yellow);
+      }
+      V3 ctr = HP(fa, h3, 0.0F);
+      V3 t[3] = {ctr, tp[i], tp[j]};
+      V3 tn[3] = {up, up, up};
+      triN(Body, t, tn, yellow);
+    }
   }
 
-  // House: deck, counterweight (hazard band on the back), engine hood,
-  // cab with glass, exhaust.
-  box(HP, -1.25F, 0.95F, Excavator::kRingM, 1.75F, -1.1F, 1.1F, yellow, 0);
-  box(HP, -1.70F, -1.25F, Excavator::kRingM, 1.80F, -1.05F, 1.05F, yellow, 1);
-  box(HP, -1.20F, -0.20F, 1.75F, 2.05F, 0.05F, 1.05F, yellowD, -1);  // engine hood
-  box(HP, -0.15F, 0.95F, 1.75F, 2.85F, -1.1F, -0.25F, dark, -1);    // cab shell
-  {
-    // Glass, a hair outside the shell: front, door side, right, rear.
-    const float e = 0.012F;
-    quad(Body, HP(0.95F + e, 2.0F, -1.04F), HP(0.95F + e, 2.0F, -0.31F), HP(0.95F + e, 2.78F, -0.31F),
-         HP(0.95F + e, 2.78F, -1.04F), glass);
-    quad(Body, HP(-0.08F, 1.95F, -1.1F - e), HP(0.88F, 1.95F, -1.1F - e), HP(0.88F, 2.78F, -1.1F - e),
-         HP(-0.08F, 2.78F, -1.1F - e), glass);
-    quad(Body, HP(0.1F, 2.1F, -0.25F + e), HP(0.88F, 2.1F, -0.25F + e), HP(0.88F, 2.78F, -0.25F + e),
-         HP(0.1F, 2.78F, -0.25F + e), glass);
-    quad(Body, HP(-0.15F - e, 2.15F, -1.0F), HP(-0.15F - e, 2.15F, -0.35F), HP(-0.15F - e, 2.75F, -0.35F),
-         HP(-0.15F - e, 2.75F, -1.0F), glass);
+  SEC();
+  // Cab: rounded-corner plan, glass panes between yellow pillars, a domed
+  // roof. Skipped in the seated first-person view (the camera is inside it
+  // and would see its back faces).
+  if (!seatedFp) {
+    const float cf0 = -0.15F, cf1 = 0.95F, cr0 = -1.10F, cr1 = -0.25F, rc = 0.18F;
+    const float cu0 = 1.75F, cu1 = 2.66F, cu2 = 2.74F, cu3 = 2.86F;
+    const Color cabC = yellowD;
+    float of[16], orr[16], nf[16], nr[16];
+    {
+      const float cenF[4] = {cf1 - rc, cf1 - rc, cf0 + rc, cf0 + rc};
+      const float cenR[4] = {cr0 + rc, cr1 - rc, cr1 - rc, cr0 + rc};
+      const float a0[4] = {-1.5707963F, 0.0F, 1.5707963F, 3.1415927F};
+      for (int q = 0; q < 4; q++) {
+        for (int k = 0; k < 4; k++) {
+          float a = a0[q] + 0.5235988F * 3.0F * static_cast<float>(k) / 3.0F;
+          int i = q * 4 + k;
+          nf[i] = cosf(a);
+          nr[i] = sinf(a);
+          of[i] = cenF[q] + rc * nf[i];
+          orr[i] = cenR[q] + rc * nr[i];
+        }
+      }
+    }
+    // (0.5235988 * 3 = a quarter turn: 4 points per corner, 3 segments)
+    V3 wallLo[16], wallHi[16], eave[16], cn[16], rn[16];
+    for (int i = 0; i < 16; i++) {
+      cn[i] = hF * nf[i] + hR * nr[i];
+      wallLo[i] = HP(of[i], cu0, orr[i]);
+      wallHi[i] = HP(of[i], cu1, orr[i]);
+      eave[i] = HP(of[i] - nf[i] * 0.06F, cu2, orr[i] - nr[i] * 0.06F);
+      rn[i] = unit(cn[i] * 0.55F + hU * 0.83F);
+    }
+    for (int i = 0; i < 16; i++) {
+      int j = (i + 1) % 16;
+      V3 p[4] = {wallLo[i], wallLo[j], wallHi[j], wallHi[i]};
+      V3 n[4] = {cn[i], cn[j], cn[j], cn[i]};
+      quadN(Body, p, n, cabC);
+      V3 e[4] = {wallHi[i], wallHi[j], eave[j], eave[i]};
+      V3 en[4] = {cn[i], cn[j], rn[j], rn[i]};
+      quadN(Body, e, en, cabC);
+      V3 t[3] = {HP(0.5F * (cf0 + cf1), cu3, 0.5F * (cr0 + cr1)), eave[i], eave[j]};
+      V3 tn[3] = {hU, rn[i], rn[j]};
+      triN(Body, t, tn, cabC);
+    }
+    // Glass on the flat runs: segment (ia -> ib), t0..t1 of its length.
+    auto pane = [&](int ia, int ib, float t0, float t1) {
+      float f0 = of[ia] + (of[ib] - of[ia]) * t0, r0 = orr[ia] + (orr[ib] - orr[ia]) * t0;
+      float f1 = of[ia] + (of[ib] - of[ia]) * t1, r1 = orr[ia] + (orr[ib] - orr[ia]) * t1;
+      const float e = 0.012F;
+      float ef = nf[ia] * e, er = nr[ia] * e;
+      quad(Body, HP(f0 + ef, 1.98F, r0 + er), HP(f1 + ef, 1.98F, r1 + er), HP(f1 + ef, 2.60F, r1 + er),
+           HP(f0 + ef, 2.60F, r0 + er), glass);
+    };
+    pane(3, 4, 0.12F, 0.88F);    // front
+    pane(15, 0, 0.06F, 0.46F);   // door side, two panes with a pillar
+    pane(15, 0, 0.54F, 0.94F);
+    pane(7, 8, 0.08F, 0.92F);    // right
+    pane(11, 12, 0.12F, 0.88F);  // rear
   }
-  prism(HP(-1.0F, 2.05F, 0.75F), HP(-1.0F, 2.45F, 0.75F), 0.06F, 6, E.hF, black);  // exhaust
+  prismS(HP(-1.0F, 2.05F, 0.75F), HP(-1.0F, 2.45F, 0.75F), 0.06F, 6, hF, black, false, true);  // exhaust
 
-  // Boom: banana, knee above the straight pin line, as two tapered boxes.
+  SEC();
+  // Boom: banana, knee above the straight pin line, one bevelled ribbon.
   float r1, y1, r2, y2, rt, yt;
   E.jointsRY(E.q1, E.q2, E.q3, &r1, &y1, &r2, &y2, &rt, &yt);
   float bx = r1 - Excavator::kFootR, by = y1 - Excavator::kFootY;
   float nbx = -by / Excavator::kBoomM, nby = bx / Excavator::kBoomM;
   float kr = Excavator::kFootR + bx * 0.45F + nbx * 0.45F;
   float ky = Excavator::kFootY + by * 0.45F + nby * 0.45F;
-  // Plane quad (r,y corners) extruded +-w.
-  auto slab = [&](const float* rr, const float* yy, float w, const Color& c) {
-    Vec4 a[4], b[4];
-    for (int i = 0; i < 4; i++) {
-      a[i] = E.planePoint(rr[i], yy[i], -w);
-      b[i] = E.planePoint(rr[i], yy[i], w);
+  // Ribbon of m cross sections (top and bottom points in the boom plane),
+  // half-width w, chamfer bv: caps, bevel strips, smooth-normal wall.
+  auto ribbon = [&](const float* tr, const float* ty, const float* br, const float* byy, int m, float w,
+                    float bv, const Color& c) {
+    const int K = 2 * m;
+    float pr[8], py[8];
+    for (int i = 0; i < m; i++) {
+      pr[i] = tr[i];
+      py[i] = ty[i];
+      pr[K - 1 - i] = br[i];
+      py[K - 1 - i] = byy[i];
     }
-    quad(Body, a[0], a[1], a[2], a[3], c);
-    quad(Body, b[0], b[1], b[2], b[3], c);
-    for (int i = 0; i < 4; i++) {
-      int j = (i + 1) & 3;
-      quad(Body, a[i], a[j], b[j], b[i], c);
+    float area = 0.0F;
+    for (int k = 0; k < K; k++) {
+      int j = (k + 1) % K;
+      area += pr[k] * py[j] - pr[j] * py[k];
+    }
+    float sg = area > 0.0F ? 1.0F : -1.0F;
+    float ir[8], iy[8];
+    V3 wn[8];
+    for (int k = 0; k < K; k++) {
+      int p = (k + K - 1) % K, j = (k + 1) % K;
+      float dx = pr[j] - pr[p], dy = py[j] - py[p];
+      float nx = sg * dy, ny = -sg * dx;
+      float l = sqrtf(nx * nx + ny * ny);
+      if (l < 1e-6F) l = 1.0F;
+      nx /= l;
+      ny /= l;
+      ir[k] = pr[k] - nx * bv;
+      iy[k] = py[k] - ny * bv;
+      wn[k] = hF * nx + hU * ny;
+    }
+    for (int sd = -1; sd <= 1; sd += 2) {
+      float lc = static_cast<float>(sd) * w, lw = static_cast<float>(sd) * (w - bv);
+      V3 nc = hR * static_cast<float>(sd);
+      for (int i = 0; i + 1 < m; i++) {
+        quad(Body, HP(ir[i], iy[i], lc), HP(ir[i + 1], iy[i + 1], lc),
+             HP(ir[K - 2 - i], iy[K - 2 - i], lc), HP(ir[K - 1 - i], iy[K - 1 - i], lc), c);
+      }
+      for (int k = 0; k < K; k++) {
+        int j = (k + 1) % K;
+        V3 p[4] = {HP(pr[k], py[k], lw), HP(pr[j], py[j], lw),
+                     HP(ir[j], iy[j], lc), HP(ir[k], iy[k], lc)};
+        V3 n[4] = {wn[k], wn[j], nc, nc};
+        quadN(Body, p, n, c);
+      }
+    }
+    for (int k = 0; k < K; k++) {
+      int j = (k + 1) % K;
+      V3 p[4] = {HP(pr[k], py[k], -(w - bv)), HP(pr[j], py[j], -(w - bv)),
+                   HP(pr[j], py[j], w - bv), HP(pr[k], py[k], w - bv)};
+      V3 n[4] = {wn[k], wn[j], wn[j], wn[k]};
+      quadN(Body, p, n, c);
     }
   };
   {
     float fr = Excavator::kFootR, fy = Excavator::kFootY;
-    float s1r[4] = {fr + nbx * 0.16F, kr, kr - nbx * 0.32F, fr - nbx * 0.16F};
-    float s1y[4] = {fy + nby * 0.16F, ky, ky - nby * 0.32F, fy - nby * 0.16F};
-    slab(s1r, s1y, 0.18F, yellow);
-    float s2r[4] = {kr, r1 + nbx * 0.13F, r1 - nbx * 0.13F, kr - nbx * 0.32F};
-    float s2y[4] = {ky, y1 + nby * 0.13F, y1 - nby * 0.13F, ky - nby * 0.32F};
-    slab(s2r, s2y, 0.16F, yellow);
+    const float tr[3] = {fr + nbx * 0.16F, kr, r1 + nbx * 0.13F};
+    const float ty[3] = {fy + nby * 0.16F, ky, y1 + nby * 0.13F};
+    const float br[3] = {fr - nbx * 0.16F, kr - nbx * 0.32F, r1 - nbx * 0.13F};
+    const float bby[3] = {fy - nby * 0.16F, ky - nby * 0.32F, y1 - nby * 0.13F};
+    ribbon(tr, ty, br, bby, 3, 0.17F, 0.045F, yellow);
   }
   // Stick: heel past the boom pin to the bucket pin, tapering.
   float a2 = E.q1 + E.q2;
   float hr = r1 - 0.45F * cosf(a2), hy = y1 - 0.45F * sinf(a2);
   {
     float nx = -sinf(a2), ny = cosf(a2);
-    float sr[4] = {hr + nx * 0.17F, r2 + nx * 0.10F, r2 - nx * 0.10F, hr - nx * 0.17F};
-    float sy[4] = {hy + ny * 0.17F, y2 + ny * 0.10F, y2 - ny * 0.10F, hy - ny * 0.17F};
-    slab(sr, sy, 0.13F, yellow);
+    const float tr[2] = {hr + nx * 0.17F, r2 + nx * 0.10F};
+    const float ty[2] = {hy + ny * 0.17F, y2 + ny * 0.10F};
+    const float br[2] = {hr - nx * 0.17F, r2 - nx * 0.10F};
+    const float bby[2] = {hy - ny * 0.17F, y2 - ny * 0.10F};
+    ribbon(tr, ty, br, bby, 2, 0.13F, 0.04F, yellow);
   }
-  // Cylinders: barrel (dark) and chrome rod. Twin boom cylinders.
-  auto cyl = [&](const Vec4& base, const Vec4& end, float rad) {
-    Vec4 mid = base + (end - base) * 0.55F;
-    prism(base, mid, rad, 6, E.hR, yellowD);
-    prism(mid, end, rad * 0.5F, 4, E.hR, chrome);
+  SEC();
+  // Cylinders: 8-sided barrel and 6-sided chrome rod. Twin boom cylinders.
+  auto cyl = [&](const V3& base, const V3& end, float rad) {
+    V3 mid = base + (end - base) * 0.55F;
+    prismS(base, mid, rad, 8, hR, yellowD, true, false);
+    prismS(mid, end, rad * 0.5F, 6, hR, chrome, false, true);
   };
   for (int s = -1; s <= 1; s += 2) {
     float lat = 0.27F * static_cast<float>(s);
-    Vec4 base = E.housePoint(0.95F, 1.05F, lat);
-    Vec4 rod = E.planePoint(Excavator::kFootR + bx * 0.40F - nbx * 0.25F,
+    V3 base = HP(0.95F, 1.05F, lat);
+    V3 rod = HP(Excavator::kFootR + bx * 0.40F - nbx * 0.25F,
                             Excavator::kFootY + by * 0.40F - nby * 0.25F, lat);
     cyl(base, rod, 0.085F);
   }
-  cyl(E.planePoint(kr + nbx * 0.1F, ky + nby * 0.1F, 0.0F), E.planePoint(hr, hy, 0.0F), 0.08F);
+  cyl(HP(kr + nbx * 0.1F, ky + nby * 0.1F, 0.0F), HP(hr, hy, 0.0F), 0.08F);
+
+  SEC();
+  // Bucket frame: same mapping as Excavator::bucketPoint, without its trig.
+  float a3 = E.q1 + E.q2 + E.q3;
+  float bc = cosf(a3), bs = sinf(a3);
+  auto bk = [&](float u, float v, float lat) {
+    return HP(r2 + u * bc - v * bs, y2 + u * bs + v * bc, lat);
+  };
   {
     float sr = r1 + 0.35F * cosf(a2) - 0.22F * sinf(a2);
     float sy = y1 + 0.35F * sinf(a2) + 0.22F * cosf(a2);
-    Vec4 base = E.planePoint(sr, sy, 0.0F);
-    Vec4 link = E.bucketPoint(0.12F, -0.22F, 0.0F);
+    V3 base = HP(sr, sy, 0.0F);
+    V3 link = bk(0.12F, -0.22F, 0.0F);
     cyl(base, link, 0.07F);
+    V3 knee = HP(r2 - 0.3F * cosf(a2), y2 - 0.3F * sinf(a2), 0.0F);
     for (int s = -1; s <= 1; s += 2) {
-      Vec4 o = E.hR * (0.09F * kExU * static_cast<float>(s));
-      prism(link + o, E.planePoint(r2 - 0.3F * cosf(a2), y2 - 0.3F * sinf(a2), 0.0F) + o, 0.03F, 4, E.hU, steel);
+      V3 o = hR * (0.09F * kExU * static_cast<float>(s));
+      prismS(link + o, knee + o, 0.03F, 4, hU, steel, false, false);
     }
   }
+  // Pins: boom foot, boom/stick, stick/bucket, bucket link.
+  pin(Excavator::kFootR, Excavator::kFootY, 0.30F, 0.085F, steel);
+  pin(r1, y1, 0.26F, 0.075F, steel);
+  pin(r2, y2, 0.34F, 0.07F, steel);
+  {
+    float lr = r2 + 0.12F * bc + 0.22F * bs, ly = y2 + 0.12F * bs - 0.22F * bc;
+    pin(lr, ly, 0.14F, 0.045F, steel);
+  }
 
-  // Bucket: side plates, shell, cutting edge and teeth.
+  SEC();
+  // Bucket: side plates, shell with averaged normals, cutting edge, teeth.
   const float hw = Excavator::kBucketHalfWM;
   {
-    Vec4 L[Excavator::kProfileN], R[Excavator::kProfileN];
-    for (int i = 0; i < Excavator::kProfileN; i++) {
-      L[i] = E.bucketPoint(Excavator::kProfile[i][0], Excavator::kProfile[i][1], -hw);
-      R[i] = E.bucketPoint(Excavator::kProfile[i][0], Excavator::kProfile[i][1], hw);
+    constexpr int PN = Excavator::kProfileN;
+    V3 L[PN], R[PN], PNw[PN];
+    for (int i = 0; i < PN; i++) {
+      L[i] = bk(Excavator::kProfile[i][0], Excavator::kProfile[i][1], -hw);
+      R[i] = bk(Excavator::kProfile[i][0], Excavator::kProfile[i][1], hw);
     }
-    for (int i = 1; i + 1 < Excavator::kProfileN; i++) {
+    // Outward profile normals (CCW profile: edge (dx, dy) -> (dy, -dx)),
+    // averaged at shared vertices; the cutting-edge corner and the pin keep
+    // their one shell edge.
+    float en[PN][2];
+    for (int i = 0; i < PN; i++) {
+      int j = (i + 1) % PN;
+      float dx = Excavator::kProfile[j][0] - Excavator::kProfile[i][0];
+      float dy = Excavator::kProfile[j][1] - Excavator::kProfile[i][1];
+      float l = sqrtf(dx * dx + dy * dy);
+      en[i][0] = dy / l;
+      en[i][1] = -dx / l;
+    }
+    for (int i = 0; i < PN; i++) {
+      int pe = (i + PN - 1) % PN;
+      float nu = en[i][0], nv = en[i][1];
+      if (i != 1 && i != 0) {
+        nu += en[pe][0];
+        nv += en[pe][1];
+      } else if (i == 1) {
+        // teeth corner: just the first shell edge
+      } else {
+        nu = en[pe][0];
+        nv = en[pe][1];
+      }
+      float l = sqrtf(nu * nu + nv * nv);
+      nu /= l;
+      nv /= l;
+      PNw[i] = unit(hF * (nu * bc - nv * bs) + hU * (nu * bs + nv * bc));
+    }
+    for (int i = 1; i + 1 < PN; i++) {
       tri(Body, L[0], L[i], L[i + 1], yellow);
       tri(Body, R[0], R[i], R[i + 1], yellow);
     }
-    for (int i = 1; i < Excavator::kProfileN; i++) {
-      int j = (i + 1) % Excavator::kProfileN;
-      quad(Body, L[i], L[j], R[j], R[i], i == 1 ? dark : yellowD);
+    for (int i = 1; i < PN; i++) {
+      int j = (i + 1) % PN;
+      V3 p[4] = {L[i], L[j], R[j], R[i]};
+      V3 n[4] = {PNw[i], PNw[j], PNw[j], PNw[i]};
+      quadN(Body, p, n, i == 1 ? dark : yellowD);
     }
     for (int k = 0; k < 4; k++) {
       float lat = -hw + 2.0F * hw * (static_cast<float>(k) + 0.5F) / 4.0F;
-      Vec4 tip = E.bucketPoint(1.13F, -0.03F, lat);
-      tri(Body, E.bucketPoint(0.98F, 0.0F, lat - 0.05F), E.bucketPoint(0.98F, 0.0F, lat + 0.05F), tip, steel);
-      tri(Body, E.bucketPoint(0.98F, 0.06F, lat), E.bucketPoint(0.98F, 0.0F, lat - 0.05F), tip, steel);
-      tri(Body, E.bucketPoint(0.98F, 0.06F, lat), E.bucketPoint(0.98F, 0.0F, lat + 0.05F), tip, steel);
+      V3 tip = bk(1.13F, -0.03F, lat);
+      tri(Body, bk(0.98F, 0.0F, lat - 0.05F), bk(0.98F, 0.0F, lat + 0.05F), tip, steel);
+      tri(Body, bk(0.98F, 0.06F, lat), bk(0.98F, 0.0F, lat - 0.05F), tip, steel);
+      tri(Body, bk(0.98F, 0.06F, lat), bk(0.98F, 0.0F, lat + 0.05F), tip, steel);
     }
     // The load: a surface across the mouth, heaped past the chord when full.
     float f = E.fill();
@@ -659,10 +1047,10 @@ void RacerGame::drawExcavatorSolid() {
       float v = 0.42F * (1.0F - fs) - (f > 1.0F ? (f - 1.0F) * 0.6F : 0.0F);
       bool dirt = E.loadSoilG * 2 > E.loadG;
       const Color& lc = dirt ? dirtC : snowC;
-      Vec4 a = E.bucketPoint(0.12F, v + 0.02F, -hw + 0.03F), b = E.bucketPoint(0.88F, v + 0.02F, -hw + 0.03F);
-      Vec4 c = E.bucketPoint(0.88F, v + 0.02F, hw - 0.03F), d = E.bucketPoint(0.12F, v + 0.02F, hw - 0.03F);
+      V3 a = bk(0.12F, v + 0.02F, -hw + 0.03F), b = bk(0.88F, v + 0.02F, -hw + 0.03F);
+      V3 c = bk(0.88F, v + 0.02F, hw - 0.03F), d = bk(0.12F, v + 0.02F, hw - 0.03F);
       if (f > 1.0F) {
-        Vec4 m0 = E.bucketPoint(0.5F, v - 0.12F, -hw + 0.1F), m1 = E.bucketPoint(0.5F, v - 0.12F, hw - 0.1F);
+        V3 m0 = bk(0.5F, v - 0.12F, -hw + 0.1F), m1 = bk(0.5F, v - 0.12F, hw - 0.1F);
         quad(Body, a, m0, m1, d, lc);
         quad(Body, m0, b, c, m1, lc);
       } else {
@@ -670,6 +1058,9 @@ void RacerGame::drawExcavatorSolid() {
       }
     }
   }
+  SEC();
+  gSecFrames++;
+  addBuildCycles(cycE() - tStart);
 }
 #endif
 
@@ -813,7 +1204,12 @@ void RacerGame::testExcavReport(const char* tag, bool books) {
     for (int i = 0; i < 4; i++) testLoaderMs[i] = 0.0F;
   }
 #ifndef RACER_EXCAV_WIRE
-  printf("EXM16 %s solid: %d tris last frame, drawAll worst %.3f ms this window\n", tag, Solid::lastTris(),
+  printf("EXM16s %s sections MEAN us: shadow %.0f tracks %.0f carbody %.0f house %.0f cab %.0f boomstick %.0f cyl %.0f pins %.0f bucket %.0f\n", tag,
+         static_cast<float>(gSecSum[0]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[1]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[2]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[3]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[4]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)),
+         static_cast<float>(gSecSum[5]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[6]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[7]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)), static_cast<float>(gSecSum[8]) / (295.0F * static_cast<float>(gSecFrames > 0 ? gSecFrames : 1)));
+  for (int i = 0; i < 10; i++) { gSecWorst[i] = 0; gSecSum[i] = 0; }
+  gSecFrames = 0;
+  printf("EXM16 %s solid: %d tris last frame, build+send worst %.3f ms this window\n", tag, Solid::lastTris(),
          static_cast<float>(Solid::takeWorstCycles()) * 1000.0F / 294912000.0F);
 #endif
   printf("EXM15 %s spilled %lld g, power %.1f kW%s, swing inertia %.0f kg m2 (brake %.2f rad/s2), load tilt %.4f rad, "

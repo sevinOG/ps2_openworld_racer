@@ -34,11 +34,36 @@ void quadUV(int b, const Tyra::Vec4& p0, const Tyra::Vec4& p1, const Tyra::Vec4&
 // Unlit, alpha-blended triangle (Shadow): colours carry alpha (128 opaque).
 void triRaw(int b, const Tyra::Vec4& p0, const Tyra::Vec4& p1, const Tyra::Vec4& p2,
             const Tyra::Color& c0, const Tyra::Color& c1, const Tyra::Color& c2);
+// M17 round: the model builder works on this plain POD (Tyra's Vec4 copies
+// and operators are out-of-line calls, far too slow for ~1000 triangles a
+// frame); the V3 entry points below write straight into the batches.
+struct V3 {
+  float x, y, z;
+  V3() {}
+  V3(float a, float b, float c) : x(a), y(b), z(c) {}
+};
+inline V3 operator+(const V3& a, const V3& b) { return V3(a.x + b.x, a.y + b.y, a.z + b.z); }
+inline V3 operator-(const V3& a, const V3& b) { return V3(a.x - b.x, a.y - b.y, a.z - b.z); }
+inline V3 operator*(const V3& a, float s) { return V3(a.x * s, a.y * s, a.z * s); }
+void tri(int b, const V3& p0, const V3& p1, const V3& p2, const Tyra::Color& col);
+void quad(int b, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const Tyra::Color& col);
+void quadUV(int b, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv,
+            const Tyra::Color& col);
+void triRaw(int b, const V3& p0, const V3& p1, const V3& p2, const Tyra::Color& c0, const Tyra::Color& c1,
+            const Tyra::Color& c2);
+// Smooth (Gouraud) variants, lit per vertex from outward unit normals n[]
+// (no camera flip: hard panel edges are separate faces).
+void triN(int b, const V3* p, const V3* n, const Tyra::Color& col);
+void quadN(int b, const V3* p, const V3* n, const Tyra::Color& col);
+void quadUVN(int b, const V3* p, const V3* n, const float* uv, const Tyra::Color& col);
+// EE cycles spent building the model this frame (added by the caller).
+void addBuildCycles(unsigned c);
 // Draw every non-empty batch. Call once VU1/VIF1 is otherwise idle this
 // frame (just before the line flush).
 void drawAll(Tyra::StaticPipeline* stapip);
 int lastTris();
 unsigned lastCycles();  // EE cycles in drawAll
+unsigned lastBuildCycles();
 unsigned takeWorstCycles();  // worst drawAll since the last call (test reports)
 
 }  // namespace Solid
