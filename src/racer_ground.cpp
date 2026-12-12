@@ -53,6 +53,48 @@ Color matColor(const Terrain::Column& c, float shade) {
   return Color(r * shade, g * shade, b * shade, 128.0F);
 }
 
+#ifndef RACER_TERRAIN_WIRE
+// M18: PS2-era lit snow (vertex colour). Sun from the Solid machines'
+// direction plus a cool sky fill, so shaded faces go lavender-blue instead
+// of grey; untouched steep faces show rock; a per-vertex grain (hash of the
+// grid point) breaks up big flat areas like a dithered texture would.
+inline unsigned hash2(int x, int z) {
+  unsigned h = static_cast<unsigned>(x) * 73856093u ^ static_cast<unsigned>(z) * 19349663u;
+  h ^= h >> 13;
+  h *= 0x5bd1e995u;
+  h ^= h >> 15;
+  return h;
+}
+inline float clamp255(float v) { return v > 255.0F ? 255.0F : (v < 0.0F ? 0.0F : v); }
+Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {
+  float nx = -dhdx, nz = -dhdz;
+  float inv = 1.0F / sqrtf(nx * nx + 1.0F + nz * nz);
+  // Sun normalize(-0.45, 0.80, 0.40), as in racer_solid.
+  float d = (nx * -0.459F + 0.816F + nz * 0.408F) * inv;
+  if (d < 0.0F) d = 0.0F;
+  if (natural) {
+    float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
+    float t = (steep - 0.75F) * 2.5F;
+    if (t > 0.0F) {
+      if (t > 1.0F) t = 1.0F;
+      r += (124.0F - r) * t;
+      g += (118.0F - g) * t;
+      b += (136.0F - b) * t;
+    }
+  }
+  float grain = (static_cast<float>(hash2(gx, gz) & 255) * (1.0F / 255.0F) - 0.5F) * 0.07F;
+  float sun = 0.62F + 0.40F * d + grain;
+  float cool = (1.0F - d) * 0.22F;
+  return Color(clamp255(r * sun * (1.0F - cool)), clamp255(g * sun * (1.0F - cool * 0.55F)),
+               clamp255(b * sun * (1.0F + cool * 0.20F)), 128.0F);
+}
+Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz) {
+  Color base = matColor(c, 1.0F);
+  bool natural = c.n == 0 || (c.s[c.n - 1].mat == Terrain::MatSnow && (c.s[c.n - 1].flags & 3) == 0);
+  return litColor(base.r, base.g, base.b, dhdx, dhdz, gx, gz, natural);
+}
+#endif
+
 Color lerpColor(const Color& a, const Color& b, float t) {
   return Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 128.0F);
 }
@@ -148,7 +190,12 @@ void GroundRenderer::ringCorner(int cx, int cz, float* h, Color* c) {
     float dz = (Terrain::generator(x, z + e) - Terrain::generator(x, z - e)) / (2.0F * e);
     float s = shadeOf(dx, dz);
     ringH[j][i] = hc;
+#ifndef RACER_TERRAIN_WIRE
+    (void)s;
+    ringC[j][i] = litColor(kSnowR, kSnowG, kSnowB, dx, dz, cx * 16, cz * 16, true);
+#else
     ringC[j][i] = Color(kSnowR * s, kSnowG * s, kSnowB * s, 128.0F);
+#endif
     ringKeyX[j][i] = cx;
     ringKeyZ[j][i] = cz;
   }
@@ -244,7 +291,11 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
         float dz = (s->h[j + 2][i + 1] - s->h[j][i + 1]) / (2.0F * d);
         int lx = i * kFineStep < 32 ? i * kFineStep : 31;
         int lz = j * kFineStep < 32 ? j * kFineStep : 31;
+#ifndef RACER_TERRAIN_WIRE
+        col = matColorLit(cols ? cols[lz * 32 + lx] : none, dx, dz, s->cx * 16 + i, s->cz * 16 + j);
+#else
         col = matColor(cols ? cols[lz * 32 + lx] : none, shadeOf(dx, dz));
+#endif
       }
       s->col[j][i] = col;
     }
@@ -1205,7 +1256,12 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
     float dz = (Terrain::generator(x, z + e) - hc) / e;
     float sh = shadeOf(dx, dz);
     outerH[j][i] = hc;
+#ifndef RACER_TERRAIN_WIRE
+    (void)sh;
+    outerC[j][i] = litColor(kSnowR, kSnowG, kSnowB, dx, dz, ox * 32, oz * 32, true);
+#else
     outerC[j][i] = Color(kSnowR * sh, kSnowG * sh, kSnowB * sh, 128.0F);
+#endif
     outerKeyX[j][i] = ox;
     outerKeyZ[j][i] = oz;
   }

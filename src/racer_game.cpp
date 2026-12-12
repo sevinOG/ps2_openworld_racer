@@ -5265,7 +5265,9 @@ void RacerGame::loop() {
   }
 #endif
   TCOST(5);
-  drawTerrainEdits();
+#ifdef RACER_TERRAIN_WIRE
+  drawTerrainEdits();  // M18: the solid lit ground shows the dig; the line grid is the fallback
+#endif
   TCOST(6);
   PROF_LAP(ProfWorld);
   drawBench();
