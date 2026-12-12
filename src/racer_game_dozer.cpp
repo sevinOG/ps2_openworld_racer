@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #if defined(RACER_LOADER_TEST) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_BACKDRAG)
 #include <stdio.h>
@@ -162,10 +163,97 @@ void RacerGame::keepDozerOutOfNearClip() {
   }
 }
 
+#ifndef RACER_DOZER_WIRE
+// M17: rounded solid dozer (Solid kit). -DRACER_DOZER_WIRE keeps lines.
+void RacerGame::drawDozerSolid() {
+  using namespace Solid;
+  const Dozer& D = dozer;
+  const Color yellow(236.0F, 172.0F, 28.0F), yellowD(196.0F, 138.0F, 22.0F);
+  const Color dark(70.0F, 68.0F, 78.0F), black(34.0F, 34.0F, 40.0F);
+  const Color steel(176.0F, 176.0F, 186.0F), chrome(222.0F, 226.0F, 236.0F);
+  const Color glass(92.0F, 128.0F, 160.0F), lipC(150.0F, 150.0F, 160.0F);
+  const Color snowC(246.0F, 250.0F, 255.0F), dirtC(150.0F, 110.0F, 70.0F), rubC(150.0F, 144.0F, 140.0F);
+  setLowDetail(!inDozer && isFar(D.origin, 26.0F));
+  Key key;
+  key.add(D.origin); key.add(D.tF); key.add(D.tU); key.add(D.tR);
+  key.add(D.edgeUpM(-1.0F)); key.add(D.edgeUpM(1.0F)); key.add(D.ripD);
+  key.add(D.trackPhase[0]); key.add(D.trackPhase[1]); key.add(D.fill());
+  key.add(static_cast<float>(D.loadG[0])); key.add(static_cast<float>(D.loadG[1])); key.add(static_cast<float>(D.loadG[2]));
+  key.add(lowDetail() ? 1.0F : 0.0F); key.add(inDozer && firstPerson ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheDozer, key.v, key.n)) {
+  Frame F;
+  F.set(D.origin, D.tF, D.tU, D.tR, Terrain::kUnitsPerMetre);
+  const float k = Terrain::kUnitsPerMetre;
+  auto TP = [&](float f, float u, float r) { return F.p(f, u, r); };
+  shadow(F, 2.6F, 1.7F);
+  const float hl = 0.5F * Dozer::kTrackLenM, th = Dozer::kTrackHM;
+  for (int s = -1; s <= 1; s += 2) {
+    float cx = 0.5F * Dozer::kGaugeM * static_cast<float>(s);
+    float r0 = cx - 0.5F * Dozer::kShoeM, r1 = cx + 0.5F * Dozer::kShoeM;
+    track(F, hl - 0.5F * th, 0.5F * th, th, r0, r1, D.trackPhase[s < 0 ? 0 : 1], black, steel);
+  }
+  // Engine hood (rounded nose), cab and ROPS behind.
+  cbox(F, -0.9F, 1.6F, 0.75F, 1.75F, -0.75F, 0.75F, 0.12F, yellow, true);
+  cbox(F, -1.5F, -0.2F, 0.75F, 1.85F, -0.85F, 0.85F, 0.10F, yellow, true);
+  if (!(inDozer && firstPerson)) cabin(F, -1.45F, -0.25F, 1.85F, 2.85F, -0.80F, 0.80F, dark, glass, 2.0F);
+  prism(TP(1.2F, 1.75F, 0.3F), TP(1.2F, 2.3F, 0.3F), 0.06F, k, 6, F.f, black, false, true);  // exhaust
+  // Blade: curved moldboard across the (tilted) edge, push arms, lift rams.
+  const float hw = 0.5F * Dozer::kBladeWM, bF = Dozer::kBladeF;
+  V3 e0 = TP(bF, D.edgeUpM(-hw), -hw), e1 = TP(bF, D.edgeUpM(hw), hw);
+  Frame B;
+  B.set((e0 + e1) * 0.5F, F.f, F.u, unit(e1 - e0), k);
+  {
+    const float bf[4] = {0.0F, -0.25F, -0.30F, -0.05F};
+    const float bu[4] = {0.0F, 0.45F, 0.95F, Dozer::kBladeHM};
+    openShell(B, bf, bu, 4, -hw, hw, yellow, lipC);
+  }
+  for (int s = -1; s <= 1; s += 2) {
+    float lat = 1.2F * static_cast<float>(s);
+    prism(TP(0.2F, 0.45F, lat), B.p(-0.35F, 0.3F, lat), 0.09F, k, 6, F.u, yellowD);  // push arm
+    ram(TP(1.3F, 1.5F, 0.55F * s), B.p(-0.30F, 1.0F, 0.9F * s), 0.07F, k, dark, chrome);
+  }
+  // Ripper: beam and shanks.
+  float rd = D.ripD;
+  prism(TP(-hl, 0.9F, -1.1F), TP(-hl, 0.9F, 1.1F), 0.08F, k, 6, F.u, yellowD);
+  for (int i = 0; i < Dozer::kShanks; i++) {
+    float lat = (static_cast<float>(i) - 0.5F * (Dozer::kShanks - 1)) * Dozer::kShankSpacingM;
+    V3 top = TP(-hl - 0.2F, 0.95F, lat);
+    V3 tip = TP(Dozer::kRipF, -rd, lat);
+    beam(TP(-hl, 0.9F, lat), top, 0.06F, k, yellowD);
+    beam(top, tip, 0.05F, k, steel);
+    beam(tip, TP(Dozer::kRipF + 0.18F, -rd + 0.05F, lat), 0.04F, k, lipC);
+  }
+  float f = D.fill();
+  if (f > 0.01F) {
+    float hgt = clampD(f, 0.0F, 1.2F) * 1.2F;
+    const Color& lc = D.loadG[2] > D.loadG[1] ? rubC : (D.loadG[1] > D.loadG[0] / 4 ? dirtC : snowC);
+    const float lf[3] = {0.05F, 0.05F, 0.9F * hgt + 0.1F};
+    const float lu[3] = {0.0F, hgt, 0.0F};
+    Frame L;
+    L.set(B.o, F.f, F.u, B.r, k);
+    for (int i = 0; i < 2; i++) {
+      float la = -hw + 0.2F + (2.0F * hw - 0.4F) * static_cast<float>(i);
+      tri(Body, L.p(lf[0], lu[0], la), L.p(lf[1], lu[1] * 0.5F, la), L.p(lf[2] * 0.7F, lu[2], la), lc);
+    }
+    quad(Body, L.p(lf[1], hgt, -0.3F), L.p(lf[2], 0.0F, -hw + 0.2F), L.p(lf[2], 0.0F, hw - 0.2F), L.p(lf[1], hgt, 0.3F), lc);
+    quad(Body, L.p(lf[1], hgt, -0.3F), L.p(lf[1], 0.5F * hgt, -hw + 0.2F), L.p(lf[2], 0.0F, -hw + 0.2F), L.p(lf[1], hgt, -0.3F), lc);
+    quad(Body, L.p(lf[1], hgt, 0.3F), L.p(lf[1], 0.5F * hgt, hw - 0.2F), L.p(lf[2], 0.0F, hw - 0.2F), L.p(lf[1], hgt, 0.3F), lc);
+  }
+  cacheEnd(kCacheDozer);
+  }
+  setLowDetail(false);
+  if (!inDozer && !inExcav && !inLoader && !inCar && !atBench && nearDozer()) doorHint(dozerDoorPoint());
+}
+#endif
+
 void RacerGame::drawDozer() {
   // M14: a parked machine wholly outside the view cone is skipped.
   if (!inDozer && !machineInView(dozer.origin, 8.0F, nullptr)) return;
   const Dozer& D = dozer;
+#ifndef RACER_DOZER_WIRE
+  drawDozerSolid();
+  return;
+#endif
   Color yellow(250.0F, 186.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);
   Color track(60.0F, 60.0F, 72.0F);

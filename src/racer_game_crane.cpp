@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
@@ -215,6 +216,118 @@ void RacerGame::keepCraneOutOfNearClip() {
 
 // M14: the parked crane truck past 20 units: chassis, cab, pedestal, the six
 // wheels as squares and the boom, jib and rope, about 70 lines.
+#ifndef RACER_CRANE_WIRE
+// M17: rounded solid crane truck (Solid kit). -DRACER_CRANE_WIRE keeps lines.
+void RacerGame::drawCraneSolid(bool far) {
+  using namespace Solid;
+  const CraneTruck& D = crane;
+  const Color yellow(236.0F, 180.0F, 28.0F), yellowD(196.0F, 146.0F, 22.0F);
+  const Color dark(70.0F, 68.0F, 78.0F), tire(36.0F, 36.0F, 44.0F), hub(200.0F, 198.0F, 206.0F);
+  const Color steel(176.0F, 176.0F, 186.0F), chrome(222.0F, 226.0F, 236.0F), glass(92.0F, 128.0F, 160.0F);
+  const Color lipC(230.0F, 110.0F, 50.0F), crateC(210.0F, 120.0F, 56.0F);
+  setLowDetail(far);
+  const float k = kCU;
+  Frame F;
+  F.set(D.origin, D.tF, D.tU, D.tR, k);
+  auto TP = [&](float f, float u, float r) { return F.p(f, u, r); };
+  Tyra::Vec4 hk = D.hookPoint();
+  Key key;
+  key.add(D.origin); key.add(D.tF); key.add(D.tU); key.add(D.tR);
+  key.add(D.steerA); key.add(D.wheelPhase); key.add(D.jack); key.add(D.beam);
+  key.add(D.slew); key.add(D.elev); key.add(D.ext); key.add(D.jibA); key.add(hk);
+  key.add(far ? 1.0F : 0.0F); key.add(inCrane && firstPerson ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheCrane, key.v, key.n)) {
+    shadow(F, 4.0F, 1.5F);
+    const float wr = 0.55F;
+    const float lift = -0.14F * D.jack;
+    float spin = D.wheelPhase / wr;
+    const float wf[3] = {CraneTruck::kFrontF, CraneTruck::kRearF, CraneTruck::kRearF + 1.1F};
+    for (int s = -1; s <= 1; s += 2) {
+      float rc = 1.05F * static_cast<float>(s);
+      for (int w = 0; w < 3; w++) {
+        float ang = w == 0 ? D.steerA : 0.0F;
+        V3 ax = unit(F.r * cosf(ang) - F.f * sinf(ang)) * static_cast<float>(s);
+        wheel(TP(wf[w], wr + lift, rc), ax, wr * k, 0.20F * k, spin, tire, hub);
+      }
+    }
+    cbox(F, -3.4F, 2.7F, 0.9F, 1.15F, -1.0F, 1.0F, 0.05F, yellowD);
+    if (!(inCrane && firstPerson)) cabin(F, 0.7F, 2.7F, 1.15F, 2.9F, -1.0F, 1.0F, yellow, glass, 1.9F);
+    for (int s = -1; s <= 1; s += 2) {
+      float r = 0.97F * static_cast<float>(s);
+      beam(TP(-1.8F, 1.15F, r), TP(-1.8F, 1.55F, r), 0.03F, k, dark);
+      beam(TP(0.5F, 1.15F, r), TP(0.5F, 1.55F, r), 0.03F, k, dark);
+      beam(TP(-1.8F, 1.55F, r), TP(0.5F, 1.55F, r), 0.03F, k, dark);
+    }
+    cbox(F, -3.2F, -2.0F, 1.15F, 1.75F, -0.6F, 0.6F, 0.10F, yellow, true);
+    {
+      float w = 1.05F + 1.40F * D.beam;
+      float jd = 0.75F * (1.0F - D.jack) + 0.05F;
+      for (int fi = 0; fi < 2; fi++) {
+        float f = fi ? CraneTruck::kOutF1 : CraneTruck::kOutF0;
+        for (int s = -1; s <= 1; s += 2) {
+          cbox(F, f - 0.09F, f + 0.09F, 0.66F, 0.84F, s * 0.9F, s * w, 0.03F, steel);
+          prism(TP(f, 0.75F, s * w), TP(f, jd, s * w), 0.06F, k, 6, F.f, steel);
+          cbox(F, f - 0.2F, f + 0.2F, jd - 0.05F, jd, s * w - 0.2F, s * w + 0.2F, 0.02F, dark);
+        }
+      }
+    }
+    {
+      float cs = cosf(D.slew), sn = sinf(D.slew);
+      float L = CraneTruck::kBoomBaseM + D.ext * CraneTruck::kBoomExtM;
+      auto BP = [&](float along, float elevA) {
+        return TP(CraneTruck::kSlewF + along * cosf(elevA) * cs, CraneTruck::kSlewU + along * sinf(elevA),
+                  along * cosf(elevA) * sn);
+      };
+      prism(TP(CraneTruck::kSlewF, 1.15F, 0.0F), TP(CraneTruck::kSlewF, 1.80F, 0.0F), 0.45F, k, 12, F.f, yellowD, false,
+            true);
+      V3 side = unit(F.r * cs - F.f * sn);
+      prism(BP(-0.4F, D.elev), BP(CraneTruck::kBoomBaseM, D.elev), 0.24F, k, 8, side, yellow);
+      prism(BP(CraneTruck::kBoomBaseM - 0.3F, D.elev), BP(L, D.elev), 0.17F, k, 8, side, lipC);
+      float rb = L * cosf(D.elev), hb = L * sinf(D.elev);
+      float je = D.elev - D.jibA;
+      V3 bt = BP(L, D.elev);
+      V3 jt = TP(CraneTruck::kSlewF + (rb + CraneTruck::kJibM * cosf(je)) * cs,
+                 CraneTruck::kSlewU + hb + CraneTruck::kJibM * sinf(je), (rb + CraneTruck::kJibM * cosf(je)) * sn);
+      prism(bt, jt, 0.09F, k, 6, side, yellow);
+      ram(TP(CraneTruck::kSlewF + 0.6F * cs, 1.8F, 0.6F * sn), BP(1.8F, D.elev), 0.11F, k, dark, chrome);
+      V3 h = v3(hk);
+      line(Tyra::Vec4(jt.x, jt.y, jt.z), hk, steel);
+      Frame H;
+      H.set(h, F.f, F.u, F.r, k);
+      cbox(H, -0.12F, 0.12F, -0.05F, 0.25F, -0.08F, 0.08F, 0.03F, lipC);
+    }
+    cacheEnd(kCacheCrane);
+  } else {
+    // The rope stays a line (lines are not cached).
+    float cs = cosf(D.slew), sn = sinf(D.slew);
+    float L = CraneTruck::kBoomBaseM + D.ext * CraneTruck::kBoomExtM;
+    float rb = L * cosf(D.elev), hb = L * sinf(D.elev);
+    float je = D.elev - D.jibA;
+    V3 jt = TP(CraneTruck::kSlewF + (rb + CraneTruck::kJibM * cosf(je)) * cs,
+               CraneTruck::kSlewU + hb + CraneTruck::kJibM * sinf(je), (rb + CraneTruck::kJibM * cosf(je)) * sn);
+    line(Tyra::Vec4(jt.x, jt.y, jt.z), hk, steel);
+  }
+  {
+    Tyra::Vec4 c = crateCentre(D);
+    float yw = gCrate.state == 2 ? gCrate.yaw : D.yaw;
+    if (gCrate.state != 3) {
+      float cy = cosf(yw), sy = sinf(yw);
+      float h = kCrateHalfM * kCU, hv = 0.5F * kCrateHM * kCU;
+      Frame C;
+      C.set(v3(c), V3(sy, 0.0F, cy), V3(0.0F, 1.0F, 0.0F), V3(cy, 0.0F, -sy), 1.0F);
+      cbox(C, -h, h, -hv, hv, -h, h, 0.06F * h, crateC, true);
+      if (gCrate.state == 1) {
+        line(hk, Tyra::Vec4(c.x, c.y + hv, c.z), steel);
+      }
+    }
+  }
+  setLowDetail(false);
+  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !inCrane && !atBench &&
+      nearCrane())
+    doorHint(craneDoorPoint());
+}
+#endif
+
 void RacerGame::drawCraneFar() {
   const CraneTruck& D = crane;
   Color yellow(240.0F, 190.0F, 30.0F);
@@ -267,6 +380,14 @@ void RacerGame::drawCraneFar() {
 }
 
 void RacerGame::drawCrane() {
+#ifndef RACER_CRANE_WIRE
+  {
+    float camD = 0.0F;
+    if (!inCrane && !machineInView(crane.origin, 20.0F, &camD)) return;
+    drawCraneSolid(!inCrane && camD > 20.0F);
+    return;
+  }
+#endif
   // A parked machine far from the camera is not worth its few hundred lines
   // a frame (they cost the busy test scenes about half a millisecond), but
   // it must not vanish either (M13's 20 unit cut made it pop in and out as

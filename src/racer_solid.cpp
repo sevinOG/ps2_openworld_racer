@@ -3,6 +3,8 @@
 #include <malloc.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "debug/tyra_prof.hpp"
 #include "gfx/racer_gfx.hpp"
@@ -18,7 +20,7 @@ using Tyra::Vec4;
 
 namespace {
 
-constexpr int kCap[kBatches] = {3600, 360, 720, 192};
+constexpr int kCap[kBatches] = {12000, 1500, 1800, 1152};
 
 struct B {
   Vec4* v = nullptr;
@@ -380,7 +382,77 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   if (gCyc > gWorst) gWorst = gCyc;
 }
 
+namespace {
+struct Slot {
+  float key[64];
+  int nkey = -1;
+  int start[kBatches] = {0, 0, 0, 0};
+  int n[kBatches] = {0, 0, 0, 0};
+  int cap[kBatches] = {0, 0, 0, 0};
+  Vec4* v[kBatches] = {nullptr, nullptr, nullptr, nullptr};
+  Color* c[kBatches] = {nullptr, nullptr, nullptr, nullptr};
+  Vec4* st[kBatches] = {nullptr, nullptr, nullptr, nullptr};
+};
+Slot gSlot[kCacheSlots];
+}  // namespace
+
+bool cacheBegin(int si, const float* key, int nkey) {
+  Slot& sl = gSlot[si];
+  if (nkey > 64) nkey = 64;
+  bool hit = sl.nkey == nkey && memcmp(sl.key, key, sizeof(float) * nkey) == 0;
+  if (hit) {
+    for (int i = 0; i < kBatches; i++) {
+      B& b = gB[i];
+      int m = sl.n[i];
+      if (m <= 0) continue;
+      if (b.n + m > b.cap) return false;  // no room: rebuild (rare)
+    }
+    for (int i = 0; i < kBatches; i++) {
+      B& b = gB[i];
+      int m = sl.n[i];
+      if (m <= 0) continue;
+      memcpy(b.v + b.n, sl.v[i], sizeof(Vec4) * m);
+      memcpy(b.c + b.n, sl.c[i], sizeof(Color) * m);
+      if (b.st && sl.st[i]) memcpy(b.st + b.n, sl.st[i], sizeof(Vec4) * m);
+      b.n += m;
+    }
+    return true;
+  }
+  memcpy(sl.key, key, sizeof(float) * nkey);
+  sl.nkey = -2 - nkey;  // pending until cacheEnd
+  for (int i = 0; i < kBatches; i++) sl.start[i] = gB[i].n;
+  return false;
+}
+
+void cacheEnd(int si) {
+  Slot& sl = gSlot[si];
+  if (sl.nkey >= -1) return;
+  for (int i = 0; i < kBatches; i++) {
+    B& b = gB[i];
+    int m = b.n - sl.start[i];
+    if (m < 0) m = 0;
+    if (m > sl.cap[i]) {
+      free(sl.v[i]);
+      free(sl.c[i]);
+      free(sl.st[i]);
+      int cap = m + 96;
+      sl.v[i] = static_cast<Vec4*>(memalign(64, sizeof(Vec4) * cap));
+      sl.c[i] = static_cast<Color*>(memalign(64, sizeof(Color) * cap));
+      sl.st[i] = b.st ? static_cast<Vec4*>(memalign(64, sizeof(Vec4) * cap)) : nullptr;
+      sl.cap[i] = cap;
+    }
+    if (m > 0) {
+      memcpy(sl.v[i], b.v + sl.start[i], sizeof(Vec4) * m);
+      memcpy(sl.c[i], b.c + sl.start[i], sizeof(Color) * m);
+      if (b.st) memcpy(sl.st[i], b.st + sl.start[i], sizeof(Vec4) * m);
+    }
+    sl.n[i] = m;
+  }
+  sl.nkey = -2 - sl.nkey;
+}
+
 int lastTris() { return gTris; }
+V3 eyePos() { return V3(gEye.x, gEye.y, gEye.z); }
 unsigned lastCycles() { return gCyc; }
 unsigned lastBuildCycles() { return gBuild; }
 unsigned takeWorstCycles() {

@@ -460,6 +460,12 @@ void RacerGame::drawExcavatorSolid() {
 #endif
   const Excavator& E = excav;
   const bool seatedFp = inExcav && firstPerson;  // camera is inside the cab
+  Key key;
+  key.add(E.origin); key.add(E.hF); key.add(E.hU); key.add(E.hR); key.add(E.tF); key.add(E.tU); key.add(E.tR);
+  key.add(E.q1); key.add(E.q2); key.add(E.q3); key.add(E.trackPhase[0]); key.add(E.trackPhase[1]);
+  key.add(E.fill()); key.add(static_cast<float>(E.loadSoilG)); key.add(static_cast<float>(E.loadG));
+  key.add(seatedFp ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheExcav, key.v, key.n)) {
   const Color yellow(236.0F, 172.0F, 28.0F);
   const Color yellowD(196.0F, 138.0F, 22.0F);
   const Color dark(70.0F, 68.0F, 78.0F);
@@ -1057,6 +1063,8 @@ void RacerGame::drawExcavatorSolid() {
         quad(Body, a, b, c, d, lc);
       }
     }
+  }
+  cacheEnd(kCacheExcav);
   }
   SEC();
   gSecFrames++;

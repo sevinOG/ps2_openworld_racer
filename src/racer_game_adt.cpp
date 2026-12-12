@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
@@ -127,9 +128,75 @@ void RacerGame::updateAdtCamera(float dt) {
   camPos = Vec4(camLook.x - sy * dist * 0.7F, camLook.y + 6.0F, camLook.z - cy * dist * 0.7F);
 }
 
+#ifndef RACER_ADT_WIRE
+// M17: rounded solid articulated dump truck (Solid kit). -DRACER_ADT_WIRE keeps lines.
+void RacerGame::drawAdtSolid() {
+  using namespace Solid;
+  const DumpTruck& T = adt;
+  const Color yellow(236.0F, 180.0F, 34.0F), yellowD(196.0F, 146.0F, 26.0F);
+  const Color dark(70.0F, 68.0F, 78.0F), rubber(36.0F, 36.0F, 44.0F), hub(206.0F, 204.0F, 214.0F);
+  const Color steel(176.0F, 176.0F, 186.0F), glass(92.0F, 128.0F, 160.0F), bedC(196.0F, 92.0F, 52.0F);
+  const Color snowC(246.0F, 250.0F, 255.0F), dirtC(128.0F, 98.0F, 78.0F);
+  setLowDetail(!inAdt && isFar(T.joint, 24.0F));
+  Tyra::Vec4 bo = T.bedPoint(0.0F, 0.0F, 0.0F), bz = T.bedPoint(1.0F, 0.0F, 0.0F), by = T.bedPoint(0.0F, 1.0F, 0.0F);
+  Key key;
+  key.add(T.joint); key.add(T.cF); key.add(T.cU); key.add(T.bF); key.add(T.bU);
+  for (int i = 0; i < 4; i++) key.add(T.wheel[i]);
+  key.add(bo); key.add(bz); key.add(by); key.add(T.wheelSpin); key.add(T.fill());
+  key.add(static_cast<float>(T.loadG)); key.add(static_cast<float>(T.loadSoilG));
+  key.add(lowDetail() ? 1.0F : 0.0F); key.add(inAdt && firstPerson ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheAdt, key.v, key.n)) {
+    Frame C, Bd;
+    C.set(T.joint, T.cF, T.cU, T.cR, 1.0F);
+    Bd.set(v3(bo), unit(v3(bz) - v3(bo)), unit(v3(by) - v3(bo)), v3(T.bR), 1.0F);
+    shadow(C, 1.6F, 1.5F);
+    shadow(Bd, 2.0F, 1.5F);
+    for (int i = 0; i < 4; i++) {
+      V3 c = v3(T.wheel[i]);
+      V3 ax = v3(i < 2 ? T.cR : T.bR);
+      if (dot(ax, c - v3(T.wheel[i ^ 1])) < 0.0F) ax = ax * -1.0F;
+      wheel(c, ax, T.tireR, 0.28F, T.wheelSpin, rubber, hub);
+    }
+    prism(v3(T.wheel[0]), v3(T.wheel[1]), 0.09F, 1.0F, 6, v3(T.cU), dark, false, false);
+    prism(v3(T.wheel[2]), v3(T.wheel[3]), 0.09F, 1.0F, 6, v3(T.bU), dark, false, false);
+    prism(v3(T.cabAxle), v3(T.joint), 0.07F, 1.0F, 6, v3(T.cU), steel);
+    prism(v3(T.joint), v3(T.bodyAxle), 0.07F, 1.0F, 6, v3(T.bU), steel);
+    prism(v3(T.joint) + v3(T.cU) * -0.2F, v3(T.joint) + v3(T.cU) * 0.6F, 0.08F, 1.0F, 6, v3(T.cF), steel);
+    cbox(C, 0.15F, 1.85F, 0.15F, 0.55F, -0.70F, 0.70F, 0.10F, yellow, true);
+    if (!(inAdt && firstPerson)) cabin(C, 0.70F, 1.55F, 0.55F, 1.25F, -0.62F, 0.62F, yellow, glass, 0.80F);
+    // Dump body: a tub (floor, two sides, head board), tail open.
+    const float t0 = DumpTruck::kTailZ, h0 = DumpTruck::kHeadZ, fy = DumpTruck::kFloorY;
+    const float hb = DumpTruck::kBodyH, hw = DumpTruck::kBodyHalfW, w = 0.06F;
+    cbox(Bd, t0, h0, fy - w, fy, -hw, hw, 0.02F, bedC);
+    cbox(Bd, t0, h0, fy, fy + hb, -hw, -hw + w, 0.025F, bedC, true);
+    cbox(Bd, t0, h0, fy, fy + hb, hw - w, hw, 0.025F, bedC, true);
+    cbox(Bd, h0 - w, h0 + 0.10F, fy, fy + hb + 0.25F, -hw, hw, 0.04F, bedC);
+    cbox(Bd, t0 + 0.4F, h0 - 0.3F, fy - 0.30F, fy - w, -0.30F, 0.30F, 0.04F, dark);  // sub-frame
+    if (T.loadG > 0) {
+      float t = T.fill();
+      if (t > 1.0F) t = 1.0F;
+      float y = fy + 0.08F + t * (hb - 0.15F);
+      const Color& fillC = T.loadSoilG > T.loadG / 2 ? dirtC : snowC;
+      quad(Body, Bd.p(t0 + 0.08F, y, -hw + 0.08F), Bd.p(h0 - 0.05F, y, -hw + 0.08F), Bd.p(h0 - 0.05F, y, hw - 0.08F),
+           Bd.p(t0 + 0.08F, y, hw - 0.08F), fillC);
+      quad(Body, Bd.p(t0 + 0.08F, y, -hw + 0.08F), Bd.p(t0 + 0.08F, y, hw - 0.08F), Bd.p(t0 + 0.08F, fy, hw - 0.08F),
+           Bd.p(t0 + 0.08F, fy, -hw + 0.08F), fillC);
+    }
+    ram(v3(T.joint) + v3(T.bU) * 0.15F, Bd.p(h0, fy, 0.0F), 0.08F, 1.0F, dark, steel);
+    cacheEnd(kCacheAdt);
+  }
+  setLowDetail(false);
+  if (!inAdt && !inLoader && !inCar && !inExcav && !inDozer && !atBench && nearAdt()) doorHint(adtDoorPoint());
+}
+#endif
+
 void RacerGame::drawAdt() {
   // M14: a parked machine wholly outside the view cone is skipped.
   if (!inAdt && !machineInView(adt.joint, 10.0F, nullptr)) return;
+#ifndef RACER_ADT_WIRE
+  drawAdtSolid();
+  return;
+#endif
   const DumpTruck& T = adt;
   Color yellow(250.0F, 196.0F, 40.0F);
   Color dark(90.0F, 86.0F, 104.0F);

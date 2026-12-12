@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -201,6 +202,170 @@ void RacerGame::keepLoaderOutOfNearClip() {
   }
 }
 
+#ifndef RACER_LOADER_WIRE
+// M17: rounded solid wheel loader (Solid kit). -DRACER_LOADER_WIRE keeps lines.
+void RacerGame::drawLoaderSolid() {
+  using namespace Solid;
+  const WheelLoader& L = loader;
+  const Color yellow(236.0F, 180.0F, 34.0F), yellowD(196.0F, 146.0F, 26.0F);
+  const Color dark(70.0F, 68.0F, 78.0F), rubber(36.0F, 36.0F, 44.0F), hub(206.0F, 204.0F, 214.0F);
+  const Color steel(176.0F, 176.0F, 186.0F), chrome(222.0F, 226.0F, 236.0F);
+  const Color glass(92.0F, 128.0F, 160.0F), lipC(150.0F, 150.0F, 160.0F), snowC(246.0F, 250.0F, 255.0F);
+  setLowDetail(!inLoader && isFar(L.joint, 24.0F));
+  Key key;
+  key.add(L.joint); key.add(L.rearAxle); key.add(L.rF); key.add(L.rU); key.add(L.fF); key.add(L.fU); key.add(L.rAxle);
+  for (int i = 0; i < 4; i++) key.add(L.wheel[i]);
+  key.add(L.lift); key.add(L.tilt); key.add(L.wheelSpin); key.add(L.fill());
+  key.add(static_cast<float>(L.loadSoilG)); key.add(static_cast<float>(L.loadG));
+  key.add(lowDetail() ? 1.0F : 0.0F); key.add(inLoader && firstPerson ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheLoader, key.v, key.n)) {
+    Frame R, Fr;
+    R.set(L.rearAxle, L.rF, L.rU, L.rR, 1.0F);
+    Fr.set(L.joint, L.fF, L.fU, L.fR, 1.0F);
+    const float k = 1.0F;
+    shadow(R, 2.6F, 1.5F);
+    {
+      Frame S;
+      S.set((L.wheel[0] + L.wheel[3]) * 0.5F, L.fF, L.fU, L.fR, 1.0F);
+    }
+    for (int i = 0; i < 4; i++) {
+      Tyra::Vec4 ax4 = i < 2 ? L.rAxle : L.fR;
+      V3 c = v3(L.wheel[i]);
+      V3 other = v3(L.wheel[i ^ 1]);
+      V3 ax = v3(ax4);
+      if (dot(ax, c - other) < 0.0F) ax = ax * -1.0F;
+      wheel(c, ax, L.tireR, 0.30F, L.wheelSpin, rubber, hub);
+    }
+    prism(v3(L.wheel[0]), v3(L.wheel[1]), 0.10F, k, 6, v3(L.rU), dark, false, false);
+    prism(v3(L.wheel[2]), v3(L.wheel[3]), 0.10F, k, 6, v3(L.fU), dark, false, false);
+    // Rear frame: rounded counterweight, engine hood, cab, fenders.
+    cbox(R, -1.40F, -1.05F, -0.20F, 0.70F, -0.78F, 0.78F, 0.14F, yellow, true);
+    cbox(R, -1.10F, 0.10F, 0.00F, 0.95F, -0.55F, 0.55F, 0.10F, yellow, true);
+    if (!(inLoader && firstPerson)) cabin(R, 0.10F, 1.05F, 0.30F, 2.35F, -0.62F, 0.62F, dark, glass, 1.25F);
+    cbox(R, -0.45F, 0.45F, 0.45F, 0.52F, -1.10F, -0.62F, 0.02F, yellowD);
+    cbox(R, -0.45F, 0.45F, 0.45F, 0.52F, 0.62F, 1.10F, 0.02F, yellowD);
+    // Front frame, fenders, arm towers, articulation pin.
+    cbox(Fr, 0.00F, 1.70F, -0.15F, 0.35F, -0.45F, 0.45F, 0.06F, yellow);
+    cbox(Fr, -0.45F, 0.45F, 0.45F, 0.52F, -1.10F, -0.50F, 0.02F, yellowD);
+    cbox(Fr, -0.45F, 0.45F, 0.45F, 0.52F, 0.50F, 1.10F, 0.02F, yellowD);
+    const float pz = WheelLoader::kArmPivotZ, py = WheelLoader::kArmPivotY;
+    for (int s = -1; s <= 1; s += 2) {
+      float x = 0.48F * static_cast<float>(s);
+      const float tf[3] = {0.05F, 0.95F, pz};
+      const float tu[3] = {0.35F, 0.35F, py};
+      extrude(Fr, tf, tu, 3, x - 0.04F, x + 0.04F, 0.015F, yellow, true);
+    }
+    prism(v3(L.joint) + v3(L.fU) * -0.2F, v3(L.joint) + v3(L.fU) * 0.6F, 0.06F, k, 6, v3(L.fF), steel);
+    // Lift arms: bevelled bars, lift rams, cross tube.
+    float az = pz + WheelLoader::kArmLen * cosf(L.lift), ay = py + WheelLoader::kArmLen * sinf(L.lift);
+    float dz = az - pz, dy = ay - py;
+    float nz = -dy / WheelLoader::kArmLen, ny = dz / WheelLoader::kArmLen;
+    auto AZ = [&](float t, float off) { return pz + dz * t + nz * off; };
+    auto AY = [&](float t, float off) { return py + dy * t + ny * off; };
+    for (int s = -1; s <= 1; s += 2) {
+      float x = 0.58F * static_cast<float>(s);
+      const float af[4] = {AZ(-0.04F, -0.08F), AZ(1.02F, -0.07F), AZ(0.92F, 0.13F), AZ(-0.04F, 0.15F)};
+      const float au[4] = {AY(-0.04F, -0.08F), AY(1.02F, -0.07F), AY(0.92F, 0.13F), AY(-0.04F, 0.15F)};
+      extrude(Fr, af, au, 4, x - 0.07F, x + 0.07F, 0.03F, yellow);
+      ram(Fr.p(1.15F, 0.05F, 0.68F * s), Fr.p(AZ(0.42F, -0.10F), AY(0.42F, -0.10F), 0.68F * s), 0.08F, k, dark, chrome);
+    }
+    prism(Fr.p(AZ(0.62F, 0.0F), AY(0.62F, 0.0F), -0.58F), Fr.p(AZ(0.62F, 0.0F), AY(0.62F, 0.0F), 0.58F), 0.07F, k, 6,
+          Fr.u, yellowD);
+    // Z-bar: crank, link and tilt ram.
+    {
+      float cz = AZ(0.62F, 0.32F), cy = AY(0.62F, 0.32F);
+      float lz, ly;
+      L.bucketLocal(-0.18F, 0.40F, &lz, &ly);
+      const float r1 = 0.50F, r2 = 1.15F;
+      float ex = lz - cz, ey = ly - cy;
+      float d = sqrtf(ex * ex + ey * ey);
+      float tz, ty;
+      if (d < 1e-4F || d > r1 + r2 || d < fabsf(r1 - r2)) {
+        float kk = d > 1e-4F ? r1 / d : 0.0F;
+        tz = cz + ex * kk;
+        ty = cy + ey * kk;
+      } else {
+        float a = (r1 * r1 - r2 * r2 + d * d) / (2.0F * d);
+        float h = sqrtf(r1 * r1 - a * a);
+        float mz = cz + ex * a / d, my = cy + ey * a / d;
+        float t1z = mz - ey * h / d, t1y = my + ex * h / d;
+        float t2z = mz + ey * h / d, t2y = my - ex * h / d;
+        bool first = t1y > t2y;
+        tz = first ? t1z : t2z;
+        ty = first ? t1y : t2y;
+      }
+      float bz = cz - (tz - cz) * 0.9F, by = cy - (ty - cy) * 0.9F;
+      prism(Fr.p(tz, ty, 0.0F), Fr.p(bz, by, 0.0F), 0.08F, k, 6, Fr.r, yellowD);
+      prism(Fr.p(cz, cy, -0.12F), Fr.p(cz, cy, 0.12F), 0.06F, k, 6, Fr.u, steel);
+      beam(Fr.p(tz, ty, 0.0F), Fr.p(lz, ly, 0.0F), 0.045F, k, steel);
+      ram(Fr.p(0.70F, 1.20F, 0.0F), Fr.p(bz, by, 0.0F), 0.09F, k, dark, chrome);
+    }
+    // Bucket shell in its own frame (bucketPoint is affine in u, w, x).
+    const float hw = WheelLoader::kBucketHalfW;
+    Frame B;
+    {
+      V3 o = v3(L.bucketPoint(0.0F, 0.0F, 0.0F));
+      V3 fu = v3(L.bucketPoint(1.0F, 0.0F, 0.0F)) - o, fw = v3(L.bucketPoint(0.0F, 1.0F, 0.0F)) - o;
+      B.set(o, unit(fu), unit(fw), v3(L.fR), 1.0F);
+    }
+    {
+      float pf[WheelLoader::kProfileN], pu[WheelLoader::kProfileN];
+      for (int i = 0; i < WheelLoader::kProfileN; i++) {
+        pf[i] = WheelLoader::kProfile[i][0];
+        pu[i] = WheelLoader::kProfile[i][1];
+      }
+      openShell(B, pf, pu, WheelLoader::kProfileN, -hw, hw, yellowD, lipC);
+    }
+    float f = L.fill();
+    if (f > 0.01F) {
+      const float* lip = WheelLoader::kProfile[0];
+      const float* heel = WheelLoader::kProfile[1];
+      const float* backLo = WheelLoader::kProfile[2];
+      const float* backHi = WheelLoader::kProfile[3];
+      const float* spill = WheelLoader::kProfile[4];
+      const float kOff = 0.06F;
+      float fs = f > 1.0F ? 1.0F : f;
+      float wLo = lip[1] + kOff, wHi = backHi[1] - kOff;
+      float level = wLo + fs * (wHi - wLo - 0.10F);
+      float heap = f > 1.0F ? (f - 1.0F) * 0.40F : 0.0F;
+      if (heap > 0.10F) heap = 0.10F;
+      const float xIn = hw - 0.08F;
+      Color dirtC(150.0F, 110.0F, 70.0F);
+      const Color& lc = L.loadSoilG * 2 > L.loadG ? dirtC : snowC;
+      auto surf = [&](float un, float xn) {
+        float peak = un < 0.70F ? un / 0.70F : (1.0F - un) / 0.30F;
+        if (peak < 0.0F) peak = 0.0F;
+        float w = level + heap * peak * (1.0F - xn * xn);
+        if (w > wHi) w = wHi;
+        if (w < wLo) w = wLo;
+        float uWall = backLo[0];
+        if (w < backLo[1]) {
+          float dw = backLo[1] - heel[1];
+          float t = dw > 1.0e-4F ? (w - heel[1]) / dw : 0.0F;
+          t = t < 0.0F ? 0.0F : (t > 1.0F ? 1.0F : t);
+          uWall = heel[0] + t * (backLo[0] - heel[0]);
+        }
+        float u0 = uWall + kOff;
+        float dwm = spill[1] - lip[1];
+        float tm = dwm > 1.0e-4F ? (w - lip[1]) / dwm : 0.0F;
+        tm = tm < 0.0F ? 0.0F : (tm > 1.0F ? 1.0F : tm);
+        float u1 = lip[0] + tm * (spill[0] - lip[0]) - kOff;
+        if (u1 < u0) u1 = u0;
+        return B.p(u0 + (u1 - u0) * un, w, xn * xIn);
+      };
+      for (int a = 0; a < 3; a++) {
+        for (int b = 0; b < 4; b++) {
+          float u0 = a / 3.0F, u1 = (a + 1) / 3.0F, x0 = -1.0F + b * 0.5F, x1 = x0 + 0.5F;
+          quad(Body, surf(u0, x0), surf(u1, x0), surf(u1, x1), surf(u0, x1), lc);
+        }
+      }
+    }
+    cacheEnd(kCacheLoader);
+  }
+  setLowDetail(false);
+}
+#endif
+
 void RacerGame::drawLoader() {
   // M14: a parked machine wholly outside the view cone is skipped.
   if (!inLoader && !machineInView(loader.joint, 8.0F, nullptr)) return;
@@ -213,6 +378,16 @@ void RacerGame::drawLoader() {
   Color lipC(255.0F, 120.0F, 60.0F);
   Color snowC(246.0F, 250.0F, 255.0F);
 
+#ifndef RACER_LOADER_WIRE
+  drawLoaderSolid();
+  (void)yellow;
+  (void)dark;
+  (void)rubber;
+  (void)hub;
+  (void)steel;
+  (void)lipC;
+  (void)snowC;
+#else
   for (int i = 0; i < 4; i++) {
     Vec4 axle = i < 2 ? L.rAxle : L.fR;
     drawWheel(L.wheel[i], axle, L.wheelSpin, L.tireR, rubber, hub);
@@ -417,6 +592,7 @@ void RacerGame::drawLoader() {
     }
   }
 
+#endif
   // M9: the lift cap hoses (black; amber weeping, red split), the oil
   // spraying out of a leak, and a loose rock.
   {

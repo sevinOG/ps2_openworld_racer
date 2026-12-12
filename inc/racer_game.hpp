@@ -322,6 +322,21 @@ class RacerGame : public Tyra::Game {
   void keepExcavOutOfNearClip();
   void drawExcavator();
   void drawExcavatorSolid();  // M16
+  // M17: rounded solid models for the other machines and the robot player.
+  void drawDozerSolid();
+  void drawSkidSolid();
+  void drawLoaderSolid();
+  void drawGraderSolid(bool far);
+  void drawCraneSolid(bool far);
+  void drawAdtSolid();
+  void drawUteBodySolid(const Tyra::Vec4& origin, const Tyra::Vec4& right, const Tyra::Vec4& up,
+                        const Tyra::Vec4& fwd);
+  bool solidWheels = false;
+  Tyra::Vec4 wheelHubRef;
+  void drawRobot(const Tyra::Vec4& feet, const Tyra::Vec4& fwd, const Tyra::Vec4& right, const Tyra::Vec4& up);
+  void doorHint(const Tyra::Vec4& d);
+  float robotWalkPhase = 0.0F, robotSpeed = 0.0F;
+  Tyra::Vec4 robotPrevPos;
   // Crawler dozer (plan M8): parked near spawn, Triangle at its cab.
   Dozer dozer;
   bool inDozer = false;

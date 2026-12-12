@@ -56,6 +56,28 @@ void triRaw(int b, const V3& p0, const V3& p1, const V3& p2, const Tyra::Color& 
 void triN(int b, const V3* p, const V3* n, const Tyra::Color& col);
 void quadN(int b, const V3* p, const V3* n, const Tyra::Color& col);
 void quadUVN(int b, const V3* p, const V3* n, const float* uv, const Tyra::Color& col);
+// M17: geometry cache for machines that did not move. key: the floats the
+// model depends on (pose, joints, detail level). cacheBegin returns true on
+// a hit (the saved triangles were appended; skip building); on a miss it
+// marks the batch ends, and cacheEnd(slot) saves what was added since.
+enum CacheSlot { kCacheExcav = 0, kCacheDozer, kCacheSkid, kCacheLoader, kCacheGrader, kCacheCrane, kCacheAdt,
+                 kCacheCar, kCacheSlots };
+bool cacheBegin(int slot, const float* key, int nkey);
+void cacheEnd(int slot);
+struct Key {
+  float v[64];
+  int n = 0;
+  void add(float f) {
+    if (n < 64) v[n++] = f;
+  }
+  void add(const Tyra::Vec4& a) {
+    add(a.x);
+    add(a.y);
+    add(a.z);
+  }
+};
+// Camera position given to begin().
+V3 eyePos();
 // EE cycles spent building the model this frame (added by the caller).
 void addBuildCycles(unsigned c);
 // Draw every non-empty batch. Call once VU1/VIF1 is otherwise idle this

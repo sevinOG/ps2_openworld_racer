@@ -1,4 +1,5 @@
 #include "racer_solid.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_game.hpp"
 #include "bench_trace.hpp"
 #include "gfx/racer_linemodel.hpp"
@@ -1558,8 +1559,27 @@ void RacerGame::drawCubes() {
   }
 }
 
+void RacerGame::doorHint(const Vec4& d) {
+  Color hint(255.0F, 210.0F, 140.0F);
+  const float r = 0.9F;
+  for (int i = 0; i < 16; i++) {
+    float a0 = (static_cast<float>(i) / 16.0F) * 6.2831853F;
+    float a1 = (static_cast<float>(i + 1) / 16.0F) * 6.2831853F;
+    line(Vec4(d.x + cosf(a0) * r, d.y + 0.08F, d.z + sinf(a0) * r), Vec4(d.x + cosf(a1) * r, d.y + 0.08F, d.z + sinf(a1) * r),
+         hint);
+  }
+}
+
 void RacerGame::drawWheel(const Vec4& center, const Vec4& axleIn, float spin,
                           float radius, const Color& rubber, const Color& hub) {
+#ifndef RACER_CAR_WIRE
+  if (solidWheels) {
+    Solid::V3 c = Solid::v3(center), ax = Solid::v3(axleIn);
+    if (Solid::dot(ax, c - Solid::v3(wheelHubRef)) < 0.0F) ax = ax * -1.0F;
+    Solid::wheel(c, ax, radius, 0.137F, spin, Color(40.0F, 38.0F, 48.0F), hub);
+    return;
+  }
+#endif
   Vec4 axle = axleIn;
   axle.normalize();
   Vec4 tmp(0.0F, 1.0F, 0.0F);
@@ -1602,8 +1622,84 @@ void RacerGame::drawWheel(const Vec4& center, const Vec4& axleIn, float spin,
   line(center - axle * halfW, center + axle * halfW, hub);
 }
 
+
+#ifndef RACER_PLAYER_WIRE
+// M17: the player as a low-poly robot (Solid kit), replacing the line
+// penguin. A walk cycle from the distance the feet moved: legs and arms
+// swing opposite, the body bobs. Seated (scaled axes) it sits still.
+void RacerGame::drawRobot(const Vec4& feet, const Vec4& fwdIn, const Vec4& rightIn, const Vec4& upIn) {
+  using namespace Solid;
+  const Color shell(236.0F, 214.0F, 228.0F), joint(92.0F, 52.0F, 118.0F), accent(255.0F, 156.0F, 104.0F);
+  const Color visor(130.0F, 230.0F, 255.0F), darkC(56.0F, 40.0F, 72.0F);
+  float upLen = sqrtf(upIn.x * upIn.x + upIn.y * upIn.y + upIn.z * upIn.z);
+  bool seated = upLen < 0.9F;
+  float swing = 0.0F, bob = 0.0F;
+  if (!seated) {
+    float dx = feet.x - robotPrevPos.x, dz = feet.z - robotPrevPos.z;
+    float d = sqrtf(dx * dx + dz * dz);
+    if (d < 1.5F) robotWalkPhase += d * 3.4F;
+    robotSpeed = robotSpeed * 0.8F + (d < 1.5F ? d : 0.0F) * 60.0F * 0.2F;
+    robotPrevPos = feet;
+    float amt = robotSpeed / 4.0F;
+    if (amt > 1.0F) amt = 1.0F;
+    swing = sinf(robotWalkPhase) * 0.55F * amt;
+    bob = fabsf(cosf(robotWalkPhase)) * 0.05F * amt;
+  }
+  Frame F;
+  F.setRaw(v3(feet), v3(fwdIn), v3(upIn), v3(rightIn));
+  // Legs: hip -> foot swung about the hip (fore/aft), feet as small boxes.
+  for (int s = -1; s <= 1; s += 2) {
+    float sx = static_cast<float>(s);
+    float a = seated ? 1.2F : swing * sx;
+    float hipU = 0.78F + bob;
+    float kf = sinf(a) * 0.36F, ku = hipU - cosf(a) * 0.36F;
+    float a2 = seated ? 0.0F : (a < 0.0F ? a * 0.3F : a * 1.4F);
+    float ff = kf - sinf(a2 - 0.0F) * 0.0F + (seated ? 0.0F : sinf(a2) * 0.05F);
+    float fu = seated ? 0.08F : 0.10F + (ku - 0.40F > 0.0F ? ku - 0.40F : 0.0F) * 0.3F;
+    V3 hip = F.p(0.0F, hipU, 0.14F * sx), knee = F.p(kf, ku, 0.15F * sx), ankle = F.p(ff, fu, 0.15F * sx);
+    prism(hip, knee, 0.075F, F.k, 6, F.f, shell);
+    prism(knee, ankle, 0.065F, F.k, 6, F.f, shell);
+    prism(F.p(kf, ku, 0.15F * sx - 0.09F), F.p(kf, ku, 0.15F * sx + 0.09F), 0.08F, F.k, 6, F.f, joint);
+    cbox(F, ff - 0.09F, ff + 0.20F, fu - 0.10F, fu + 0.02F, 0.15F * sx - 0.08F, 0.15F * sx + 0.08F, 0.03F, accent);
+  }
+  // Pelvis, torso with a chest light, neck, head with a visor and antenna.
+  float bu = bob;
+  cbox(F, -0.15F, 0.15F, 0.72F + bu, 0.86F + bu, -0.22F, 0.22F, 0.04F, joint);
+  cbox(F, -0.18F, 0.18F, 0.86F + bu, 1.36F + bu, -0.28F, 0.28F, 0.08F, shell);
+  quad(Body, F.p(0.185F, 1.08F + bu, -0.10F), F.p(0.185F, 1.08F + bu, 0.10F), F.p(0.185F, 1.22F + bu, 0.10F),
+       F.p(0.185F, 1.22F + bu, -0.10F), (glitchPhase & 16) ? visor : accent);
+  prism(F.p(0.0F, 1.36F + bu, 0.0F), F.p(0.0F, 1.44F + bu, 0.0F), 0.07F, F.k, 6, F.f, joint);
+  float hy = 1.44F + bu;
+  cbox(F, -0.17F, 0.19F, hy, hy + 0.34F, -0.20F, 0.20F, 0.08F, shell);
+  cbox(F, 0.17F, 0.20F, hy + 0.12F, hy + 0.24F, -0.15F, 0.15F, 0.02F, visor);
+  prism(F.p(-0.04F, hy + 0.34F, 0.08F), F.p(-0.04F, hy + 0.50F, 0.08F), 0.015F, F.k, 4, F.f, darkC, false, false);
+  cbox(F, -0.07F, -0.01F, hy + 0.50F, hy + 0.56F, 0.05F, 0.11F, 0.01F, accent);
+  // Arms: shoulder ball, upper and lower arm swinging opposite the legs.
+  for (int s = -1; s <= 1; s += 2) {
+    float sx = static_cast<float>(s);
+    float a = seated ? 0.9F : -swing * sx * 0.8F;
+    float shU = 1.30F + bu;
+    V3 sh = F.p(0.0F, shU, 0.34F * sx);
+    float ef = sinf(a) * 0.30F, eu = shU - cosf(a) * 0.30F;
+    V3 el = F.p(ef, eu, 0.36F * sx);
+    float a2 = a + (seated ? 0.6F : 0.35F);
+    V3 hd = F.p(ef + sinf(a2) * 0.28F, eu - cosf(a2) * 0.28F, 0.36F * sx);
+    prism(F.p(0.0F, shU, 0.27F * sx), F.p(0.0F, shU, 0.40F * sx), 0.09F, F.k, 6, F.f, joint);
+    prism(sh, el, 0.055F, F.k, 6, F.f, shell);
+    prism(el, hd, 0.05F, F.k, 6, F.f, shell);
+    Frame H;
+    H.setRaw(hd, v3(fwdIn), v3(upIn), v3(rightIn));
+    cbox(H, -0.05F, 0.05F, -0.08F, 0.02F, -0.05F, 0.05F, 0.02F, joint);
+  }
+}
+#endif
+
 void RacerGame::drawPenguin(const Vec4& feet, const Vec4& fwd, const Vec4& right,
                             const Vec4& up) {
+#ifndef RACER_PLAYER_WIRE
+  drawRobot(feet, fwd, right, up);
+  return;
+#endif
   Color black(92.0F, 52.0F, 118.0F);
   Color white(255.0F, 214.0F, 226.0F);
   Color orange(255.0F, 156.0F, 104.0F);
@@ -2969,6 +3065,10 @@ void RacerGame::drawCar() {
   }
   // Hubs, arms, shocks and wheels all come from one solved pose per corner.
   poseCorners(origin, right, up, fwd);
+#ifndef RACER_CAR_WIRE
+  solidWheels = true;
+  wheelHubRef = origin;
+#endif
   if (lod == 2) {
     for (int i = 0; i < 4; i++) drawCornerWheelOnly(i, right);
     PROF_LAP(ProfCar);
@@ -2983,6 +3083,7 @@ void RacerGame::drawCar() {
     PROF_LAP(ProfDrive);
   }
 
+  solidWheels = false;
   if (!inCar && nearCarDoor()) {
     // Get-in marker: a ring on the ground at the driver's door.
     Vec4 d = carDoorPoint();
@@ -3007,8 +3108,169 @@ void RacerGame::drawCar() {
 // bed to the tailgate at z -2.795. The front of the bed is an open well
 // round the engine and the rear coilovers; the rear half has a floor.
 // ---------------------------------------------------------------------------
+
+#ifndef RACER_CAR_WIRE
+// M17: the ute's body as a rounded solid shell (Solid kit): side skins with
+// the wheel arches cut, a rounded shoulder, hood deck, greenhouse with glass,
+// bed, tailgate, bumpers and lamps. Same dimensions as the line body.
+void RacerGame::drawUteBodySolid(const Vec4& origin, const Vec4& right, const Vec4& up, const Vec4& fwd) {
+  using namespace Solid;
+  const Color body(232.0F, 108.0F, 142.0F), hoodC(246.0F, 200.0F, 176.0F), glass(120.0F, 132.0F, 200.0F);
+  const Color trim(78.0F, 48.0F, 104.0F), chrome(226.0F, 220.0F, 236.0F), lamp(255.0F, 250.0F, 200.0F);
+  const Color tail(255.0F, 70.0F, 110.0F);
+  Key key;
+  key.add(origin); key.add(right); key.add(up); key.add(fwd);
+  if (cacheBegin(kCacheCar, key.v, key.n)) return;
+  Frame F;
+  F.set(origin, fwd, up, right, 1.0F);
+  auto B = [&](float s, float v, float z) { return F.p(z, v, s); };
+  const float kSide = 1.08F, kWaist = 0.98F, kPod = 1.14F, kSill = -0.14F, kValance = -0.10F, kBelt = 0.76F;
+  const float kNoseTop = 0.64F, kNose = 2.429F, kCowl = 0.97F, kRoof = 1.24F, kRoofHalf = 0.75F, kGlassHalf = 0.91F;
+  const float kRoofFront = 0.13F, kRoofRear = -0.63F, kCabBack = -0.75F, kDoorRear = -0.45F, kTailgate = -2.795F;
+  const float kBedHalf = 0.82F, kBedFloor = 0.39F, kWellRear = -2.16F, kArchR = 0.62F, kArchV = 0.04F;
+  const float kWaistFront = 0.55F, kPodFull = -0.72F;
+  const float a0 = asinf((kSill - kArchV) / kArchR);
+  auto halfW = [&](float z) {
+    if (z >= 0.85F) return kSide;
+    if (z >= kWaistFront) return kWaist + (kSide - kWaist) * (z - kWaistFront) / (0.85F - kWaistFront);
+    if (z >= kDoorRear) return kWaist;
+    if (z >= kPodFull) return kWaist + (kPod - kWaist) * (kDoorRear - z) / (kDoorRear - kPodFull);
+    return kPod;
+  };
+  auto top = [&](float z) {
+    return z >= kCowl ? kNoseTop + (kBelt - kNoseTop) * (kNose - z) / (kNose - kCowl) : kBelt;
+  };
+  // Lower edge samples (z, v, half width), nose to tail.
+  float sz[32], sv[32], sw[32];
+  int n = 0;
+  sz[n] = kNose; sv[n] = kValance; sw[n++] = kSide;
+  const int na = lowDetail() ? 4 : 6;
+  for (int ax = 0; ax < 2; ax++) {
+    float az = ax == 0 ? kAxleFrontZ : kAxleRearZ;
+    float aw = ax == 0 ? kSide : kPod;
+    for (int k = 0; k <= na; k++) {
+      float a = a0 + (3.1415927F - 2.0F * a0) * static_cast<float>(k) / static_cast<float>(na);
+      sz[n] = az + kArchR * cosf(a);
+      sv[n] = kArchV + kArchR * sinf(a);
+      sw[n++] = aw;
+    }
+    if (ax == 0) {
+      const float kn[4] = {0.85F, kWaistFront, kDoorRear, kPodFull};
+      for (int k = 0; k < 4; k++) {
+        if (kn[k] < sz[n - 1] && kn[k] > kAxleRearZ + kArchR) {
+          sz[n] = kn[k];
+          sv[n] = kSill;
+          sw[n++] = halfW(kn[k]);
+        }
+      }
+    }
+  }
+  sz[n] = kTailgate; sv[n] = kValance; sw[n++] = kPod;
+  const float sh = 0.07F;  // shoulder
+  for (int side = -1; side <= 1; side += 2) {
+    float sx = static_cast<float>(side);
+    V3 nS = F.r * sx;
+    for (int i = 0; i + 1 < n; i++) {
+      int j = i + 1;
+      float ti = top(sz[i]), tj = top(sz[j]);
+      V3 p[4] = {B(sx * sw[i], sv[i], sz[i]), B(sx * sw[j], sv[j], sz[j]), B(sx * sw[j], tj - sh, sz[j]),
+                 B(sx * sw[i], ti - sh, sz[i])};
+      V3 nn[4] = {nS, nS, nS, nS};
+      quadN(Body, p, nn, body);
+      V3 nU = F.u;
+      V3 q[4] = {p[3], p[2], B(sx * (sw[j] - sh), tj, sz[j]), B(sx * (sw[i] - sh), ti, sz[i])};
+      V3 qn[4] = {nS, nS, nU, nU};
+      quadN(Body, q, qn, body);
+    }
+  }
+  // Hood deck (crowned) from the nose to the cowl.
+  {
+    const float zs[4] = {kNose, 2.0F, 1.5F, kCowl};
+    for (int i = 0; i < 3; i++) {
+      float za = zs[i], zb = zs[i + 1];
+      float wa = halfW(za) - sh, wb = halfW(zb) - sh;
+      float ya = top(za), yb = top(zb);
+      const float xs[4] = {-1.0F, -0.35F, 0.35F, 1.0F};
+      const float cr[4] = {0.0F, 0.03F, 0.03F, 0.0F};
+      for (int k = 0; k < 3; k++) {
+        quad(Body, B(xs[k] * wa, ya + cr[k], za), B(xs[k + 1] * wa, ya + cr[k + 1], za), B(xs[k + 1] * wb, yb + cr[k + 1], zb),
+             B(xs[k] * wb, yb + cr[k], zb), hoodC);
+      }
+    }
+    quad(Body, B(-kSide, kValance, kNose), B(kSide, kValance, kNose), B(kSide - sh, kNoseTop, kNose),
+         B(-kSide + sh, kNoseTop, kNose), body);
+    quad(Body, B(-0.46F, 0.20F, kNose + 0.01F), B(0.46F, 0.20F, kNose + 0.01F), B(0.46F, 0.54F, kNose + 0.01F),
+         B(-0.46F, 0.54F, kNose + 0.01F), trim);
+    for (int side = -1; side <= 1; side += 2) {
+      for (int k = 0; k < 2; k++) {
+        float ls = static_cast<float>(side) * (k == 0 ? 0.60F : 0.84F);
+        V3 c = B(ls, 0.36F, kNose + 0.015F);
+        for (int q = 0; q < 6; q++) {
+          float c0, s0, c1, s1;
+          circ(6, q, &c0, &s0);
+          circ(6, q + 1, &c1, &s1);
+          tri(Body, c, B(ls + 0.085F * c0, 0.36F + 0.085F * s0, kNose + 0.015F),
+              B(ls + 0.085F * c1, 0.36F + 0.085F * s1, kNose + 0.015F), lamp);
+        }
+      }
+    }
+  }
+  // Greenhouse: windshield, side glass, rear glass, roof, pillars.
+  {
+    V3 bf[2], rf[2], rr[2], br[2];
+    for (int s = 0; s < 2; s++) {
+      float sx = s ? 1.0F : -1.0F;
+      bf[s] = B(sx * kGlassHalf, kBelt, kCowl);
+      rf[s] = B(sx * kRoofHalf, kRoof, kRoofFront);
+      rr[s] = B(sx * kRoofHalf, kRoof, kRoofRear);
+      br[s] = B(sx * kGlassHalf, kBelt, kCabBack);
+      quad(Body, bf[s], rf[s], rr[s], br[s], glass);
+      beam(bf[s], rf[s], 0.035F, 1.0F, body);
+      beam(rr[s], br[s], 0.05F, 1.0F, body);
+      beam(B(sx * 0.93F, kBelt, kDoorRear), B(sx * kRoofHalf, kRoof, kDoorRear + 0.06F), 0.03F, 1.0F, body);
+    }
+    quad(Body, bf[0], bf[1], rf[1], rf[0], glass);
+    quad(Body, br[0], br[1], rr[1], rr[0], glass);
+    V3 rn = F.u;
+    V3 rp[4] = {rf[0] + F.u * 0.02F, rf[1] + F.u * 0.02F, rr[1] + F.u * 0.02F, rr[0] + F.u * 0.02F};
+    V3 rnn[4] = {rn, rn, rn, rn};
+    quadN(Body, rp, rnn, body);
+  }
+  // Bed: rails, inner walls, floor, cab back, tailgate; bumpers; tail lamps.
+  for (int side = -1; side <= 1; side += 2) {
+    float sx = static_cast<float>(side);
+    const float zs[3] = {kCabBack, kPodFull - 0.3F, kTailgate};
+    for (int i = 0; i < 2; i++) {
+      quad(Body, B(sx * (halfW(zs[i]) - sh), kBelt, zs[i]), B(sx * (halfW(zs[i + 1]) - sh), kBelt, zs[i + 1]),
+           B(sx * kBedHalf, kBelt, zs[i + 1]), B(sx * kBedHalf, kBelt, zs[i]), body);
+    }
+    quad(Body, B(sx * kBedHalf, kBelt, kCabBack), B(sx * kBedHalf, kBelt, kTailgate), B(sx * kBedHalf, kBedFloor, kTailgate),
+         B(sx * kBedHalf, kBedFloor, kCabBack), body);
+    quad(Body, B(sx * 0.80F, 0.36F, kTailgate - 0.01F), B(sx * 1.06F, 0.36F, kTailgate - 0.01F),
+         B(sx * 1.06F, 0.56F, kTailgate - 0.01F), B(sx * 0.80F, 0.56F, kTailgate - 0.01F), tail);
+  }
+  quad(Body, B(-kBedHalf, kBedFloor, kWellRear), B(kBedHalf, kBedFloor, kWellRear), B(kBedHalf, kBedFloor, kTailgate),
+       B(-kBedHalf, kBedFloor, kTailgate), trim);
+  quad(Body, B(-kBedHalf, kBedFloor, kCabBack), B(kBedHalf, kBedFloor, kCabBack), B(kBedHalf, kBelt, kCabBack),
+       B(-kBedHalf, kBelt, kCabBack), body);
+  quad(Body, B(-kPod, kValance, kTailgate), B(kPod, kValance, kTailgate), B(kPod - sh, kBelt, kTailgate),
+       B(-kPod + sh, kBelt, kTailgate), body);
+  quad(Body, B(-kBedHalf, kBelt, kTailgate), B(kBedHalf, kBelt, kTailgate), B(kBedHalf, kBelt, kTailgate + 0.06F),
+       B(-kBedHalf, kBelt, kTailgate + 0.06F), body);
+  cbox(F, kNose, kNose + 0.09F, -0.04F, 0.16F, -1.10F, 1.10F, 0.03F, chrome);
+  cbox(F, kTailgate - 0.09F, kTailgate, -0.06F, 0.12F, -1.16F, 1.16F, 0.03F, chrome);
+  cacheEnd(kCacheCar);
+}
+#endif
+
 void RacerGame::drawUteBody(const Vec4& origin, const Vec4& right,
                             const Vec4& up, const Vec4& fwd) {
+#ifndef RACER_CAR_WIRE
+  if (!(inCar && firstPerson)) {
+    drawUteBodySolid(origin, right, up, fwd);
+    return;
+  }
+#endif
   Color body(240.0F, 112.0F, 146.0F);
   Color hood(255.0F, 214.0F, 186.0F);
   Color glass(168.0F, 176.0F, 232.0F);

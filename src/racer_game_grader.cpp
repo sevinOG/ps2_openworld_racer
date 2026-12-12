@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
@@ -160,6 +161,88 @@ void RacerGame::keepGraderOutOfNearClip() {
 
 // M14: the parked grader past 20 units: frame, engine, cab, blade and the
 // six wheels as squares, about 70 lines instead of several hundred.
+#ifndef RACER_GRADER_WIRE
+// M17: rounded solid motor grader (Solid kit). -DRACER_GRADER_WIRE keeps lines.
+void RacerGame::drawGraderSolid(bool far) {
+  using namespace Solid;
+  const Grader& D = grader;
+  const Color yellow(236.0F, 180.0F, 28.0F), yellowD(196.0F, 146.0F, 22.0F);
+  const Color dark(70.0F, 68.0F, 78.0F), tire(36.0F, 36.0F, 44.0F), hub(200.0F, 198.0F, 206.0F);
+  const Color steel(176.0F, 176.0F, 186.0F), glass(92.0F, 128.0F, 160.0F), lipC(150.0F, 150.0F, 160.0F);
+  const Color snowC(246.0F, 250.0F, 255.0F), dirtC(150.0F, 110.0F, 70.0F), rubC(150.0F, 144.0F, 140.0F);
+  setLowDetail(far);
+  const float hw = 0.5F * Grader::kBladeWM;
+  Key key;
+  key.add(D.origin); key.add(D.tF); key.add(D.tU); key.add(D.tR);
+  key.add(D.steerA); key.add(D.wheelPhase); key.add(D.circle); key.add(D.wingH);
+  key.add(D.edgeF(-hw)); key.add(D.edgeUp(-hw)); key.add(D.edgeLat(-hw));
+  key.add(D.edgeF(hw)); key.add(D.edgeUp(hw)); key.add(D.edgeLat(hw));
+  key.add(D.fill()); key.add(static_cast<float>(D.loadG[0] + 3 * D.loadG[1] + 7 * D.loadG[2]));
+  key.add(far ? 1.0F : 0.0F); key.add(inGrader && firstPerson ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheGrader, key.v, key.n)) {
+    const float k = kGrU;
+    Frame F;
+    F.set(D.origin, D.tF, D.tU, D.tR, k);
+    auto TP = [&](float f, float u, float r) { return F.p(f, u, r); };
+    shadow(F, 4.6F, 1.6F);
+    const float wr = Grader::kWheelR;
+    float spin = D.wheelPhase / wr;
+    for (int s = -1; s <= 1; s += 2) {
+      float rc = 1.15F * static_cast<float>(s);
+      const float wf[3] = {Grader::kFrontF, -2.8F, -4.0F};
+      for (int w = 0; w < 3; w++) {
+        float ang = w == 0 ? D.steerA : 0.0F;
+        V3 ax = unit(F.r * cosf(ang) - F.f * sinf(ang)) * static_cast<float>(s);
+        wheel(TP(wf[w], wr, rc), ax, wr * k, 0.22F * k, spin, tire, hub);
+      }
+      cbox(F, -4.25F, -2.55F, wr - 0.12F, wr + 0.12F, rc - 0.42F * s - 0.08F, rc - 0.42F * s + 0.08F, 0.04F, dark);  // tandem
+    }
+    prism(TP(Grader::kFrontF, wr, -1.0F), TP(Grader::kFrontF, wr, 1.0F), 0.08F, k, 6, F.u, dark, false, false);
+    cbox(F, -1.0F, 4.2F, 1.15F, 1.45F, -0.30F, 0.30F, 0.08F, yellow);
+    cbox(F, -5.4F, -3.0F, 0.85F, 2.35F, -1.0F, 1.0F, 0.16F, yellow, true);
+    if (!(inGrader && firstPerson)) cabin(F, -2.95F, -1.15F, 1.45F, 3.35F, -1.0F, 1.0F, dark, glass, 2.1F);
+    prism(TP(Grader::kFrontF, wr, 0.0F), TP(3.6F, 1.30F, 0.0F), 0.13F, k, 6, F.r, yellow);
+    const float cu = 0.95F;
+    prism(TP(3.6F, 1.25F, 0.0F), TP(0.0F, cu + 0.05F, 0.0F), 0.08F, k, 6, F.r, yellowD);
+    {
+      // Circle: a short 16-sided drum.
+      prism(TP(0.0F, cu - 0.08F, 0.0F), TP(0.0F, cu + 0.04F, 0.0F), 0.85F, k, 16, F.f, steel, false, true);
+    }
+    Frame B;
+    {
+      V3 b0 = TP(D.edgeF(-hw), D.edgeUp(-hw), D.edgeLat(-hw)), b1 = TP(D.edgeF(hw), D.edgeUp(hw), D.edgeLat(hw));
+      B.set((b0 + b1) * 0.5F, F.f, F.u, unit(b1 - b0), k);
+      const float bh = Grader::kBladeHM;
+      const float bf[3] = {0.0F, -0.22F, -0.05F};
+      const float bu[3] = {0.0F, 0.55F * bh, bh};
+      openShell(B, bf, bu, 3, -hw, hw, yellow, lipC);
+      float a = D.circle + 1.5708F;
+      beam(TP(0.85F * sinf(a), cu, 0.85F * cosf(a)), B.p(-0.35F, 0.40F, 1.0F), 0.05F, k, dark);
+      beam(TP(-0.85F * sinf(a), cu, -0.85F * cosf(a)), B.p(-0.35F, 0.40F, -1.0F), 0.05F, k, dark);
+      float f = D.fill();
+      if (f > 0.01F) {
+        float hgt = clampG(f, 0.0F, 1.3F) * 0.5F;
+        const Color& lc = D.loadG[2] > D.loadG[1] ? rubC : (D.loadG[1] > D.loadG[0] / 4 ? dirtC : snowC);
+        quad(Body, B.p(0.05F, hgt, -hw + 0.25F), B.p(0.85F * hgt + 0.05F, 0.0F, -hw + 0.25F),
+             B.p(0.85F * hgt + 0.05F, 0.0F, hw - 0.25F), B.p(0.05F, hgt, hw - 0.25F), lc);
+      }
+    }
+    {
+      const float l0 = Grader::kWingLat0, l1 = Grader::kWingLat1;
+      V3 e0 = v3(D.wingEdgePoint(l0)), e1 = v3(D.wingEdgePoint(l1));
+      V3 t0 = e0 + F.u * (0.75F * k), t1 = e1 + F.u * (0.75F * k);
+      quad(Body, e0, e1, t1, t0, yellow);
+      beam(TP(3.6F, 1.30F, 0.0F), t0, 0.04F, k, dark);
+      beam(TP(3.6F, 1.30F, 0.3F), TP(Grader::kWingF, D.wingH + 0.4F, 1.05F), 0.04F, k, dark);
+    }
+    cacheEnd(kCacheGrader);
+  }
+  setLowDetail(false);
+  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !inCrane && !atBench && nearGrader())
+    doorHint(graderDoorPoint());
+}
+#endif
+
 void RacerGame::drawGraderFar() {
   const Grader& D = grader;
   Color yellow(240.0F, 190.0F, 30.0F);
@@ -205,6 +288,14 @@ void RacerGame::drawGraderFar() {
 }
 
 void RacerGame::drawGrader() {
+#ifndef RACER_GRADER_WIRE
+  {
+    float camD = 0.0F;
+    if (!inGrader && !machineInView(grader.origin, 10.0F, &camD)) return;
+    drawGraderSolid(!inGrader && camD > 20.0F);
+    return;
+  }
+#endif
   // A parked machine far from the camera is not worth its few hundred lines
   // a frame (they cost the busy test scenes about half a millisecond), but
   // it must not vanish either (M13's 20 unit cut made it pop in and out as

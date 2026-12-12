@@ -1,0 +1,561 @@
+#include "racer_solidkit.hpp"
+
+#include <math.h>
+
+#include "racer_terrain.hpp"
+
+namespace Racer {
+namespace Solid {
+
+using Tyra::Color;
+
+namespace {
+bool gLow = false;
+}
+
+void setLowDetail(bool low) { gLow = low; }
+bool lowDetail() { return gLow; }
+
+V3 unit(const V3& v) {
+  float l = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+  if (l < 1e-6F) return V3(0.0F, 1.0F, 0.0F);
+  float i = 1.0F / l;
+  return V3(v.x * i, v.y * i, v.z * i);
+}
+
+void Frame::set(const V3& O, const V3& F, const V3& U, const V3& R, float K) {
+  o = O;
+  f = F;
+  u = U;
+  r = R;
+  k = K;
+  fk = f * K;
+  uk = u * K;
+  rk = r * K;
+}
+void Frame::set(const Tyra::Vec4& O, const Tyra::Vec4& F, const Tyra::Vec4& U, const Tyra::Vec4& R, float K) {
+  set(v3(O), v3(F), v3(U), v3(R), K);
+}
+
+void Frame::setRaw(const V3& O, const V3& F, const V3& U, const V3& R) {
+  o = O;
+  fk = F;
+  uk = U;
+  rk = R;
+  f = unit(F);
+  u = unit(U);
+  r = unit(R);
+  k = sqrtf(dot(F, F));
+}
+
+void circ(int n, int i, float* c, float* s) {
+  static float tab[6][16][2];
+  static bool init = false;
+  static const int ns[6] = {4, 6, 8, 10, 12, 16};
+  if (!init) {
+    for (int t = 0; t < 6; t++) {
+      for (int k = 0; k < ns[t]; k++) {
+        float a = 6.2831853F * static_cast<float>(k) / static_cast<float>(ns[t]);
+        tab[t][k][0] = cosf(a);
+        tab[t][k][1] = sinf(a);
+      }
+    }
+    init = true;
+  }
+  int t = n <= 4 ? 0 : (n <= 6 ? 1 : (n <= 8 ? 2 : (n <= 10 ? 3 : (n <= 12 ? 4 : 5))));
+  int m = ns[t];
+  i %= m;
+  if (i < 0) i += m;
+  *c = tab[t][i][0];
+  *s = tab[t][i][1];
+}
+
+void cbox(const Frame& F, float f0, float f1, float u0, float u1, float r0, float r1, float bv, const Color& c,
+          bool paint) {
+  const float lo[3] = {f0 < f1 ? f0 : f1, u0 < u1 ? u0 : u1, r0 < r1 ? r0 : r1};
+  const float hi[3] = {f0 < f1 ? f1 : f0, u0 < u1 ? u1 : u0, r0 < r1 ? r1 : r0};
+  float mn = hi[0] - lo[0];
+  for (int k = 1; k < 3; k++) mn = (hi[k] - lo[k]) < mn ? (hi[k] - lo[k]) : mn;
+  if (bv > 0.3F * mn) bv = 0.3F * mn;
+  if (gLow) bv = 0.0F;
+  const V3 ax[3] = {F.f, F.u, F.r};
+  auto pt = [&](const float* a) { return F.p(a[0], a[1], a[2]); };
+  for (int k = 0; k < 3; k++) {
+    int l = (k + 1) % 3, m = (k + 2) % 3;
+    for (int s = 0; s < 2; s++) {
+      float a[4][3];
+      const float cl[4] = {lo[l] + bv, hi[l] - bv, hi[l] - bv, lo[l] + bv};
+      const float cm[4] = {lo[m] + bv, lo[m] + bv, hi[m] - bv, hi[m] - bv};
+      V3 p[4];
+      for (int i = 0; i < 4; i++) {
+        a[i][k] = s ? hi[k] : lo[k];
+        a[i][l] = cl[i];
+        a[i][m] = cm[i];
+        p[i] = pt(a[i]);
+      }
+      if (paint && k != 1) {
+        int h = k == 0 ? 2 : 0;
+        float uv[8];
+        for (int i = 0; i < 4; i++) {
+          uv[i * 2] = (a[i][h] - lo[h]) * 0.6F;
+          uv[i * 2 + 1] = (hi[1] - a[i][1]) / (hi[1] - lo[1]) * 0.72F;
+        }
+        quadUV(Paint, p[0], p[1], p[2], p[3], uv, Color(128.0F, 128.0F, 128.0F));
+      } else {
+        quad(Body, p[0], p[1], p[2], p[3], c);
+      }
+    }
+  }
+  if (bv <= 0.0F) return;
+  for (int k = 0; k < 3; k++) {
+    for (int l = k + 1; l < 3; l++) {
+      int m = 3 - k - l;
+      for (int sk = 0; sk < 2; sk++) {
+        for (int sl = 0; sl < 2; sl++) {
+          V3 p[4], n[4];
+          V3 nk = ax[k] * (sk ? 1.0F : -1.0F), nl = ax[l] * (sl ? 1.0F : -1.0F);
+          for (int i = 0; i < 4; i++) {
+            float a[3];
+            bool end = i == 1 || i == 2;
+            a[m] = end ? hi[m] - bv : lo[m] + bv;
+            if (i < 2) {
+              a[k] = sk ? hi[k] : lo[k];
+              a[l] = sl ? hi[l] - bv : lo[l] + bv;
+              n[i] = nk;
+            } else {
+              a[l] = sl ? hi[l] : lo[l];
+              a[k] = sk ? hi[k] - bv : lo[k] + bv;
+              n[i] = nl;
+            }
+            p[i] = pt(a);
+          }
+          quadN(Body, p, n, c);
+        }
+      }
+    }
+  }
+  for (int sx = 0; sx < 2; sx++) {
+    for (int sy = 0; sy < 2; sy++) {
+      for (int sz = 0; sz < 2; sz++) {
+        const int sg[3] = {sx, sy, sz};
+        V3 p[3], n[3];
+        for (int f = 0; f < 3; f++) {
+          float a[3];
+          for (int k = 0; k < 3; k++) {
+            if (k == f) a[k] = sg[k] ? hi[k] : lo[k];
+            else a[k] = sg[k] ? hi[k] - bv : lo[k] + bv;
+          }
+          p[f] = pt(a);
+          n[f] = ax[f] * (sg[f] ? 1.0F : -1.0F);
+        }
+        triN(Body, p, n, c);
+      }
+    }
+  }
+}
+
+void prism(const V3& a, const V3& b, float radM, float k, int n, const V3& axIn, const Color& c, bool capA,
+           bool capB) {
+  if (gLow && n > 4) n = n > 8 ? 6 : 4;
+  V3 d = b - a;
+  float dl = sqrtf(dot(d, d));
+  if (dl < 1e-4F) return;
+  V3 dh = d * (1.0F / dl);
+  V3 ax = axIn - dh * dot(axIn, dh);
+  if (dot(ax, ax) < 1e-6F) ax = fabsf(dh.y) < 0.9F ? cross(dh, V3(0.0F, 1.0F, 0.0F)) : cross(dh, V3(1.0F, 0.0F, 0.0F));
+  ax = unit(ax);
+  V3 w = cross(dh, ax);
+  float rr = radM * k;
+  V3 pa[16], pb[16], nr[16];
+  for (int i = 0; i < n; i++) {
+    float cc, ss;
+    circ(n, i, &cc, &ss);
+    nr[i] = ax * cc + w * ss;
+    pa[i] = a + nr[i] * rr;
+    pb[i] = b + nr[i] * rr;
+  }
+  V3 na = dh * -1.0F;
+  for (int i = 0; i < n; i++) {
+    int j = (i + 1) % n;
+    V3 q[4] = {pa[i], pb[i], pb[j], pa[j]};
+    V3 qn[4] = {nr[i], nr[i], nr[j], nr[j]};
+    quadN(Body, q, qn, c);
+    if (capA) {
+      V3 t[3] = {a, pa[i], pa[j]};
+      V3 tn[3] = {na, na, na};
+      triN(Body, t, tn, c);
+    }
+    if (capB) {
+      V3 t[3] = {b, pb[i], pb[j]};
+      V3 tn[3] = {dh, dh, dh};
+      triN(Body, t, tn, c);
+    }
+  }
+}
+
+void wheel(const V3& c, const V3& axleIn, float R, float hw, float spin, const Color& tire, const Color& hub) {
+  const int n = gLow ? 6 : 10;
+  V3 ax = unit(axleIn);
+  V3 tmp = fabsf(ax.y) > 0.85F ? V3(0.0F, 0.0F, 1.0F) : V3(0.0F, 1.0F, 0.0F);
+  V3 u = unit(cross(tmp, ax));
+  V3 v = cross(ax, u);
+  float cs = cosf(spin), sn = sinf(spin);
+  float sh = 0.16F * R;  // shoulder
+  if (sh > 0.8F * hw) sh = 0.8F * hw;
+  float rh = 0.55F * R;  // hub/rim radius
+  V3 nr[16], tI[16], tO[16], sO[16], sI[16], rO[16];
+  V3 ci = c - ax * hw, co = c + ax * hw;
+  for (int i = 0; i < n; i++) {
+    float c0, s0;
+    circ(n, i, &c0, &s0);
+    float cc = c0 * cs - s0 * sn, ss = s0 * cs + c0 * sn;
+    nr[i] = u * cc + v * ss;
+    tI[i] = c + nr[i] * R - ax * (hw - sh);
+    tO[i] = c + nr[i] * R + ax * (hw - sh);
+    sO[i] = co + nr[i] * (R - sh);
+    sI[i] = ci + nr[i] * (R - sh);
+    rO[i] = co + nr[i] * rh - ax * (0.15F * hw);
+  }
+  V3 nO = ax, nI = ax * -1.0F;
+  for (int i = 0; i < n; i++) {
+    int j = (i + 1) % n;
+    {
+      V3 q[4] = {tI[i], tO[i], tO[j], tI[j]};
+      V3 qn[4] = {nr[i], nr[i], nr[j], nr[j]};
+      quadN(Body, q, qn, tire);
+    }
+    if (!gLow) {
+      V3 q[4] = {tO[i], sO[i], sO[j], tO[j]};
+      V3 qn[4] = {nr[i], nO, nO, nr[j]};
+      quadN(Body, q, qn, tire);
+      V3 q2[4] = {tI[i], sI[i], sI[j], tI[j]};
+      V3 qn2[4] = {nr[i], nI, nI, nr[j]};
+      quadN(Body, q2, qn2, tire);
+    }
+    {
+      V3 q[4] = {gLow ? tO[i] : sO[i], rO[i], rO[j], gLow ? tO[j] : sO[j]};
+      V3 qn[4] = {nO, nO, nO, nO};
+      quadN(Body, q, qn, tire);
+    }
+    {
+      V3 t[3] = {co - ax * (0.1F * hw), rO[i], rO[j]};
+      V3 tn[3] = {nO, nO, nO};
+      Color hc = (i & 1) ? hub : Color(hub.r * 0.6F, hub.g * 0.6F, hub.b * 0.6F);
+      triN(Body, t, tn, hc);
+    }
+    {
+      V3 t[3] = {ci, gLow ? tI[i] : sI[i], gLow ? tI[j] : sI[j]};
+      V3 tn[3] = {nI, nI, nI};
+      triN(Body, t, tn, tire);
+    }
+  }
+}
+
+void extrude(const Frame& F, const float* pf, const float* pu, int n, float r0, float r1, float bv, const Color& c,
+             bool hard) {
+  if (n > 16) n = 16;
+  if (gLow) bv = 0.0F;
+  float area = 0.0F, cf = 0.0F, cu = 0.0F;
+  for (int k = 0; k < n; k++) {
+    int j = (k + 1) % n;
+    area += pf[k] * pu[j] - pf[j] * pu[k];
+    cf += pf[k];
+    cu += pu[k];
+  }
+  cf /= static_cast<float>(n);
+  cu /= static_cast<float>(n);
+  float sg = area > 0.0F ? 1.0F : -1.0F;
+  float ef[16][2], vf[16][2];
+  for (int k = 0; k < n; k++) {  // edge normals
+    int j = (k + 1) % n;
+    float dx = pf[j] - pf[k], dy = pu[j] - pu[k];
+    float nx = sg * dy, ny = -sg * dx;
+    float l = sqrtf(nx * nx + ny * ny);
+    if (l < 1e-6F) l = 1.0F;
+    ef[k][0] = nx / l;
+    ef[k][1] = ny / l;
+  }
+  float ir[16], iu[16];
+  V3 wn[16];
+  for (int k = 0; k < n; k++) {
+    int p = (k + n - 1) % n;
+    float nx = ef[p][0] + ef[k][0], ny = ef[p][1] + ef[k][1];
+    float l = sqrtf(nx * nx + ny * ny);
+    if (l < 1e-6F) {
+      nx = ef[k][0];
+      ny = ef[k][1];
+      l = 1.0F;
+    }
+    vf[k][0] = nx / l;
+    vf[k][1] = ny / l;
+    ir[k] = pf[k] - vf[k][0] * bv;
+    iu[k] = pu[k] - vf[k][1] * bv;
+    wn[k] = F.f * vf[k][0] + F.u * vf[k][1];
+  }
+  float lw0 = r0 + bv, lw1 = r1 - bv;
+  // wall
+  for (int k = 0; k < n; k++) {
+    int j = (k + 1) % n;
+    V3 p[4] = {F.p(pf[k], pu[k], lw0), F.p(pf[j], pu[j], lw0), F.p(pf[j], pu[j], lw1), F.p(pf[k], pu[k], lw1)};
+    if (hard) {
+      V3 en = F.f * ef[k][0] + F.u * ef[k][1];
+      V3 nn[4] = {en, en, en, en};
+      quadN(Body, p, nn, c);
+    } else {
+      V3 nn[4] = {wn[k], wn[j], wn[j], wn[k]};
+      quadN(Body, p, nn, c);
+    }
+  }
+  for (int sd = 0; sd < 2; sd++) {
+    float lc = sd ? r1 : r0, lw = sd ? lw1 : lw0;
+    V3 nc = F.r * (sd ? 1.0F : -1.0F);
+    V3 ctr = F.p(cf, cu, lc);
+    for (int k = 0; k < n; k++) {
+      int j = (k + 1) % n;
+      V3 t[3] = {ctr, F.p(ir[k], iu[k], lc), F.p(ir[j], iu[j], lc)};
+      V3 tn[3] = {nc, nc, nc};
+      triN(Body, t, tn, c);
+      if (bv > 0.0F) {
+        V3 p[4] = {F.p(pf[k], pu[k], lw), F.p(pf[j], pu[j], lw), F.p(ir[j], iu[j], lc), F.p(ir[k], iu[k], lc)};
+        V3 wk = hard ? F.f * ef[k][0] + F.u * ef[k][1] : wn[k];
+        V3 wj = hard ? wk : wn[j];
+        V3 nn[4] = {wk, wj, nc, nc};
+        quadN(Body, p, nn, c);
+      }
+    }
+  }
+}
+
+void track(const Frame& F, float hc, float re, float h, float r0, float r1, float phase, const Color& side,
+           const Color& hub) {
+  const int H = gLow ? 4 : 7;  // points per end
+  const int N = 2 * H;
+  float lf[16], lu[16], nf[16], nu[16], cum[17];
+  float ry = 0.5F * h;
+  for (int k = 0; k < H; k++) {
+    float a = -1.5707963F + 3.1415927F * static_cast<float>(k) / static_cast<float>(H - 1);
+    float c = cosf(a), s = sinf(a);
+    float nx = c / re, ny = s / ry;
+    float l = sqrtf(nx * nx + ny * ny);
+    lf[k] = hc + re * c;
+    lu[k] = ry + ry * s;
+    nf[k] = nx / l;
+    nu[k] = ny / l;
+    lf[N - 1 - k] = -lf[k];
+    lu[N - 1 - k] = lu[k];
+    nf[N - 1 - k] = -nf[k];
+    nu[N - 1 - k] = nu[k];
+  }
+  cum[0] = 0.0F;
+  for (int k = 0; k < N; k++) {
+    int j = (k + 1) % N;
+    float df = lf[j] - lf[k], du = lu[j] - lu[k];
+    cum[k + 1] = cum[k] + sqrtf(df * df + du * du);
+  }
+  for (int w = 0; w < 2; w++) {
+    float rr = w == 0 ? r0 + 0.02F : r1 - 0.02F;
+    V3 ctr = F.p(0.0F, ry, rr);
+    for (int k = 0; k < N; k++) {
+      int j = (k + 1) % N;
+      tri(Body, ctr, F.p(lf[k] * 0.92F, ry + (lu[k] - ry) * 0.9F, rr), F.p(lf[j] * 0.92F, ry + (lu[j] - ry) * 0.9F, rr),
+          side);
+    }
+  }
+  for (int k = 0; k < N; k++) {
+    int j = (k + 1) % N;
+    float u0 = (cum[k] + phase) / 0.88F, u1 = (cum[k + 1] + phase) / 0.88F;
+    V3 p[4] = {F.p(lf[k], lu[k], r0), F.p(lf[j], lu[j], r0), F.p(lf[j], lu[j], r1), F.p(lf[k], lu[k], r1)};
+    V3 nk = F.f * nf[k] + F.u * nu[k];
+    V3 nj = F.f * nf[j] + F.u * nu[j];
+    V3 n[4] = {nk, nj, nj, nk};
+    float uv[8] = {u0, 0.0F, u1, 0.0F, u1, 1.0F, u0, 1.0F};
+    quadUVN(Tread, p, n, uv, Color(128.0F, 128.0F, 128.0F));
+  }
+  if (gLow) return;
+  // Hubs on the outer face of each loop end, spokes turning.
+  float sgn = (r0 + r1) >= 0.0F ? 1.0F : -1.0F;
+  float rin = sgn > 0.0F ? r1 : r0;
+  float rout = rin + sgn * 0.06F;
+  float wr = 0.75F * (re < ry ? re : ry);
+  float spin = phase / (wr > 0.05F ? wr : 0.05F);
+  float cs = cosf(spin), sn = sinf(spin);
+  V3 no = F.r * sgn;
+  for (int e = -1; e <= 1; e += 2) {
+    float fc = static_cast<float>(e) * hc;
+    V3 ctr = F.p(fc, ry, rout);
+    V3 pi[8], po[8], nr[8];
+    for (int i = 0; i < 8; i++) {
+      float c8, s8;
+      circ(8, i, &c8, &s8);
+      float c = c8 * cs - s8 * sn, s = s8 * cs + c8 * sn;
+      nr[i] = F.f * c + F.u * s;
+      pi[i] = F.p(fc + wr * c, ry + wr * s, rin);
+      po[i] = F.p(fc + wr * c, ry + wr * s, rout);
+    }
+    for (int i = 0; i < 8; i++) {
+      int j = (i + 1) & 7;
+      V3 q[4] = {pi[i], po[i], po[j], pi[j]};
+      V3 qn[4] = {nr[i], nr[i], nr[j], nr[j]};
+      quadN(Body, q, qn, side);
+      V3 t[3] = {ctr, po[i], po[j]};
+      V3 tn[3] = {no, no, no};
+      triN(Body, t, tn, (i & 1) ? side : hub);
+    }
+  }
+}
+
+void openShell(const Frame& F, const float* pf, const float* pu, int n, float r0, float r1, const Color& c,
+               const Color& lipC, bool plates) {
+  if (n > 16) n = 16;
+  if (n < 2) return;
+  // Segment normals (left of the direction of travel in (f, u)), averaged.
+  float en[16][2];
+  for (int k = 0; k + 1 < n; k++) {
+    float dx = pf[k + 1] - pf[k], dy = pu[k + 1] - pu[k];
+    float l = sqrtf(dx * dx + dy * dy);
+    if (l < 1e-6F) l = 1.0F;
+    en[k][0] = -dy / l;
+    en[k][1] = dx / l;
+  }
+  V3 vn[16];
+  for (int k = 0; k < n; k++) {
+    float nx, ny;
+    if (k == 0) {
+      nx = en[0][0];
+      ny = en[0][1];
+    } else if (k == n - 1) {
+      nx = en[n - 2][0];
+      ny = en[n - 2][1];
+    } else {
+      nx = en[k - 1][0] + en[k][0];
+      ny = en[k - 1][1] + en[k][1];
+    }
+    vn[k] = unit(F.f * nx + F.u * ny);
+  }
+  for (int k = 0; k + 1 < n; k++) {
+    V3 p[4] = {F.p(pf[k], pu[k], r0), F.p(pf[k + 1], pu[k + 1], r0), F.p(pf[k + 1], pu[k + 1], r1), F.p(pf[k], pu[k], r1)};
+    V3 nn[4] = {vn[k], vn[k + 1], vn[k + 1], vn[k]};
+    quadN(Body, p, nn, k == 0 ? lipC : c);
+  }
+  if (!plates) return;
+  float cf = 0.0F, cu = 0.0F;
+  for (int k = 0; k < n; k++) {
+    cf += pf[k];
+    cu += pu[k];
+  }
+  cf /= static_cast<float>(n);
+  cu /= static_cast<float>(n);
+  for (int sd = 0; sd < 2; sd++) {
+    float rr = sd ? r1 : r0;
+    V3 ctr = F.p(cf, cu, rr);
+    for (int k = 0; k < n; k++) {
+      int j = (k + 1) % n;
+      tri(Body, ctr, F.p(pf[k], pu[k], rr), F.p(pf[j], pu[j], rr), c);
+    }
+  }
+}
+
+V3 eye() { return eyePos(); }
+
+bool isFar(const Tyra::Vec4& o, float metres) {
+  V3 e = eyePos();
+  float dx = o.x - e.x, dy = o.y - e.y, dz = o.z - e.z;
+  float d = metres * Terrain::kUnitsPerMetre;
+  return dx * dx + dy * dy + dz * dz > d * d;
+}
+
+void shadow(const Frame& F, float hf, float hr) {
+  const int G = gLow ? 3 : 5;
+  V3 p[5][5];
+  Color c[5][5];
+  for (int i = 0; i < G; i++) {
+    for (int j = 0; j < G; j++) {
+      float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
+      float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
+      V3 q = F.p(a * hf, 0.0F, b * hr);
+      q.y = Terrain::heightAt(q.x, q.z) + 0.07F;
+      p[i][j] = q;
+      float rr = a * a + b * b;
+      float al = rr >= 1.0F ? 0.0F : 52.0F * (1.0F - rr);
+      if (G == 3 && i == 1 && j == 1) al = 40.0F;
+      c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
+    }
+  }
+  for (int i = 0; i + 1 < G; i++) {
+    for (int j = 0; j + 1 < G; j++) {
+      triRaw(Shadow, p[i][j], p[i + 1][j], p[i + 1][j + 1], c[i][j], c[i + 1][j], c[i + 1][j + 1]);
+      triRaw(Shadow, p[i][j], p[i + 1][j + 1], p[i][j + 1], c[i][j], c[i + 1][j + 1], c[i][j + 1]);
+    }
+  }
+}
+
+
+void cabin(const Frame& F, float f0, float f1, float u0, float u1, float r0, float r1, const Color& c,
+           const Color& glass, float gu0) {
+  float rc = 0.16F * ((f1 - f0) < (r1 - r0) ? (f1 - f0) : (r1 - r0)) / 0.8F;
+  if (rc > 0.2F) rc = 0.2F;
+  const int Q = gLow ? 2 : 4;  // points per corner
+  const int N = 4 * Q;
+  float of[16], orr[16], nf[16], nr[16];
+  const float cenF[4] = {f1 - rc, f1 - rc, f0 + rc, f0 + rc};
+  const float cenR[4] = {r0 + rc, r1 - rc, r1 - rc, r0 + rc};
+  const float a0[4] = {-1.5707963F, 0.0F, 1.5707963F, 3.1415927F};
+  for (int q = 0; q < 4; q++) {
+    for (int k = 0; k < Q; k++) {
+      float a = a0[q] + 1.5707963F * static_cast<float>(k) / static_cast<float>(Q - 1);
+      int i = q * Q + k;
+      nf[i] = cosf(a);
+      nr[i] = sinf(a);
+      of[i] = cenF[q] + rc * nf[i];
+      orr[i] = cenR[q] + rc * nr[i];
+    }
+  }
+  float roofH = 0.08F * (u1 - u0), eaveIn = 0.06F;
+  float uw = u1 - roofH;
+  V3 lo[16], hi[16], ev[16], cn[16], rn[16];
+  for (int i = 0; i < N; i++) {
+    cn[i] = F.f * nf[i] + F.r * nr[i];
+    lo[i] = F.p(of[i], u0, orr[i]);
+    hi[i] = F.p(of[i], uw, orr[i]);
+    ev[i] = F.p(of[i] - nf[i] * eaveIn, uw + 0.6F * roofH, orr[i] - nr[i] * eaveIn);
+    rn[i] = unit(cn[i] * 0.55F + F.u * 0.83F);
+  }
+  V3 top = F.p(0.5F * (f0 + f1), u1, 0.5F * (r0 + r1));
+  for (int i = 0; i < N; i++) {
+    int j = (i + 1) % N;
+    V3 p[4] = {lo[i], lo[j], hi[j], hi[i]};
+    V3 n[4] = {cn[i], cn[j], cn[j], cn[i]};
+    quadN(Body, p, n, c);
+    V3 e[4] = {hi[i], hi[j], ev[j], ev[i]};
+    V3 en[4] = {cn[i], cn[j], rn[j], rn[i]};
+    quadN(Body, e, en, c);
+    V3 t[3] = {top, ev[i], ev[j]};
+    V3 tn[3] = {F.u, rn[i], rn[j]};
+    triN(Body, t, tn, c);
+  }
+  // Glass on the four flat runs, a hair outside the walls.
+  float g1 = uw - 0.06F;
+  if (gu0 >= g1) return;
+  const int runs[4][2] = {{Q - 1, Q}, {2 * Q - 1, 2 * Q}, {3 * Q - 1, 3 * Q}, {4 * Q - 1, 0}};
+  for (int s = 0; s < 4; s++) {
+    int ia = runs[s][0], ib = runs[s][1];
+    float e = 0.012F;
+    float ef = nf[ia] * e, er = nr[ia] * e;
+    float t0 = 0.08F, t1 = 0.92F;
+    float fa = of[ia] + (of[ib] - of[ia]) * t0, ra = orr[ia] + (orr[ib] - orr[ia]) * t0;
+    float fb = of[ia] + (of[ib] - of[ia]) * t1, rb = orr[ia] + (orr[ib] - orr[ia]) * t1;
+    quad(Body, F.p(fa + ef, gu0, ra + er), F.p(fb + ef, gu0, rb + er), F.p(fb + ef, g1, rb + er),
+         F.p(fa + ef, g1, ra + er), glass);
+  }
+}
+
+void beam(const V3& a, const V3& b, float radM, float k, const Color& c) { prism(a, b, radM, k, 6, V3(0.0F, 1.0F, 0.0F), c, true, true); }
+
+void ram(const V3& base, const V3& end, float radM, float k, const Color& barrel, const Color& rod) {
+  V3 mid = base + (end - base) * 0.55F;
+  prism(base, mid, radM, k, 8, V3(0.0F, 1.0F, 0.0F), barrel, true, false);
+  prism(mid, end, radM * 0.5F, k, 6, V3(0.0F, 1.0F, 0.0F), rod, false, true);
+}
+
+}  // namespace Solid
+}  // namespace Racer

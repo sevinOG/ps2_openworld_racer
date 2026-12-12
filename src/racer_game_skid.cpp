@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
@@ -166,10 +167,104 @@ void RacerGame::keepSkidOutOfNearClip() {
   }
 }
 
+#ifndef RACER_SKID_WIRE
+// M17: rounded solid skid steer (Solid kit). -DRACER_SKID_WIRE keeps lines.
+void RacerGame::drawSkidSolid() {
+  using namespace Solid;
+  const SkidSteer& D = skid;
+  const Color yellow(236.0F, 172.0F, 28.0F), yellowD(196.0F, 138.0F, 22.0F);
+  const Color dark(70.0F, 68.0F, 78.0F), black(34.0F, 34.0F, 40.0F);
+  const Color steel(176.0F, 176.0F, 186.0F), chrome(222.0F, 226.0F, 236.0F);
+  const Color glass(92.0F, 128.0F, 160.0F), lipC(150.0F, 150.0F, 160.0F);
+  const Color snowC(246.0F, 250.0F, 255.0F), dirtC(150.0F, 110.0F, 70.0F), rubC(150.0F, 144.0F, 140.0F);
+  setLowDetail(!inSkid && isFar(D.origin, 24.0F));
+  Key key;
+  key.add(D.origin); key.add(D.tF); key.add(D.tU); key.add(D.tR);
+  key.add(D.armH); key.add(D.curl); key.add(D.angle); key.add(static_cast<float>(D.attach));
+  key.add(D.trackPhase[0]); key.add(D.trackPhase[1]); key.add(D.fill());
+  key.add(static_cast<float>(D.loadG[0])); key.add(static_cast<float>(D.loadG[1])); key.add(static_cast<float>(D.loadG[2]));
+  key.add(lowDetail() ? 1.0F : 0.0F); key.add(inSkid && firstPerson ? 1.0F : 0.0F);
+  if (!cacheBegin(kCacheSkid, key.v, key.n)) {
+  Frame F;
+  F.set(D.origin, D.tF, D.tU, D.tR, Terrain::kUnitsPerMetre);
+  const float k = Terrain::kUnitsPerMetre;
+  auto TP = [&](float f, float u, float r) { return F.p(f, u, r); };
+  shadow(F, 1.5F, 1.2F);
+  const float th = SkidSteer::kTrackHM;
+  for (int s = -1; s <= 1; s += 2) {
+    float cx = 0.5F * SkidSteer::kGaugeM * static_cast<float>(s);
+    float r0 = cx - 0.5F * SkidSteer::kShoeM, r1 = cx + 0.5F * SkidSteer::kShoeM;
+    track(F, 1.0F - 0.5F * th, 0.5F * th, th, r0, r1, D.trackPhase[s < 0 ? 0 : 1], black, steel);
+  }
+  cbox(F, -1.00F, 0.75F, 0.35F, 1.05F, -0.62F, 0.62F, 0.08F, yellow, true);
+  cbox(F, -1.00F, -0.35F, 1.05F, 1.45F, -0.55F, 0.55F, 0.07F, yellowD);
+  if (!(inSkid && firstPerson)) cabin(F, -0.20F, 0.70F, 1.05F, 2.05F, -0.56F, 0.56F, dark, glass, 1.30F);
+  float pf = D.edgeF() - (D.attach == SkidSteer::Bucket ? SkidSteer::kLipReachM * cosf(D.curl) : SkidSteer::kBladeReachM);
+  float pu = D.armH;
+  for (int s = -1; s <= 1; s += 2) {
+    float r = 0.74F * static_cast<float>(s);
+    // Lift arm: a tapered bevelled beam from the tower to the pivot.
+    V3 a = TP(-0.55F, 1.70F, r), b = TP(pf, pu, r);
+    prism(a, b, 0.07F, k, 6, F.u, yellow);
+    prism(TP(-0.55F, 1.70F, r - 0.08F * s), TP(-0.55F, 1.70F, r + 0.06F * s), 0.09F, k, 6, F.f, steel);
+    ram(TP(-0.55F, 0.60F, r), TP(pf - 0.35F, pu + 0.15F, r), 0.05F, k, dark, chrome);
+  }
+  prism(TP(pf, pu, -0.80F), TP(pf, pu, 0.80F), 0.05F, k, 6, F.f, yellowD);
+  if (D.attach == SkidSteer::Bucket) {
+    const float cc = cosf(D.curl), sc = sinf(D.curl);
+    Frame B;
+    B.set(TP(pf, pu, 0.0F), F.f * cc + F.u * sc, F.f * (-sc) + F.u * cc, F.r, k);
+    const float pfA[5] = {0.85F, 0.12F, -0.05F, -0.05F, 0.30F};
+    const float puA[5] = {0.0F, -0.03F, 0.10F, 0.58F, 0.66F};
+    const float hw = 0.5F * SkidSteer::kBucketWM;
+    openShell(B, pfA, puA, 5, -hw, hw, yellowD, lipC);
+    float f = D.fill();
+    if (f > 0.01F) {
+      float fs = f > 1.0F ? 1.0F : f;
+      float hgt = 0.05F + fs * 0.34F;
+      const Color& lc = D.loadG[2] > D.loadG[1] ? rubC : (D.loadG[1] > D.loadG[0] / 4 ? dirtC : snowC);
+      quad(Body, B.p(0.34F, 0.06F, -hw + 0.12F), B.p(0.48F, hgt, -hw + 0.12F), B.p(0.48F, hgt, hw - 0.12F),
+           B.p(0.34F, 0.06F, hw - 0.12F), lc);
+      quad(Body, B.p(0.48F, hgt, -hw + 0.12F), B.p(0.66F, 0.07F, -hw + 0.12F), B.p(0.66F, 0.07F, hw - 0.12F),
+           B.p(0.48F, hgt, hw - 0.12F), lc);
+    }
+  } else {
+    const float hw = 0.5F * SkidSteer::kBladeWM;
+    const float sa = sinf(D.angle), ca = cosf(D.angle);
+    const float ef = D.edgeF(), eu = D.edgeUpM();
+    Frame B;
+    B.set(TP(ef, eu, 0.0F), F.f, F.u, unit(F.r * ca - F.f * sa), k);
+    const float bf[3] = {0.0F, -0.18F, -0.05F};
+    const float bu[3] = {0.0F, 0.45F, SkidSteer::kBladeHM};
+    openShell(B, bf, bu, 3, -hw, hw, yellow, lipC);
+    beam(TP(pf, pu, 0.0F), B.p(-0.30F, 0.35F, 0.0F), 0.05F, k, dark);
+    beam(TP(pf, pu, -0.78F), B.p(-0.30F, 0.35F, -0.5F), 0.05F, k, dark);
+    beam(TP(pf, pu, 0.78F), B.p(-0.30F, 0.35F, 0.5F), 0.05F, k, dark);
+    float f = D.fill();
+    if (f > 0.01F) {
+      float hgt = clampS(f, 0.0F, 1.2F) * 0.7F;
+      const Color& lc = D.loadG[2] > D.loadG[1] ? rubC : (D.loadG[1] > D.loadG[0] / 4 ? dirtC : snowC);
+      tri(Body, B.p(0.05F, hgt, -hw + 0.15F), B.p(0.85F * hgt + 0.05F, 0.0F, -hw + 0.15F), B.p(0.05F, 0.0F, -hw + 0.15F), lc);
+      quad(Body, B.p(0.05F, hgt, -hw + 0.15F), B.p(0.85F * hgt + 0.05F, 0.0F, -hw + 0.15F),
+           B.p(0.85F * hgt + 0.05F, 0.0F, hw - 0.15F), B.p(0.05F, hgt, hw - 0.15F), lc);
+    }
+  }
+  cacheEnd(kCacheSkid);
+  }
+  setLowDetail(false);
+  if (!inDozer && !inExcav && !inLoader && !inCar && !inAdt && !inSkid && !inGrader && !inCrane && !atBench && nearSkid())
+    doorHint(skidDoorPoint());
+}
+#endif
+
 void RacerGame::drawSkid() {
   // M14: a parked machine wholly outside the view cone is skipped.
   if (!inSkid && !machineInView(skid.origin, 5.5F, nullptr)) return;
   const SkidSteer& D = skid;
+#ifndef RACER_SKID_WIRE
+  drawSkidSolid();
+  return;
+#endif
   Color yellow(250.0F, 186.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);
   Color track(40.0F, 40.0F, 48.0F);
