@@ -29,10 +29,28 @@ constexpr float kSoilDens = 1500.0F;
 constexpr float kReliefPa = 300.0e5F;
 constexpr float kStandbyPa = 20.0e5F;
 constexpr float kPumpLmin = 150.0F;     // two 75 L/min pumps, summed
-constexpr float kSwingMax = 0.90F;      // rad/s (8.6 rpm)
-constexpr float kSwingAcc = 1.20F;      // rad/s^2
-constexpr float kTrackMax = 1.40F;      // m/s (5 km/h)
+constexpr float kSwingMax = Excavator::kSwingMaxR;  // rad/s (8.6 rpm)
+// M15 swing: the slew motor's torque and its brake (crossover reliefs, a
+// little softer, so the house coasts) against the house's inertia, which
+// the front's reach and the load raise (about 1.2 rad/s^2 unloaded, near
+// half that with a heaped bucket of dirt at full reach).
+constexpr float kHouseI = 6000.0F;        // kg m^2, house + counterweight
+constexpr float kSwingTorque = 18500.0F;  // N m at the ring
+constexpr float kSwingBrake = 14500.0F;
+constexpr float kWobW = 7.5F;             // rad/s, the house rocking on the ring
+constexpr float kWobZeta = 0.35F;
+constexpr float kTrackMax = 1.40F;      // m/s (5 km/h): a walk, not a drive
 constexpr float kTrackAcc = 1.50F;      // m/s^2
+constexpr float kTrackBrake = 2.60F;    // travel motor brake valves
+constexpr float kTurnEff = 0.85F;       // tracks scrub sideways in a turn
+// M15 front: spools ease open (lever to full in ~0.2 s) and shut a little
+// faster, each joint has its own acceleration (heavier links slower, more so
+// loaded), the pump's power is capped (pressure up, flow down) and the
+// cylinders cushion the last 0.12 rad of their travel.
+constexpr float kSpoolOpen = 5.0F, kSpoolClose = 8.0F;  // per second
+constexpr float kJointAcc[3] = {2.4F, 3.4F, 8.0F};      // rad/s^2
+constexpr float kPowerW = 42000.0F;
+constexpr float kCushion = 0.12F;
 // Per joint (boom, stick, bucket): rate at full spool and no load (rad/s),
 // cylinder torque about the joint at the relief (N m), flow at full spool.
 constexpr float kRateMax[3] = {0.45F, 0.60F, 1.00F};
@@ -67,6 +85,11 @@ float approach(float v, float target, float step) {
   if (v < target) return v + step < target ? v + step : target;
   return v - step > target ? v - step : target;
 }
+// Speeding up (same sign, more) uses up, slowing or reversing uses down.
+float ease(float v, float target, float up, float down, float dt) {
+  bool faster = target * v >= 0.0F && fabsf(target) > fabsf(v);
+  return approach(v, target, (faster ? up : down) * dt);
+}
 
 }  // namespace
 
@@ -76,6 +99,8 @@ void Excavator::place(float px, float pz, float pyaw) {
   yaw = pyaw;
   swing = 0.0F;
   swingRate = 0.0F;
+  swingWob = swingWobV = 0.0F;
+  for (int j = 0; j < 3; j++) spoolCur[j] = qRate[j] = 0.0F;
   trackV[0] = trackV[1] = 0.0F;
   tipPrevValid = false;
   float a = 0.0F;
@@ -178,7 +203,7 @@ void Excavator::buildPose() {
   tR = norm3(cross3(u, tF));
   if (dot3(tR, rf) < 0.0F) tR = mul(tR, -1.0F);
   tU = u;
-  float cs = cosf(swing), ss = sinf(swing);
+  float cs = cosf(swing + swingWob), ss = sinf(swing + swingWob);
   hF = add(mul(tF, cs), mul(tR, ss));
   hR = add(mul(tR, cs), mul(tF, -ss));
   hU = tU;
@@ -207,6 +232,20 @@ void Excavator::seatOnGround(float dt) {
   float wantY = 0.25F * (h[0] + h[1] + h[2] + h[3]);
   float wantP = atanf(((h[0] + h[1]) - (h[2] + h[3])) * 0.5F / (kContactM * kU));
   float wantR = atanf(((h[0] + h[2]) - (h[1] + h[3])) * 0.5F / (kGaugeM * kU));
+  {
+    // M15: a loaded, reached-out front tips the machine toward it on its
+    // track springs and pads (under a degree), the counterweight back when
+    // the front is tucked.
+    float r1, y1, r2, y2, rt, yt;
+    jointsRY(q1, q2, q3, &r1, &y1, &r2, &y2, &rt, &yt);
+    float a3 = q1 + q2 + q3;
+    float kr = r2 + 0.50F * cosf(a3) - 0.25F * sinf(a3);
+    float m = kBoomKg * 0.5F * (kFootR + r1) + kStickKg * 0.5F * (r1 + r2) +
+              (kBucketKg + static_cast<float>(loadG) * 0.001F) * kr;
+    loadTilt = clampf((m - 2500.0F) / 250000.0F, -0.004F, 0.02F);
+    wantP -= loadTilt * cosf(swing);
+    wantR += loadTilt * sinf(swing);
+  }
   if (dt < 0.0F) {
     baseY = wantY;
     pitch = wantP;
@@ -251,28 +290,58 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
   viscCst = Hydraulics::viscosityCst(oilC);
   float visc = clampf(sqrtf(60.0F / viscCst), 0.25F, 1.0F);
 
-  // Swing and travel (their own motor circuits, rate limited).
-  swingRate = approach(swingRate, clampf(in.swing, -1.0F, 1.0F) * kSwingMax * visc, kSwingAcc * dt);
-  swing += swingRate * dt;
-  for (int s = 0; s < 2; s++) {
-    float want = clampf(s == 0 ? in.trackL : in.trackR, -1.0F, 1.0F) * kTrackMax * visc;
-    trackV[s] = approach(trackV[s], want, kTrackAcc * dt);
-    trackPhase[s] += trackV[s] * dt;
-  }
-  float v = 0.5F * (trackV[0] + trackV[1]);
-  yaw += (trackV[0] - trackV[1]) / kGaugeM * dt;
-  x += sinf(yaw) * v * kU * dt;
-  z += cosf(yaw) * v * kU * dt;
-
   // Joint geometry (boom plane, metres).
   float r1, y1, r2, y2, rt, yt;
   jointsRY(q1, q2, q3, &r1, &y1, &r2, &y2, &rt, &yt);
+  const float loadKg = static_cast<float>(loadG) * 0.001F;
+
+  // Swing (its own motor circuit): the house's inertia about the ring sets
+  // how fast the motor spins it up and how far the brake lets it coast.
+  // Countering the swing (lever the other way) brakes and drives together.
+  {
+    float ca = cosf(q1 + q2 + q3), sa = sinf(q1 + q2 + q3);
+    float kr0 = r2 + 0.50F * ca - 0.25F * sa;
+    float rb = 0.5F * (kFootR + r1), rs = 0.5F * (r1 + r2);
+    swingInertia = kHouseI + kBoomKg * rb * rb + kStickKg * rs * rs + (kBucketKg + loadKg) * kr0 * kr0;
+    float aDrive = kSwingTorque / swingInertia;
+    swingBrakeA = kSwingBrake / swingInertia;
+    float want = clampf(in.swing, -1.0F, 1.0F) * kSwingMax * visc;
+    float prev = swingRate;
+    float down = want * swingRate < 0.0F ? aDrive + 0.5F * swingBrakeA : swingBrakeA;
+    swingRate = ease(swingRate, want, aDrive, down, dt);
+    swing += swingRate * dt;
+    // The house rocks on the ring's compliance against what the motor and
+    // brake do: a small lag spinning up, a little overshoot that dies out
+    // after a stop.
+    float sAcc = dt > 1e-5F ? (swingRate - prev) / dt : 0.0F;
+    swingWobV += (-0.6F * sAcc - kWobW * kWobW * swingWob - 2.0F * kWobZeta * kWobW * swingWobV) * dt;
+    swingWob = clampf(swingWob + swingWobV * dt, -0.03F, 0.03F);
+  }
+  // Travel: each track's motor eases up and brakes harder; counter-rotated
+  // tracks pivot the machine on the spot, scrubbing (slower than the track
+  // speed difference alone), and a hard turn drags the pair down a little.
+  {
+    float tl = clampf(in.trackL, -1.0F, 1.0F), tr = clampf(in.trackR, -1.0F, 1.0F);
+    float scrub = 1.0F - 0.10F * fabsf(tl - tr);
+    for (int s = 0; s < 2; s++) {
+      float want = (s == 0 ? tl : tr) * kTrackMax * visc * scrub;
+      trackV[s] = ease(trackV[s], want, kTrackAcc, kTrackBrake, dt);
+      trackPhase[s] += trackV[s] * dt;
+    }
+  }
+  float v = 0.5F * (trackV[0] + trackV[1]);
+  yaw += (trackV[0] - trackV[1]) / kGaugeM * kTurnEff * dt;
+  x += sinf(yaw) * v * kU * dt;
+  z += cosf(yaw) * v * kU * dt;
   const float pr[3] = {kFootR, r1, r2};
   const float py[3] = {kFootY, y1, y2};
   float a2 = q1 + q2;
   float a3 = a2 + q3;
-  const float spool[3] = {clampf(in.boom, -1.0F, 1.0F), clampf(in.stick, -1.0F, 1.0F),
+  const float lever[3] = {clampf(in.boom, -1.0F, 1.0F), clampf(in.stick, -1.0F, 1.0F),
                           -clampf(in.bucket, -1.0F, 1.0F)};  // curl in = q3 down
+  // The spools follow the levers, not jump to them (pilot oil, spool mass).
+  for (int j = 0; j < 3; j++) spoolCur[j] = ease(spoolCur[j], lever[j], kSpoolOpen, kSpoolClose, dt);
+  const float* spool = spoolCur;
   // Flow sharing: the pump gives what it has in proportion to demand.
   float demand = 0.0F;
   for (int j = 0; j < 3; j++) demand += fabsf(spool[j]) * kFlowLmin[j];
@@ -345,7 +414,8 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
   // Each cylinder: the torque it must make against gravity and the teeth,
   // as a fraction of what it makes at the relief. Past 1 it stalls and its
   // flow goes over the relief.
-  const float loadKg = static_cast<float>(loadG) * 0.001F;
+  float power = 0.0F;
+  float wT[3];
   // Centres: boom mid, stick mid, bucket + load at the bucket centroid.
   float cb = cosf(a3), sb = sinf(a3);
   float kr = r2 + 0.50F * cb - 0.25F * sb;
@@ -374,12 +444,33 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
       } else {
         float f = lam > 0.0F ? sqrtf(1.0F - lam) : 1.0F;
         w = w0[j] * f;
+        power += cylP[j] * q * f / 60000.0F;
         // Metering loss across the valve, a share of the pump's margin.
         heat += 0.35F * (kReliefPa - cylP[j]) * q / 60000.0F * (1.0F - f);
       }
     }
     if (cylP[j] > pMax) pMax = cylP[j];
-    qRate[j] = w;
+    wT[j] = w;
+  }
+  // The pump's regulator holds its power under the engine's: pressure up,
+  // flow down, so a hard dig or a heavy lift slows every function.
+  powerW = power;
+  float pScale = power > kPowerW ? kPowerW / power : 1.0F;
+  powerLimited = pScale < 1.0F;
+  const float qMin[3] = {kQ1Min, kQ2Min, kQ3Min}, qMax[3] = {kQ1Max, kQ2Max, kQ3Max};
+  const float qNow[3] = {q1, q2, q3};
+  float heavy = 1.0F / (1.0F + loadKg / 600.0F);  // a loaded front speeds up slower
+  for (int j = 0; j < 3; j++) {
+    float w = wT[j] * pScale;
+    // End-of-travel cushions: the last kCushion rad slows to a quarter.
+    float room = w > 0.0F ? qMax[j] - qNow[j] : qNow[j] - qMin[j];
+    if (w != 0.0F && room < kCushion) w *= 0.25F + 0.75F * (room > 0.0F ? room : 0.0F) / kCushion;
+    if (stalled[j]) {
+      qRate[j] = 0.0F;  // a cylinder over its relief stops dead
+    } else {
+      float acc = kJointAcc[j] * (j < 2 ? heavy : 1.0F) * visc;
+      qRate[j] = ease(qRate[j], w, acc, acc * 1.5F, dt);
+    }
   }
   reliefLmin = relief;
   // Hoses and standby: a few kW whenever oil moves.
@@ -391,6 +482,17 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
   q1 = clampf(q1 + qRate[0] * dt, kQ1Min, kQ1Max);
   q2 = clampf(q2 + qRate[1] * dt, kQ2Min, kQ2Max);
   q3 = clampf(q3 + qRate[2] * dt, kQ3Min, kQ3Max);
+  const float qAfter[3] = {q1, q2, q3};
+  for (int j = 0; j < 3; j++) {
+    if ((qAfter[j] <= qMin[j] && qRate[j] < 0.0F) || (qAfter[j] >= qMax[j] && qRate[j] > 0.0F)) qRate[j] = 0.0F;
+  }
+}
+
+float Excavator::holdCapacityM3() const {
+  // Mouth-up component of the mouth's normal: 1 curled right in, 0 with the
+  // mouth vertical, below -0.15 it pours (dump).
+  float my = -cosf(q1 + q2 + q3);
+  return clampf((my + 0.25F) / 0.80F, 0.0F, 1.0F) * heapedCapacityM3();
 }
 
 // Whatever solid lies inside the bucket's side profile, across its width,
@@ -473,12 +575,37 @@ void Excavator::cut() {
 // below, snow and dirt in proportion, each at its own mean density.
 void Excavator::dump(float dt) {
   dumpedThisFrameG = 0;
+  spilledThisFrameG = 0;
+  if (cutThisFrameG > 0) cutHoldT = 0.30F;
+  else if (cutHoldT > 0.0F) cutHoldT -= dt;
   float a3 = q1 + q2 + q3;
   float my = -cosf(a3);
-  if (loadG <= 0 || my > -0.15F) return;
+  if (loadG <= 0) return;
+  if (my > -0.15F) {
+    // M15: tipped past what it holds (heaped curled in, about a third of
+    // that with the mouth vertical), the top of the load spills off the lip.
+    // Not while cutting: the face packs the load in.
+    if (cutHoldT > 0.0F || loadM3 <= 0.0F) return;
+    float excess = loadM3 - holdCapacityM3();
+    if (excess <= 0.002F) return;
+    float k = 4.0F * dt;
+    if (k > 1.0F) k = 1.0F;
+    int want = static_cast<int>(static_cast<float>(loadG) * (excess / loadM3) * k) + 300;
+    if (want > loadG) want = loadG;
+    spilledThisFrameG = pour(want, 1.0F, 0.10F);
+    spilledTotalG += spilledThisFrameG;
+    return;
+  }
   float rate = (-0.15F - my) * 2.5F;
   int want = static_cast<int>(static_cast<float>(loadG) * rate * dt) + 1500;
   if (want > loadG) want = loadG;
+  pour(want, 0.55F, 0.05F);
+}
+
+// Pours want grams of the load (snow and dirt in proportion, each at its
+// own mean density) across the bucket's width below the bucket point
+// (u, v); returns what went out (books exact: deposit's return).
+int Excavator::pour(int want, float u, float v) {
   const int across = static_cast<int>(2.0F * kBucketHalfWM / Terrain::kCellM);
   int snowG = loadG - loadSoilG;
   float snowM3 = loadM3 - loadSoilM3;
@@ -499,7 +626,7 @@ void Excavator::dump(float dt) {
     int rest = w - each * across;
     for (int a = 0; a < across; a++) {
       float lat = -kBucketHalfWM + 2.0F * kBucketHalfWM * (static_cast<float>(a) + 0.5F) / across;
-      Vec4 p = bucketPoint(0.55F, 0.05F, lat);
+      Vec4 p = bucketPoint(u, v, lat);
       int g = each + (a == 0 ? rest : 0);
       int put = Terrain::deposit(Terrain::cellOf(p.x), Terrain::cellOf(p.z), mat, g, dens);
       if (m == 0) outSnow += put; else outSoil += put;
@@ -514,6 +641,7 @@ void Excavator::dump(float dt) {
   if (loadG <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   if (loadSoilG <= 0 || loadSoilM3 < 0.0F) loadSoilM3 = 0.0F;
   dumpedTotalG += dumpedThisFrameG;
+  return dumpedThisFrameG;
 }
 
 void Excavator::update(float dt, const ExcavatorInput& in) {

@@ -4241,6 +4241,7 @@ static int seatControls(int seat, const char* const** out) {
                                       "           FWD STICK OUT, BACK IN",
                                       "R STICK    FWD BOOM DOWN, BACK UP",
                                       "           LEFT CURL, RIGHT DUMP",
+                                      "           CURL IN TO HOLD A LOAD",
                                       "L1 / L2    LEFT TRACK FWD / BACK",
                                       "R1 / R2    RIGHT TRACK FWD / BACK",
                                       "SELECT     CAB / CHASE VIEW",

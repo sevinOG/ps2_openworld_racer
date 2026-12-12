@@ -221,6 +221,28 @@ void RacerGame::drawExcavator() {
     float r0 = cx - 0.5F * Excavator::kShoeM, r1 = cx + 0.5F * Excavator::kShoeM;
     line(TP(hl, 0.35F * th, r0), TP(hl, 0.35F * th, r1), track);
     line(TP(-hl, 0.35F * th, r0), TP(-hl, 0.35F * th, r1), track);
+    {
+      // M15: idler (front) and sprocket (rear) wheels on the outer face,
+      // turning with the track, and the bottom rollers between them.
+      float ro = cx + 0.5F * Excavator::kShoeM * static_cast<float>(s) * 1.02F;
+      const float wr = 0.26F;
+      float spin = E.trackPhase[s < 0 ? 0 : 1] / wr;
+      for (int e = -1; e <= 1; e += 2) {
+        float fc = (hl - 0.30F) * static_cast<float>(e);
+        float uc = 0.36F * th;
+        Vec4 prev = TP(fc + wr * cosf(spin), uc + wr * sinf(spin), ro);
+        for (int k = 1; k <= 6; k++) {
+          float a = spin + 1.0471976F * static_cast<float>(k);
+          Vec4 p = TP(fc + wr * cosf(a), uc + wr * sinf(a), ro);
+          line(prev, p, dark);
+          prev = p;
+        }
+      }
+      for (int k = 0; k < 4; k++) {
+        float fr = -0.75F + 0.5F * static_cast<float>(k);
+        line(TP(fr - 0.08F, 0.10F, ro), TP(fr + 0.08F, 0.10F, ro), dark);
+      }
+    }
     const float pitchM = 0.22F;
     float ph = E.trackPhase[s < 0 ? 0 : 1];
     float off = ph - floorf(ph / pitchM) * pitchM;
@@ -260,14 +282,18 @@ void RacerGame::drawExcavator() {
     line(kneeLo, tip, yellow);
   }
   line(E.planePoint(kr, ky, -0.17F), E.planePoint(kr, ky, 0.17F), yellow);
-  {
-    // Boom cylinder: house front to the boom's underside.
-    Vec4 base = E.housePoint(0.95F, 1.05F, 0.0F);
+  for (int s = -1; s <= 1; s += 2) {
+    // M15: twin boom cylinders, house front to the boom's underside, the
+    // chrome rod showing more as the boom rises.
+    float lat = 0.24F * static_cast<float>(s);
+    Vec4 base = E.housePoint(0.95F, 1.05F, lat);
     Vec4 rod = E.planePoint(Excavator::kFootR + bx * 0.40F - nbx * 0.25F,
-                            Excavator::kFootY + by * 0.40F - nby * 0.25F, 0.0F);
+                            Excavator::kFootY + by * 0.40F - nby * 0.25F, lat);
     line(base, lerpE(base, rod, 0.55F), dark);
     line(lerpE(base, rod, 0.55F), rod, steel);
   }
+  // Hoses: house front over the boom knee to the stick cylinder's base.
+  line(E.housePoint(0.80F, 1.55F, 0.0F), E.planePoint(kr + nbx * 0.12F, ky + nby * 0.12F, 0.08F), dark);
   // Stick, with its heel past the boom pin, and the stick cylinder from the
   // top of the boom knee to the heel.
   float a2 = E.q1 + E.q2;
@@ -419,8 +445,12 @@ float RacerGame::exJoints(float t1, float t2, float t3, float swingT, ExcavatorI
   in->boom = clampE((t1 - excav.q1) * k, -1.0F, 1.0F);
   in->stick = clampE((t2 - excav.q2) * k, -1.0F, 1.0F);
   in->bucket = clampE(-(t3 - excav.q3) * k, -1.0F, 1.0F);
+  // M15: the house coasts on its brake, so the operator feathers the lever
+  // to the speed it can still stop from (80% of the brake) at the target.
   float se = swingT - excav.swing;
-  in->swing = clampE(se * 3.0F - excav.swingRate * 0.5F, -1.0F, 1.0F);
+  float vStop = sqrtf(2.0F * 0.8F * excav.swingBrakeAcc() * fabsf(se));
+  if (vStop > 3.0F * fabsf(se)) vStop = 3.0F * fabsf(se);
+  in->swing = clampE((se < 0.0F ? -vStop : vStop) / Excavator::kSwingMaxR, -1.0F, 1.0F);
   if (fabsf(se) > 0.25F) {
     // Swinging a long way: keep the attachment where it is meanwhile.
   }
@@ -479,6 +509,11 @@ void RacerGame::testExcavReport(const char* tag, bool books) {
     for (int i = 0; i < kCostN; i++) testCostWorst[i] = 0;
     for (int i = 0; i < 4; i++) testLoaderMs[i] = 0.0F;
   }
+  printf("EXM15 %s spilled %lld g, power %.1f kW%s, swing inertia %.0f kg m2 (brake %.2f rad/s2), load tilt %.4f rad, "
+         "house rock %.4f rad, spools %.2f %.2f %.2f\n",
+         tag, excav.spilledTotalG, excav.powerW * 1e-3F, excav.powerLimited ? " LIMITED" : "", excav.swingInertia,
+         excav.swingBrakeAcc(), excav.loadTilt, excav.swingWob, excav.spoolCur[0], excav.spoolCur[1],
+         excav.spoolCur[2]);
   printf("EXHYD %s boom %.0f stick %.0f bucket %.0f bar%s%s%s, pump %.0f L/min, relief %.0f L/min, dig %.1f kN, "
          "oil %.1f C (%.0f cSt), heat %.1f kW | q %.2f %.2f %.2f swing %.2f tip r %.2f y %.2f m\n",
          tag, excav.cylP[0] * 1e-5F, excav.cylP[1] * 1e-5F, excav.cylP[2] * 1e-5F,

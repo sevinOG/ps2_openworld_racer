@@ -49,6 +49,10 @@ class Excavator {
   static constexpr float kQ3Min = -2.60F, kQ3Max = 0.65F;
   static constexpr float kMassKg = 8000.0F;
   static constexpr float kBoomKg = 420.0F, kStickKg = 230.0F, kBucketKg = 180.0F;
+  // M15: swing top speed (rad/s at full lever, warm oil) and the swing
+  // brake's deceleration for the house's present inertia (load and reach).
+  static constexpr float kSwingMaxR = 0.90F;
+  float swingBrakeAcc() const { return swingBrakeA; }
 
   void place(float x, float z, float yaw);
   void update(float dt, const ExcavatorInput& in);
@@ -73,12 +77,30 @@ class Excavator {
   float tipR() const { return tipRm; }
   float tipY() const { return tipYm; }
   float chordAngle() const { return q1 + q2 + q3; }
+  // M15: what the bucket holds at its present tilt (m3): heaped with the
+  // mouth up, less as it tips toward vertical, nothing once it faces down.
+  float holdCapacityM3() const;
 
   // State.
   float x = 0.0F, z = 0.0F;   // undercarriage centre (world units)
   float yaw = 0.0F;           // tracks
   float swing = 0.0F;         // house relative to tracks, + clockwise
   float swingRate = 0.0F;
+  // M15: the house's slew inertia (kg m^2), the swing brake's deceleration,
+  // and a small compliance angle (ring, motor and boom flex) that rocks the
+  // house a little behind its swing when it speeds up or stops.
+  float swingInertia = 0.0F;
+  float swingBrakeA = 1.0F;
+  float swingWob = 0.0F, swingWobV = 0.0F;
+  // M15: valve spools ease open and shut (operator lever -> spool), and the
+  // load tilt the undercarriage takes from a loaded, reached-out front.
+  float spoolCur[3] = {0.0F, 0.0F, 0.0F};
+  float loadTilt = 0.0F;
+  float cutHoldT = 0.0F;   // just cut: the face holds the load in the bucket
+  float powerW = 0.0F;     // hydraulic power the moving cylinders draw
+  bool powerLimited = false;
+  int spilledThisFrameG = 0;
+  long long spilledTotalG = 0;
   float q1 = 0.3F, q2 = -2.2F, q3 = -1.6F;
   float trackV[2] = {0.0F, 0.0F};  // m/s, left / right
   float trackPhase[2] = {0.0F, 0.0F};
@@ -127,6 +149,7 @@ class Excavator {
   void hydraulics(float dt, const ExcavatorInput& in);
   void cut();
   void dump(float dt);
+  int pour(int want, float u, float v);
 };
 
 }  // namespace Racer
