@@ -211,7 +211,8 @@ void RacerGame::drawLoaderSolid() {
   const Color dark(70.0F, 68.0F, 78.0F), rubber(36.0F, 36.0F, 44.0F), hub(206.0F, 204.0F, 214.0F);
   const Color steel(176.0F, 176.0F, 186.0F), chrome(222.0F, 226.0F, 236.0F);
   const Color glass(92.0F, 128.0F, 160.0F), lipC(150.0F, 150.0F, 160.0F), snowC(246.0F, 250.0F, 255.0F);
-  setLowDetail(!inLoader && isFar(L.joint, 24.0F));
+  // Driven: low detail from the chase distance (it rebuilds every frame while digging).
+  setLowDetail(inLoader ? (!firstPerson && isFar(L.joint, 9.0F)) : isFar(L.joint, 24.0F));
   Key key;
   key.add(L.joint); key.add(L.rearAxle); key.add(L.rF); key.add(L.rU); key.add(L.fF); key.add(L.fU); key.add(L.rAxle);
   for (int i = 0; i < 4; i++) key.add(L.wheel[i]);

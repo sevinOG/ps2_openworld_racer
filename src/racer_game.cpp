@@ -1645,6 +1645,8 @@ void RacerGame::drawRobot(const Vec4& feet, const Vec4& fwdIn, const Vec4& right
     swing = sinf(robotWalkPhase) * 0.55F * amt;
     bob = fabsf(cosf(robotWalkPhase)) * 0.05F * amt;
   }
+  const bool wasLow = lowDetail();
+  if (seated) setLowDetail(true);  // seated: small behind glass, rebuilt every frame
   Frame F;
   if (seated) {
     // Seated: smaller and sunk into the seat so the head clears the cab roof.
@@ -1698,6 +1700,7 @@ void RacerGame::drawRobot(const Vec4& feet, const Vec4& fwdIn, const Vec4& right
     H.setRaw(hd, F.fk, F.uk, F.rk);
     cbox(H, -0.05F, 0.05F, -0.08F, 0.02F, -0.05F, 0.05F, 0.02F, joint);
   }
+  setLowDetail(wasLow);
 }
 #endif
 
