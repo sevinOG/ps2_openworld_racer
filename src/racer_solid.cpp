@@ -17,6 +17,7 @@ namespace Solid {
 
 static int gMisses = 0;  // cache rebuilds this frame (see cacheBegin)
 static int gActive = -1;  // the driven machine's slot: always rebuilt, not budgeted
+static int gFrame = 0;  // frames drawn; parked machines start building after 30 (startup frames are heavy)
 
 using Tyra::Color;
 using Tyra::Vec4;
@@ -385,6 +386,7 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   stapip->core.endRender();
   tyra_prof_wait_vif1();
   gMisses = 0;
+  gFrame++;
   if (gDropped > 0) {
     static int sDropFrames = 0;
     if ((sDropFrames++ % 60) == 0) printf("SOLID dropped %d verts this frame (batches full)\n", gDropped);
@@ -419,6 +421,7 @@ bool cacheBegin(int si, const float* key, int nkey) {
   if (nkey > 64) nkey = 64;
   bool hit = sl.nkey == nkey && memcmp(sl.key, key, sizeof(float) * nkey) == 0;
   bool stale = false;
+  if (!hit && si != gActive && sl.nkey < 0 && gFrame < 30) return true;
   if (!hit && si != gActive && gMisses >= kMissBudget) {
     // Over budget: reuse the saved model (one frame stale), or, if this
     // machine has none yet (cold start), skip it this frame so the first
