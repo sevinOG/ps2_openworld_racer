@@ -15,12 +15,15 @@
 namespace Racer {
 namespace Solid {
 
+static int gMisses = 0;  // cache rebuilds this frame (see cacheBegin)
+
 using Tyra::Color;
 using Tyra::Vec4;
 
 namespace {
 
-constexpr int kCap[kBatches] = {12000, 1500, 1800, 1152};
+constexpr int kCap[kBatches] = {30000, 3000, 3600, 2400};  // M17: whole fleet + robot in view
+int gDropped = 0;  // vertices refused for lack of room (printed by drawAll)
 
 struct B {
   Vec4* v = nullptr;
@@ -100,7 +103,11 @@ inline Color lit(const Color& c, float l, float maxV) {
   return Color(r > maxV ? maxV : r, g > maxV ? maxV : g, b > maxV ? maxV : b, 128.0F);
 }
 
-inline bool room(B& b, int k) { return b.n + k <= b.cap; }
+inline bool room(B& b, int k) {
+  if (b.n + k <= b.cap) return true;
+  gDropped += k;
+  return false;
+}
 
 }  // namespace
 
@@ -376,6 +383,12 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   }
   stapip->core.endRender();
   tyra_prof_wait_vif1();
+  gMisses = 0;
+  if (gDropped > 0) {
+    static int sDropFrames = 0;
+    if ((sDropFrames++ % 60) == 0) printf("SOLID dropped %d verts this frame (batches full)\n", gDropped);
+    gDropped = 0;
+  }
   Hf::invalidateProgram();
   Lines::invalidateProgram();
   gCyc = cyc() - t0;
@@ -394,18 +407,28 @@ struct Slot {
   Vec4* st[kBatches] = {nullptr, nullptr, nullptr, nullptr};
 };
 Slot gSlot[kCacheSlots];
+// Rebuilds allowed per frame; past that a machine that already has saved
+// geometry reuses it (one frame stale) so a frame where several machines
+// change at once does not stack their build costs.
+constexpr int kMissBudget = 3;
 }  // namespace
 
 bool cacheBegin(int si, const float* key, int nkey) {
   Slot& sl = gSlot[si];
   if (nkey > 64) nkey = 64;
   bool hit = sl.nkey == nkey && memcmp(sl.key, key, sizeof(float) * nkey) == 0;
-  if (hit) {
+  bool stale = false;
+  if (!hit && sl.nkey >= 0 && gMisses >= kMissBudget) stale = true;
+  if (!hit && !stale) gMisses++;
+  if (hit || stale) {
     for (int i = 0; i < kBatches; i++) {
       B& b = gB[i];
       int m = sl.n[i];
       if (m <= 0) continue;
-      if (b.n + m > b.cap) return false;  // no room: rebuild (rare)
+      if (b.n + m > b.cap) {
+        if (stale) return true;  // no room and over budget: skip this frame
+        return false;            // no room: rebuild (rare)
+      }
     }
     for (int i = 0; i < kBatches; i++) {
       B& b = gB[i];

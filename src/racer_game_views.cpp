@@ -107,7 +107,20 @@ void RacerGame::testViews(float dt) {
   const float t = viewsClock;
   viewsCam = false;
   // 1. Seat tour, 2 s on foot first.
+#ifdef RACER_VIEWS_WALK
+  // Test-only: walk forward 6 s first so the robot's walk cycle shows.
+  const float t1 = 6.0F;
+  if (t < t1) {
+    firstPerson = false;  // third person, so the robot is in view
+    playerYaw += dt * 0.25F;
+    playerPos.x += sinf(playerYaw) * dt * 3.0F;
+    playerPos.z += cosf(playerYaw) * dt * 3.0F;
+    playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
+    return;
+  }
+#else
   const float t1 = 2.0F;
+#endif
   if (t >= t1 && t < t1 + kSeatT * kSeats) {
     int k = static_cast<int>((t - t1) / kSeatT);
     if (k != viewsSeat) {
