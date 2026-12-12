@@ -321,6 +321,7 @@ class RacerGame : public Tyra::Game {
   void updateExcavCamera(float dt);
   void keepExcavOutOfNearClip();
   void drawExcavator();
+  void drawExcavatorSolid();  // M16
   // Crawler dozer (plan M8): parked near spawn, Triangle at its cab.
   Dozer dozer;
   bool inDozer = false;

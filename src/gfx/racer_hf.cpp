@@ -119,8 +119,10 @@ void addFlush(packet2_t* packet) {
 
 void addMscal(packet2_t* packet) { packet2_utils_vu_add_start_program(packet, kProg); }
 
+int gProgDone = 0;
+
 void uploadProgram() {
-  static int done = 0;
+  int& done = gProgDone;
   if (done) return;
   unsigned mine = progWords(&RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
   unsigned finish = progWords(&VU1DrawFinish_CodeStart, &VU1DrawFinish_CodeEnd);
@@ -340,6 +342,10 @@ int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
   }
   return rebuilt;
 }
+
+// M16: StaPip's program cache was uploaded over ours; send it again on the
+// next draw.
+void invalidateProgram() { gProgDone = 0; }
 
 }  // namespace Hf
 }  // namespace Racer

@@ -5,6 +5,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solid.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
@@ -183,6 +184,11 @@ void RacerGame::drawExcavator() {
   // M14: a parked machine wholly outside the view cone is skipped.
   if (!inExcav && !machineInView(excav.origin, 15.0F, nullptr)) return;
   const Excavator& E = excav;
+#ifndef RACER_EXCAV_WIRE
+  // M16: solid model (drawExcavatorSolid); only the door hint stays lines.
+  (void)E;
+  drawExcavatorSolid();
+#else
   Color yellow(250.0F, 186.0F, 30.0F);
   Color dark(90.0F, 86.0F, 104.0F);
   Color track(60.0F, 60.0F, 72.0F);
@@ -357,6 +363,7 @@ void RacerGame::drawExcavator() {
     }
   }
 
+#endif  // RACER_EXCAV_WIRE
   if (!inExcav && !inLoader && !inCar && !atBench && nearExcav()) {
     Vec4 d = excavDoorPoint();
     Color hint(255.0F, 210.0F, 140.0F);
@@ -369,6 +376,302 @@ void RacerGame::drawExcavator() {
     }
   }
 }
+
+
+#ifndef RACER_EXCAV_WIRE
+// ---------------------------------------------------------------------------
+// M16: the excavator as a solid, flat-lit low-poly model (Solid batches),
+// posed from the same joint state the wireframe used. ~420 triangles plus a
+// soft blob shadow; the track loops and the counterweight/house panels are
+// textured (scripts/gen_textures.py).
+void RacerGame::drawExcavatorSolid() {
+  using namespace Solid;
+  const Excavator& E = excav;
+  const Color yellow(236.0F, 172.0F, 28.0F);
+  const Color yellowD(196.0F, 138.0F, 22.0F);
+  const Color dark(70.0F, 68.0F, 78.0F);
+  const Color black(34.0F, 34.0F, 40.0F);
+  const Color steel(176.0F, 176.0F, 186.0F);
+  const Color chrome(222.0F, 226.0F, 236.0F);
+  const Color glass(92.0F, 128.0F, 160.0F);
+  const Color tint(128.0F, 128.0F, 128.0F);
+  const Color snowC(240.0F, 244.0F, 252.0F);
+  const Color dirtC(132.0F, 96.0F, 62.0F);
+
+  // Box in a frame P(f, u, r): six faces. tex >= 0 puts its four side faces
+  // in the Paint batch (v rows: 0..0.72 worn panel, 0.78..1 hazard band on
+  // the rear face when tex == 1).
+  auto box = [&](auto P, float f0, float f1, float u0, float u1, float r0, float r1, const Color& c,
+                 int tex) {
+    Vec4 v[8];
+    for (int i = 0; i < 8; i++) v[i] = P((i & 4) ? f1 : f0, (i & 2) ? u1 : u0, (i & 1) ? r1 : r0);
+    // faces: top, bottom, front(+f), rear(-f), right(+r), left(-r)
+    quad(Body, v[2], v[3], v[7], v[6], c);
+    quad(Body, v[0], v[1], v[5], v[4], c);
+    if (tex < 0) {
+      quad(Body, v[4], v[5], v[7], v[6], c);
+      quad(Body, v[0], v[1], v[3], v[2], c);
+      quad(Body, v[1], v[5], v[7], v[3], c);
+      quad(Body, v[0], v[4], v[6], v[2], c);
+    } else {
+      float su = (f1 - f0) * 0.6F, sr = (r1 - r0) * 0.6F;
+      float side[8] = {0.0F, 0.72F, su, 0.72F, su, 0.0F, 0.0F, 0.0F};
+      float ends[8] = {0.0F, 0.72F, sr, 0.72F, sr, 0.0F, 0.0F, 0.0F};
+      float band[8] = {0.0F, 1.0F, sr, 1.0F, sr, 0.78F, 0.0F, 0.78F};
+      quadUV(Paint, v[4], v[5], v[7], v[6], ends, tint);
+      quadUV(Paint, v[0], v[1], v[3], v[2], tex == 1 ? band : ends, tint);
+      quadUV(Paint, v[1], v[5], v[7], v[3], side, tint);
+      quadUV(Paint, v[0], v[4], v[6], v[2], side, tint);
+    }
+  };
+  // Prism of n sides between world points a and b (no end caps), the
+  // cross-section's first axis along ax (a unit vector across the segment).
+  auto prism = [&](const Vec4& a, const Vec4& b, float rad, int n, const Vec4& ax, const Color& c) {
+    Vec4 d(b.x - a.x, b.y - a.y, b.z - a.z);
+    float dl = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (dl < 1e-4F) return;
+    Vec4 w(d.y * ax.z - d.z * ax.y, d.z * ax.x - d.x * ax.z, d.x * ax.y - d.y * ax.x);
+    w = w * (1.0F / dl);
+    float rr = rad * kExU;
+    Vec4 pa[8], pb[8];
+    for (int i = 0; i < n; i++) {
+      float t = 6.2831853F * (static_cast<float>(i) + 0.5F) / static_cast<float>(n);
+      Vec4 o = ax * (cosf(t) * rr) + w * (sinf(t) * rr);
+      pa[i] = a + o;
+      pb[i] = b + o;
+    }
+    for (int i = 0; i < n; i++) {
+      int j = (i + 1) % n;
+      quad(Body, pa[i], pb[i], pb[j], pa[j], c);
+    }
+  };
+  auto TP = [&](float f, float u, float r) { return E.trackPoint(f, u, r); };
+  auto HP = [&](float f, float u, float r) { return E.housePoint(f, u, r); };
+
+  // Blob shadow: a 5x5 grid on the ground under the machine, darkest under
+  // the house, fading out at the rim.
+  {
+    const int G = 5;
+    Vec4 p[G][G];
+    Color c[G][G];
+    for (int i = 0; i < G; i++) {
+      for (int j = 0; j < G; j++) {
+        float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
+        float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
+        Vec4 q = E.trackPoint(a * 2.1F, 0.0F, b * 1.75F);
+        q.y = Terrain::heightAt(q.x, q.z) + 0.07F;
+        p[i][j] = q;
+        float rr = a * a + b * b;
+        float al = rr >= 1.0F ? 0.0F : 52.0F * (1.0F - rr);
+        c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
+      }
+    }
+    for (int i = 0; i + 1 < G; i++) {
+      for (int j = 0; j + 1 < G; j++) {
+        triRaw(Shadow, p[i][j], p[i + 1][j], p[i + 1][j + 1], c[i][j], c[i + 1][j], c[i + 1][j + 1]);
+        triRaw(Shadow, p[i][j], p[i + 1][j + 1], p[i][j + 1], c[i][j], c[i + 1][j + 1], c[i][j + 1]);
+      }
+    }
+  }
+
+  // Tracks: hexagonal loop (side plates, textured shoe band moving with the
+  // track), idler and sprocket hubs turning, bottom rollers.
+  const float hl = 0.5F * Excavator::kTrackLenM;
+  const float hc = 0.5F * Excavator::kContactM;
+  const float th = Excavator::kTrackHM;
+  for (int s = -1; s <= 1; s += 2) {
+    float cx = 0.5F * Excavator::kGaugeM * static_cast<float>(s);
+    float r0 = cx - 0.5F * Excavator::kShoeM, r1 = cx + 0.5F * Excavator::kShoeM;
+    const float of[6] = {-hc, hc, hl, hl - 0.2F, -hl + 0.2F, -hl};
+    const float ou[6] = {0.0F, 0.0F, 0.35F * th, th, th, 0.35F * th};
+    // Side plates, inset a little so the band's edges show.
+    for (int w = 0; w < 2; w++) {
+      float rr = w == 0 ? r0 + 0.02F : r1 - 0.02F;
+      Vec4 o[6];
+      for (int k = 0; k < 6; k++) {
+        float f = of[k] * 0.93F, u = 0.1F + ou[k] * 0.8F;
+        o[k] = TP(f, u, rr);
+      }
+      quad(Body, o[0], o[1], o[2], o[3], black);
+      quad(Body, o[0], o[3], o[4], o[5], black);
+    }
+    // Shoe band: u runs around the loop so the tread moves like a belt.
+    float ph = E.trackPhase[s < 0 ? 0 : 1];
+    float sAcc = 0.0F;
+    for (int k = 0; k < 6; k++) {
+      int j = (k + 1) % 6;
+      float df = of[j] - of[k], du = ou[j] - ou[k];
+      float len = sqrtf(df * df + du * du);
+      float u0 = (sAcc + ph) / 0.88F, u1 = (sAcc + len + ph) / 0.88F;
+      sAcc += len;
+      float uv[8] = {u0, 0.0F, u1, 0.0F, u1, 1.0F, u0, 1.0F};
+      quadUV(Tread, TP(of[k], ou[k], r0), TP(of[j], ou[j], r0), TP(of[j], ou[j], r1), TP(of[k], ou[k], r1), uv,
+             tint);
+    }
+    // Hubs on the outer face: idler (front) and sprocket (rear), 8 spokes
+    // alternating light and dark so the turning shows.
+    float ro = s > 0 ? r1 + 0.015F : r0 - 0.015F;
+    const float wr = 0.25F;
+    float spin = ph / wr;
+    for (int e = -1; e <= 1; e += 2) {
+      float fc = (hl - 0.30F) * static_cast<float>(e), uc = 0.36F * th;
+      Vec4 ctr = TP(fc, uc, ro);
+      for (int k = 0; k < 8; k++) {
+        float a0 = spin + 0.7853982F * k, a1 = a0 + 0.7853982F;
+        tri(Body, ctr, TP(fc + wr * cosf(a0), uc + wr * sinf(a0), ro), TP(fc + wr * cosf(a1), uc + wr * sinf(a1), ro),
+            (k & 1) ? dark : steel);
+      }
+    }
+    for (int k = 0; k < 4; k++) {
+      float fr = -0.75F + 0.5F * static_cast<float>(k);
+      Vec4 ctr = TP(fr, 0.17F, ro);
+      for (int q = 0; q < 6; q++) {
+        float a0 = 1.0471976F * q, a1 = a0 + 1.0471976F;
+        tri(Body, ctr, TP(fr + 0.09F * cosf(a0), 0.17F + 0.09F * sinf(a0), ro),
+            TP(fr + 0.09F * cosf(a1), 0.17F + 0.09F * sinf(a1), ro), dark);
+      }
+    }
+  }
+  // Carbody and swing ring.
+  box(TP, -0.6F, 0.6F, 0.42F, Excavator::kRingM - 0.08F, -0.75F, 0.75F, dark, -1);
+  {
+    Vec4 ring[8], ringT[8];
+    for (int k = 0; k < 8; k++) {
+      float a = 0.7853982F * k;
+      ring[k] = HP(0.62F * cosf(a), Excavator::kRingM - 0.08F, 0.62F * sinf(a));
+      ringT[k] = HP(0.62F * cosf(a), Excavator::kRingM, 0.62F * sinf(a));
+    }
+    for (int k = 0; k < 8; k++) quad(Body, ring[k], ring[(k + 1) & 7], ringT[(k + 1) & 7], ringT[k], black);
+  }
+
+  // House: deck, counterweight (hazard band on the back), engine hood,
+  // cab with glass, exhaust.
+  box(HP, -1.25F, 0.95F, Excavator::kRingM, 1.75F, -1.1F, 1.1F, yellow, 0);
+  box(HP, -1.70F, -1.25F, Excavator::kRingM, 1.80F, -1.05F, 1.05F, yellow, 1);
+  box(HP, -1.20F, -0.20F, 1.75F, 2.05F, 0.05F, 1.05F, yellowD, -1);  // engine hood
+  box(HP, -0.15F, 0.95F, 1.75F, 2.85F, -1.1F, -0.25F, dark, -1);    // cab shell
+  {
+    // Glass, a hair outside the shell: front, door side, right, rear.
+    const float e = 0.012F;
+    quad(Body, HP(0.95F + e, 2.0F, -1.04F), HP(0.95F + e, 2.0F, -0.31F), HP(0.95F + e, 2.78F, -0.31F),
+         HP(0.95F + e, 2.78F, -1.04F), glass);
+    quad(Body, HP(-0.08F, 1.95F, -1.1F - e), HP(0.88F, 1.95F, -1.1F - e), HP(0.88F, 2.78F, -1.1F - e),
+         HP(-0.08F, 2.78F, -1.1F - e), glass);
+    quad(Body, HP(0.1F, 2.1F, -0.25F + e), HP(0.88F, 2.1F, -0.25F + e), HP(0.88F, 2.78F, -0.25F + e),
+         HP(0.1F, 2.78F, -0.25F + e), glass);
+    quad(Body, HP(-0.15F - e, 2.15F, -1.0F), HP(-0.15F - e, 2.15F, -0.35F), HP(-0.15F - e, 2.75F, -0.35F),
+         HP(-0.15F - e, 2.75F, -1.0F), glass);
+  }
+  prism(HP(-1.0F, 2.05F, 0.75F), HP(-1.0F, 2.45F, 0.75F), 0.06F, 6, E.hF, black);  // exhaust
+
+  // Boom: banana, knee above the straight pin line, as two tapered boxes.
+  float r1, y1, r2, y2, rt, yt;
+  E.jointsRY(E.q1, E.q2, E.q3, &r1, &y1, &r2, &y2, &rt, &yt);
+  float bx = r1 - Excavator::kFootR, by = y1 - Excavator::kFootY;
+  float nbx = -by / Excavator::kBoomM, nby = bx / Excavator::kBoomM;
+  float kr = Excavator::kFootR + bx * 0.45F + nbx * 0.45F;
+  float ky = Excavator::kFootY + by * 0.45F + nby * 0.45F;
+  // Plane quad (r,y corners) extruded +-w.
+  auto slab = [&](const float* rr, const float* yy, float w, const Color& c) {
+    Vec4 a[4], b[4];
+    for (int i = 0; i < 4; i++) {
+      a[i] = E.planePoint(rr[i], yy[i], -w);
+      b[i] = E.planePoint(rr[i], yy[i], w);
+    }
+    quad(Body, a[0], a[1], a[2], a[3], c);
+    quad(Body, b[0], b[1], b[2], b[3], c);
+    for (int i = 0; i < 4; i++) {
+      int j = (i + 1) & 3;
+      quad(Body, a[i], a[j], b[j], b[i], c);
+    }
+  };
+  {
+    float fr = Excavator::kFootR, fy = Excavator::kFootY;
+    float s1r[4] = {fr + nbx * 0.16F, kr, kr - nbx * 0.32F, fr - nbx * 0.16F};
+    float s1y[4] = {fy + nby * 0.16F, ky, ky - nby * 0.32F, fy - nby * 0.16F};
+    slab(s1r, s1y, 0.18F, yellow);
+    float s2r[4] = {kr, r1 + nbx * 0.13F, r1 - nbx * 0.13F, kr - nbx * 0.32F};
+    float s2y[4] = {ky, y1 + nby * 0.13F, y1 - nby * 0.13F, ky - nby * 0.32F};
+    slab(s2r, s2y, 0.16F, yellow);
+  }
+  // Stick: heel past the boom pin to the bucket pin, tapering.
+  float a2 = E.q1 + E.q2;
+  float hr = r1 - 0.45F * cosf(a2), hy = y1 - 0.45F * sinf(a2);
+  {
+    float nx = -sinf(a2), ny = cosf(a2);
+    float sr[4] = {hr + nx * 0.17F, r2 + nx * 0.10F, r2 - nx * 0.10F, hr - nx * 0.17F};
+    float sy[4] = {hy + ny * 0.17F, y2 + ny * 0.10F, y2 - ny * 0.10F, hy - ny * 0.17F};
+    slab(sr, sy, 0.13F, yellow);
+  }
+  // Cylinders: barrel (dark) and chrome rod. Twin boom cylinders.
+  auto cyl = [&](const Vec4& base, const Vec4& end, float rad) {
+    Vec4 mid = base + (end - base) * 0.55F;
+    prism(base, mid, rad, 6, E.hR, yellowD);
+    prism(mid, end, rad * 0.5F, 4, E.hR, chrome);
+  };
+  for (int s = -1; s <= 1; s += 2) {
+    float lat = 0.27F * static_cast<float>(s);
+    Vec4 base = E.housePoint(0.95F, 1.05F, lat);
+    Vec4 rod = E.planePoint(Excavator::kFootR + bx * 0.40F - nbx * 0.25F,
+                            Excavator::kFootY + by * 0.40F - nby * 0.25F, lat);
+    cyl(base, rod, 0.085F);
+  }
+  cyl(E.planePoint(kr + nbx * 0.1F, ky + nby * 0.1F, 0.0F), E.planePoint(hr, hy, 0.0F), 0.08F);
+  {
+    float sr = r1 + 0.35F * cosf(a2) - 0.22F * sinf(a2);
+    float sy = y1 + 0.35F * sinf(a2) + 0.22F * cosf(a2);
+    Vec4 base = E.planePoint(sr, sy, 0.0F);
+    Vec4 link = E.bucketPoint(0.12F, -0.22F, 0.0F);
+    cyl(base, link, 0.07F);
+    for (int s = -1; s <= 1; s += 2) {
+      Vec4 o = E.hR * (0.09F * kExU * static_cast<float>(s));
+      prism(link + o, E.planePoint(r2 - 0.3F * cosf(a2), y2 - 0.3F * sinf(a2), 0.0F) + o, 0.03F, 4, E.hU, steel);
+    }
+  }
+
+  // Bucket: side plates, shell, cutting edge and teeth.
+  const float hw = Excavator::kBucketHalfWM;
+  {
+    Vec4 L[Excavator::kProfileN], R[Excavator::kProfileN];
+    for (int i = 0; i < Excavator::kProfileN; i++) {
+      L[i] = E.bucketPoint(Excavator::kProfile[i][0], Excavator::kProfile[i][1], -hw);
+      R[i] = E.bucketPoint(Excavator::kProfile[i][0], Excavator::kProfile[i][1], hw);
+    }
+    for (int i = 1; i + 1 < Excavator::kProfileN; i++) {
+      tri(Body, L[0], L[i], L[i + 1], yellow);
+      tri(Body, R[0], R[i], R[i + 1], yellow);
+    }
+    for (int i = 1; i < Excavator::kProfileN; i++) {
+      int j = (i + 1) % Excavator::kProfileN;
+      quad(Body, L[i], L[j], R[j], R[i], i == 1 ? dark : yellowD);
+    }
+    for (int k = 0; k < 4; k++) {
+      float lat = -hw + 2.0F * hw * (static_cast<float>(k) + 0.5F) / 4.0F;
+      Vec4 tip = E.bucketPoint(1.13F, -0.03F, lat);
+      tri(Body, E.bucketPoint(0.98F, 0.0F, lat - 0.05F), E.bucketPoint(0.98F, 0.0F, lat + 0.05F), tip, steel);
+      tri(Body, E.bucketPoint(0.98F, 0.06F, lat), E.bucketPoint(0.98F, 0.0F, lat - 0.05F), tip, steel);
+      tri(Body, E.bucketPoint(0.98F, 0.06F, lat), E.bucketPoint(0.98F, 0.0F, lat + 0.05F), tip, steel);
+    }
+    // The load: a surface across the mouth, heaped past the chord when full.
+    float f = E.fill();
+    if (f > 0.01F) {
+      float fs = f > 1.0F ? 1.0F : f;
+      float v = 0.42F * (1.0F - fs) - (f > 1.0F ? (f - 1.0F) * 0.6F : 0.0F);
+      bool dirt = E.loadSoilG * 2 > E.loadG;
+      const Color& lc = dirt ? dirtC : snowC;
+      Vec4 a = E.bucketPoint(0.12F, v + 0.02F, -hw + 0.03F), b = E.bucketPoint(0.88F, v + 0.02F, -hw + 0.03F);
+      Vec4 c = E.bucketPoint(0.88F, v + 0.02F, hw - 0.03F), d = E.bucketPoint(0.12F, v + 0.02F, hw - 0.03F);
+      if (f > 1.0F) {
+        Vec4 m0 = E.bucketPoint(0.5F, v - 0.12F, -hw + 0.1F), m1 = E.bucketPoint(0.5F, v - 0.12F, hw - 0.1F);
+        quad(Body, a, m0, m1, d, lc);
+        quad(Body, m0, b, c, m1, lc);
+      } else {
+        quad(Body, a, b, c, d, lc);
+      }
+    }
+  }
+}
+#endif
 
 #ifdef RACER_TEST_EXCAV
 // ---------------------------------------------------------------------------
@@ -509,6 +812,10 @@ void RacerGame::testExcavReport(const char* tag, bool books) {
     for (int i = 0; i < kCostN; i++) testCostWorst[i] = 0;
     for (int i = 0; i < 4; i++) testLoaderMs[i] = 0.0F;
   }
+#ifndef RACER_EXCAV_WIRE
+  printf("EXM16 %s solid: %d tris last frame, drawAll worst %.3f ms this window\n", tag, Solid::lastTris(),
+         static_cast<float>(Solid::takeWorstCycles()) * 1000.0F / 294912000.0F);
+#endif
   printf("EXM15 %s spilled %lld g, power %.1f kW%s, swing inertia %.0f kg m2 (brake %.2f rad/s2), load tilt %.4f rad, "
          "house rock %.4f rad, spools %.2f %.2f %.2f\n",
          tag, excav.spilledTotalG, excav.powerW * 1e-3F, excav.powerLimited ? " LIMITED" : "", excav.swingInertia,

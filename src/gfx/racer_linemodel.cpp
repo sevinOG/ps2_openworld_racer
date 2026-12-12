@@ -342,9 +342,12 @@ void addFloat4(packet2_t* packet, u32 addr, const float* f) {
 // Upload the line program just after the terrain program. Both stay
 // resident: ground MSCALS 0, lines MSCAL the address returned here.
 // False means it does not fit under draw-finish, and the EE clip runs.
+int gVuState = 0;
+unsigned gVuAt = 0;
+
 bool vuAddress(unsigned* addr) {
-  static int state = 0;
-  static unsigned at = 0;
+  int& state = gVuState;
+  unsigned& at = gVuAt;
   if (state == 0) {
     unsigned hf = vuWords(&RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
     unsigned mine = vuWords(&RacerLinesVU1_CodeStart, &RacerLinesVU1_CodeEnd);
@@ -626,6 +629,13 @@ void endPart() { curPart = 0; }
 void flush() {
   if (!begun) return;
   send(true, static_cast<unsigned>(nSeg + nPix));
+}
+
+// M16: StaPip's program cache was uploaded over the line program; send it
+// again at the next submit (same address). A program that did not fit stays
+// on the EE clip.
+void invalidateProgram() {
+  if (gVuState == 1) gVuState = 0;
 }
 
 }  // namespace Lines

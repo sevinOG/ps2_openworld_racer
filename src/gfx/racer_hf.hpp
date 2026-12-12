@@ -38,6 +38,8 @@ struct Mesh {
 // Upload the terrain microprogram once (address 0, under the draw-finish
 // program) and send meshes through it.
 int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes);
+// M16: the microprogram was overwritten (Solid::drawAll); re-upload it.
+void invalidateProgram();
 
 // Record or reuse one cached chain per batch, then send the frame: MVP,
 // the untextured GEQUAL options, a CALL per chain, VIF FLUSH, END.

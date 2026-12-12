@@ -41,5 +41,8 @@ void endPart();
 // which is the only wait before the frame ends.
 void flush();
 
+// M16: the line microprogram was overwritten (Solid::drawAll); re-upload.
+void invalidateProgram();
+
 }  // namespace Lines
 }  // namespace Racer

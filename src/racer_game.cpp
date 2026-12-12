@@ -1,3 +1,4 @@
+#include "racer_solid.hpp"
 #include "racer_game.hpp"
 #include "bench_trace.hpp"
 #include "gfx/racer_linemodel.hpp"
@@ -4915,6 +4916,10 @@ void RacerGame::loop() {
   engine->renderer.renderer3D.utility.lineDepthBias = kLineDepthBias;
 #endif
   engine->renderer.renderer3D.usePipeline(stapip);
+#ifndef RACER_EXCAV_WIRE
+  Solid::init();
+  Solid::begin(camPos);
+#endif
   PROF_LAP(ProfBegin);
 #ifndef RACER_NO_GROUND
   {
@@ -5008,6 +5013,11 @@ void RacerGame::loop() {
   drawHelp(dt);
   PROF_LAP(ProfHelp);
   TCOST(7);
+#ifndef RACER_EXCAV_WIRE
+  // M16: solid machines (built during the draws above) go to VU1 after the
+  // ground chain and before the line batch, over StaPip's own programs.
+  Solid::drawAll(&stapip);
+#endif
 #ifndef RACER_TYRA_DRAW
   // Ground kicks one VIF1 chain and returns while the VU is still
   // xgkicking. The chain ends in a VIF FLUSH, so this wait means PATH1
