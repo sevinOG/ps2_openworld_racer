@@ -64,6 +64,8 @@ enum CacheSlot { kCacheExcav = 0, kCacheDozer, kCacheSkid, kCacheLoader, kCacheG
                  kCacheCar, kCacheSlots };
 bool cacheBegin(int slot, const float* key, int nkey);
 void cacheEnd(int slot);
+// The machine being driven (or -1): its slot rebuilds every miss, outside the budget.
+void setActiveSlot(int slot);
 struct Key {
   float v[64];
   int n = 0;

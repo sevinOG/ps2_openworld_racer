@@ -16,6 +16,7 @@ namespace Racer {
 namespace Solid {
 
 static int gMisses = 0;  // cache rebuilds this frame (see cacheBegin)
+static int gActive = -1;  // the driven machine's slot: always rebuilt, not budgeted
 
 using Tyra::Color;
 using Tyra::Vec4;
@@ -410,7 +411,7 @@ Slot gSlot[kCacheSlots];
 // Rebuilds allowed per frame; past that a machine that already has saved
 // geometry reuses it (one frame stale) so a frame where several machines
 // change at once does not stack their build costs.
-constexpr int kMissBudget = 3;
+constexpr int kMissBudget = 1;
 }  // namespace
 
 bool cacheBegin(int si, const float* key, int nkey) {
@@ -418,8 +419,14 @@ bool cacheBegin(int si, const float* key, int nkey) {
   if (nkey > 64) nkey = 64;
   bool hit = sl.nkey == nkey && memcmp(sl.key, key, sizeof(float) * nkey) == 0;
   bool stale = false;
-  if (!hit && sl.nkey >= 0 && gMisses >= kMissBudget) stale = true;
-  if (!hit && !stale) gMisses++;
+  if (!hit && si != gActive && gMisses >= kMissBudget) {
+    // Over budget: reuse the saved model (one frame stale), or, if this
+    // machine has none yet (cold start), skip it this frame so the first
+    // builds spread over several frames.
+    if (sl.nkey < 0) return true;
+    stale = true;
+  }
+  if (!hit && !stale && si != gActive) gMisses++;
   if (hit || stale) {
     for (int i = 0; i < kBatches; i++) {
       B& b = gB[i];
@@ -474,6 +481,7 @@ void cacheEnd(int si) {
   sl.nkey = -2 - sl.nkey;
 }
 
+void setActiveSlot(int slot) { gActive = slot; }
 int lastTris() { return gTris; }
 V3 eyePos() { return V3(gEye.x, gEye.y, gEye.z); }
 unsigned lastCycles() { return gCyc; }

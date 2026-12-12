@@ -1646,7 +1646,14 @@ void RacerGame::drawRobot(const Vec4& feet, const Vec4& fwdIn, const Vec4& right
     bob = fabsf(cosf(robotWalkPhase)) * 0.05F * amt;
   }
   Frame F;
-  F.setRaw(v3(feet), v3(fwdIn), v3(upIn), v3(rightIn));
+  if (seated) {
+    // Seated: smaller and sunk into the seat so the head clears the cab roof.
+    const float sc = 0.65F;
+    V3 uS = v3(upIn) * sc;
+    F.setRaw(v3(feet) - uS * 0.7F, v3(fwdIn) * sc, uS, v3(rightIn) * sc);
+  } else {
+    F.setRaw(v3(feet), v3(fwdIn), v3(upIn), v3(rightIn));
+  }
   // Legs: hip -> foot swung about the hip (fore/aft), feet as small boxes.
   for (int s = -1; s <= 1; s += 2) {
     float sx = static_cast<float>(s);
@@ -1688,7 +1695,7 @@ void RacerGame::drawRobot(const Vec4& feet, const Vec4& fwdIn, const Vec4& right
     prism(sh, el, 0.055F, F.k, 6, F.f, shell);
     prism(el, hd, 0.05F, F.k, 6, F.f, shell);
     Frame H;
-    H.setRaw(hd, v3(fwdIn), v3(upIn), v3(rightIn));
+    H.setRaw(hd, F.fk, F.uk, F.rk);
     cbox(H, -0.05F, 0.05F, -0.08F, 0.02F, -0.05F, 0.05F, 0.02F, joint);
   }
 }
@@ -1787,7 +1794,11 @@ void RacerGame::drawPlayer() {
   }
   if (inSkid) {
     const SkidSteer& D = skid;
+#ifndef RACER_PLAYER_WIRE
+    Vec4 seat = D.trackPoint(0.25F, 1.40F, 0.0F);  // robot: in the middle of the solid cab
+#else
     Vec4 seat = D.trackPoint(-0.2F, 1.40F, 0.0F);
+#endif
     drawPenguin(seat, D.tF * 0.8F, D.tR * 0.8F, D.tU * 0.62F);
     return;
   }
@@ -5181,6 +5192,9 @@ void RacerGame::loop() {
 #ifndef RACER_EXCAV_WIRE
   Solid::init();
   Solid::begin(camPos);
+  Solid::setActiveSlot(inExcav ? Solid::kCacheExcav : inDozer ? Solid::kCacheDozer : inSkid ? Solid::kCacheSkid :
+                       inLoader ? Solid::kCacheLoader : inGrader ? Solid::kCacheGrader : inCrane ? Solid::kCacheCrane :
+                       inAdt ? Solid::kCacheAdt : inCar ? Solid::kCacheCar : -1);
 #endif
   PROF_LAP(ProfBegin);
 #ifndef RACER_NO_GROUND
