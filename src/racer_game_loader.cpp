@@ -101,6 +101,8 @@ void RacerGame::updateInLoader(float dt) {
   LoaderInput in{};
 #ifdef RACER_LOADER_TEST
   testLoaderInput(dt, &in);
+#elif defined(RACER_TEST_DIGDEPTH)
+  digTestLoaderInput(dt, &in);
 #else
   const auto& l = engine->pad.getLeftJoyPad();
   const auto& r = engine->pad.getRightJoyPad();

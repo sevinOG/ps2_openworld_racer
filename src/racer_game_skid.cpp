@@ -78,6 +78,8 @@ void RacerGame::updateInSkid(float dt) {
   SkidInput in{};
 #ifdef RACER_TEST_SKID
   testSkidInput(dt, &in);
+#elif defined(RACER_TEST_DIGDEPTH)
+  digTestSkidInput(dt, &in);
 #else
   // Left stick drives (the tracks skid-steer), right stick: forward lowers
   // and back raises the arms, left curls / racks back, right dumps (same

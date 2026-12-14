@@ -1,4 +1,5 @@
 #include "racer_loader.hpp"
+#include "racer_dig.hpp"
 
 #include <math.h>
 
@@ -33,6 +34,9 @@ constexpr float kSoilDens = 1500.0F;   // loose dirt, as placed
 // Most the lip rides up onto dirt in one frame (~6 cm); a taller step under
 // the edge is a face it digs into.
 constexpr float kBiteStep = 0.08F;
+// digdepth: heaped to within this (m^3) counts as full: the last sliver of
+// room took ~0 g a frame, so the bucket neither filled nor pushed.
+constexpr float kFullM3 = 0.002F;
 constexpr float kAmbientC = -10.0F;     // the snowfield's air
 constexpr float kG = 9.81F;
 
@@ -365,6 +369,22 @@ void WheelLoader::settleBody() {
 
 void WheelLoader::groundBucket() {
   bucketGrounded = false;
+  // digdepth: snow is only passable to the bucket while it is being cut
+  // (mouth driven forward with room) or shoved (full, driven forward:
+  // scoop pushes it ahead). Otherwise the bucket stands on the snow, which
+  // packs under it first, so the shell never sits in snow it did not take.
+  bool snowSolid = Dig::kEnabled;
+  bool cutting = true;  // legacy: the lip always bites into a face
+  if (Dig::kEnabled) {
+    bool adv = false;
+    if (lipPrevValid && tilt <= 0.35F) {
+      Vec4 fl = norm3(v3(fF.x, 0.0F, fF.z));
+      adv = dot3(sub(lip, lipPrev), fl) > 0.0005F;
+    }
+    snowSolid = !adv;
+    // Full, the edge takes nothing: soil it is driven into lifts it.
+    cutting = adv && heapedCapacityM3() - loadM3 > kFullM3;
+  }
   for (int pass = 0; pass < 3; pass++) {
     float worst = 0.0F;
     const int idx[2] = {0, 1};
@@ -373,11 +393,16 @@ void WheelLoader::groundBucket() {
         Vec4 p = bucketPoint(kProfile[idx[k]][0], kProfile[idx[k]][1],
                              0.9F * kBucketHalfW * static_cast<float>(side));
         float g = Terrain::solidTopAt(p.x, p.z) + 0.02F;
+        if (snowSolid) {
+          // Deeper than a bite already (left by an earlier cut): no jump.
+          float d = Dig::depthIn(p.x, p.y, p.z, Dig::maskOf(Terrain::MatSnow), pass == 0);
+          if (d > 0.0F && d <= kBiteStep && p.y + d > g) g = p.y + d;
+        }
         // A lip point standing well inside dirt (more than the edge can
         // ride up in a frame) is a face, not ground: the edge bites it
         // (scoop cuts it, digResistance pushes back) instead of the bucket
         // jumping onto it. The heel always rides.
-        if (k == 0 && g - p.y > kBiteStep) continue;
+        if (k == 0 && cutting && g - p.y > kBiteStep) continue;
         if (g - p.y > worst) worst = g - p.y;
         // M9: resting on the ground (within 3 cm) counts as grounded even
         // on frames the arms did not have to be pushed up.
@@ -393,8 +418,88 @@ void WheelLoader::groundBucket() {
   }
 }
 
+// digdepth: a full bucket driven forward does not take more, and does not
+// slide through the snow either: the snow standing above the lip in the
+// cells it swept is shoved one cell ahead (mass exact), so it heaps in
+// front of the mouth (and digResistance's full-bucket push stops the
+// machine on a big face).
+void WheelLoader::pushSnow(const Vec4& move) {
+  float len = sqrtf(move.x * move.x + move.z * move.z);
+  int steps = static_cast<int>(len / (Terrain::kCell * 0.9F)) + 1;
+  if (steps > 8) steps = 8;
+  int across = static_cast<int>(2.0F * kBucketHalfW / (Terrain::kCell * 0.9F)) + 1;
+  Vec4 flatF = norm3(v3(fF.x, 0.0F, fF.z));
+  Vec4 lipL = bucketPoint(kProfile[0][0], kProfile[0][1], -kBucketHalfW);
+  Vec4 lipR = bucketPoint(kProfile[0][0], kProfile[0][1], kBucketHalfW);
+  Vec4 back = mul(move, -1.0F);
+  for (int s = 0; s < steps; s++) {
+    float t = steps > 1 ? static_cast<float>(s) / static_cast<float>(steps - 1) : 0.0F;
+    Vec4 off = mul(back, 1.0F - t);
+    for (int a = 0; a < across; a++) {
+      float k = static_cast<float>(a) / static_cast<float>(across - 1);
+      Vec4 p = add(add(lipL, mul(sub(lipR, lipL), k)), off);
+      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+      Vec4 q = add(p, mul(flatF, Terrain::kCell));
+      int jx = Terrain::cellOf(q.x), jz = Terrain::cellOf(q.z);
+      if (jx == ix && jz == iz) continue;
+      pushedThisFrameG += Terrain::moveSnow(ix, iz, jx, jz, p.y, 1 << 28);
+    }
+  }
+  pushedTotalG += pushedThisFrameG;
+}
+
+// digdepth: deepest the lip and heel (three across) lie in any ground, metres.
+float WheelLoader::bucketDepthM(bool pack) {
+  float worst = 0.0F;
+  for (int k = 0; k < 2; k++) {
+    for (int side = -1; side <= 1; side++) {
+      Vec4 p = bucketPoint(kProfile[k][0], kProfile[k][1], 0.9F * kBucketHalfW * static_cast<float>(side));
+      float d = Dig::depthIn(p.x, p.y, p.z, Dig::kMaskAll, pack);
+      if (d > worst) worst = d;
+    }
+  }
+  return worst / kUnitsPerM;
+}
+
+// digdepth: after scoop / push / grade, ground still inside the bucket is
+// solid: lift or tilt motion that left it deeper than last frame is undone;
+// if the machine drove it in, the arms ride up out of it.
+void WheelLoader::clampBucketPost(float lift0, float tilt0) {
+  if (!Dig::kEnabled) return;
+  const float kTolM = Dig::kTolM;
+  float pen = bucketDepthM(true);
+  float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
+  if (!lipPrevValid || pen <= allowed) {
+    penAllPrevM = pen;
+    return;
+  }
+  const float l1 = lift, t1 = tilt;
+  float d = pen;
+  const float cand[3][2] = {{l1, tilt0}, {lift0, t1}, {lift0, tilt0}};
+  bool ok = false;
+  for (int i = 0; i < 3 && !ok; i++) {
+    if (cand[i][0] == l1 && cand[i][1] == t1) continue;
+    lift = cand[i][0];
+    tilt = cand[i][1];
+    buildPose(axleRoll);
+    d = bucketDepthM(false);
+    ok = d <= allowed;
+  }
+  for (int pass = 0; pass < 3 && d > allowed; pass++) {
+    float c = cosf(lift);
+    if (c < 0.2F) c = 0.2F;
+    lift += (d - allowed) * kUnitsPerM / (kArmLen * c);
+    if (lift > kLiftMax) lift = kLiftMax;
+    buildPose(axleRoll);
+    d = bucketDepthM(false);
+  }
+  penAllPrevM = d;
+  blockedFrames++;
+}
+
 void WheelLoader::scoop() {
   cutThisFrameG = 0;
+  pushedThisFrameG = 0;
   cutThisFrameM3 = 0.0F;
   int cutSoilG = 0;
   float cutSoilM3 = 0.0F;
@@ -406,7 +511,10 @@ void WheelLoader::scoop() {
   // The mouth only takes material while it is driven forward, not racked.
   if (adv <= 0.0005F || tilt > 0.35F) return;
   float roomM3 = heapedCapacityM3() - loadM3;
-  if (roomM3 <= 0.0F) return;
+  if (roomM3 <= (Dig::kEnabled ? kFullM3 : 0.0F)) {
+    if (Dig::kEnabled) pushSnow(move);
+    return;
+  }
   int roomG = static_cast<int>(roomM3 * kSnowDens * 1000.0F);
   float len = sqrtf(move.x * move.x + move.z * move.z);
   int steps = static_cast<int>(len / (Terrain::kCell * 0.9F)) + 1;
@@ -596,7 +704,7 @@ float WheelLoader::digResistance() const {
   Vec4 flatF = norm3(v3(fF.x, 0.0F, fF.z));
   const int kN = 6;
   const float segM = 2.0F * kBucketHalfW / kUnitsPerM / static_cast<float>(kN);
-  bool full = heapedCapacityM3() - loadM3 <= 0.0F;
+  bool full = heapedCapacityM3() - loadM3 <= (Dig::kEnabled ? kFullM3 : 0.0F);
   float f = 0.0F;
   for (int a = 0; a < kN; a++) {
     float x = -kBucketHalfW + 2.0F * kBucketHalfW * (static_cast<float>(a) + 0.5F) / kN;
@@ -693,6 +801,7 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   rz += cosf(yawR) * speed * dt;
   wheelSpin += speed / tireR * dt;
 
+  const float lift0 = lift, tilt0 = tilt;
   // Cylinder rod speed over its moment arm is the joint's angular rate.
   lift += hyd.state().liftVelMs / Hydraulics::kLiftLeverM * dt;
   lift = clampf(lift, kLiftMin, kLiftMax);
@@ -723,6 +832,7 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   scoop();
   grade();
   dump(dt);
+  clampBucketPost(lift0, tilt0);
   stepDamage(dt);
   costCyc[2] = cyc() - tc0;
   lipPrev = lip;
@@ -732,7 +842,7 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   // a few seconds after the last cut, drag or pour. Two passes while snow
   // is actively moving so a pour settles into a cone as it lands.
   // Keeps going until a pass moves nothing (capped at 15 s).
-  bool active = cutThisFrameG > 0 || dumpedThisFrameG > 0 || gradedThisFrameG > 0;
+  bool active = cutThisFrameG > 0 || dumpedThisFrameG > 0 || gradedThisFrameG > 0 || pushedThisFrameG > 0;
   if (active) {
     relaxFrames = 900;
     relaxX = Terrain::cellOf(lip.x);

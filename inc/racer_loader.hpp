@@ -93,6 +93,11 @@ class WheelLoader {
   Damage dmg;
   bool dmgInit = false;
   bool bucketGrounded = false;  // groundBucket lifted the arms last frame
+  // digdepth: full bucket driven into snow shoves it ahead (grams this frame / total).
+  int pushedThisFrameG = 0;
+  long long pushedTotalG = 0;
+  float penAllPrevM = 0.0F;   // bucket depth in ground after last frame's cut
+  long long blockedFrames = 0;
   void hoseEnds(int i, Tyra::Vec4* a, Tyra::Vec4* b) const;
   void stepDamage(float dt);
   static constexpr float kMassKg = 3500.0F;       // machine, empty bucket
@@ -136,6 +141,9 @@ class WheelLoader {
   Tyra::Vec4 centreOfMass() const;
   void groundBucket();
   void scoop();
+  void pushSnow(const Tyra::Vec4& move);
+  float bucketDepthM(bool pack);
+  void clampBucketPost(float lift0, float tilt0);
   void dump(float dt);
   void grade();
   void packUnderWheels();

@@ -82,6 +82,11 @@ class SkidSteer {
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
   float armH = 0.0F;    // lift pivot height above the track bottom (m)
   float rideM = 0.0F;   // of armH, what riding up rising ground added (given back as it falls away)
+  // digdepth: arms / curl held this frame (the bucket would have gone deeper
+  // into ground it cannot take).
+  bool edgeBlocked = false;
+  float penAllPrevM = 0.0F;  // bucket depth in any ground after last frame's cut
+  long long blockedFrames = 0;
   float curl = 0.0F;    // bucket floor angle (rad), + racked back; blade pitch trim
   float angle = 0.0F;   // blade angle (rad), + right end back
   int loadG[3] = {0, 0, 0};  // snow, soil, rubble (grams) in the bucket or ahead of the blade
@@ -125,6 +130,8 @@ class SkidSteer {
   float faceResistance();
   void drive(float dt, const SkidInput& in);
   void cut();
+  float edgeDepthM(float ah, float cu, unsigned mask, bool pack);
+  void clampEdge(float armH0, float curl0);
   void dump(float dt);
   void castAndSpill(float movedM);
   void dropBlade(float dt);

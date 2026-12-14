@@ -390,6 +390,19 @@ class RacerGame : public Tyra::Game {
   void drawChallenge();
 #ifdef RACER_TEST_SKID
   void testSkidInput(float dt, SkidInput* in);
+#endif
+#ifdef RACER_TEST_DIGDEPTH
+  // burn/digdepth A/B script: each bucket machine lowers into snow standing
+  // still, then digs on past full (src/racer_game_digdepth.cpp).
+  void digTestSetup();
+  void digTestLoaderInput(float dt, LoaderInput* in);
+  void digTestSkidInput(float dt, SkidInput* in);
+  void digTestExcavInput(float dt, ExcavatorInput* in);
+  void digTestNext();
+  int digStage = 0;
+  float digT = 0.0F, digRep = 0.0F, digMaxSunk = 0.0F;
+#endif
+#ifdef RACER_TEST_SKID
   void testSkidReport(const char* tag);
 #endif
   // Motor grader (plan M13b): parked behind the skid steer.

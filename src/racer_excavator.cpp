@@ -1,4 +1,5 @@
 #include "racer_excavator.hpp"
+#include "racer_dig.hpp"
 
 #include "racer_rigs.hpp"
 
@@ -626,6 +627,77 @@ void Excavator::cut() {
   }
 }
 
+// digdepth: deepest any shell point (teeth and the underside, three across
+// the width) lies inside material in mask, metres, for joints (a1, a2, a3).
+float Excavator::bucketDepthM(float a1, float a2, float a3, unsigned mask, bool pack) {
+  float r1, y1, r2, y2, rt, yt;
+  jointsRY(a1, a2, a3, &r1, &y1, &r2, &y2, &rt, &yt);
+  float ch = a1 + a2 + a3;
+  float c = cosf(ch), s = sinf(ch);
+  float worst = 0.0F;
+  for (int i = 1; i <= 4; i++) {
+    float pr = r2 + kProfile[i][0] * c - kProfile[i][1] * s;
+    float pyy = y2 + kProfile[i][0] * s + kProfile[i][1] * c;
+    for (int k = -1; k <= 1; k++) {
+      Vec4 p = planePoint(pr, pyy, 0.85F * kBucketHalfWM * static_cast<float>(k));
+      float d = Dig::depthIn(p.x, p.y, p.z, mask, pack);
+      if (d > worst) worst = d;
+    }
+  }
+  return worst / kU;
+}
+
+// digdepth: the bucket only goes into ground it takes. After cut() has
+// taken what the profile swept (up to the room left), whatever ground is
+// still inside the shell is solid: a joint motion that left the shell
+// deeper in it than last frame is undone (that cylinder dead-heads, as
+// against a rock) and the other joints keep moving. So a full bucket, one
+// pushed shell first, or one driven into rock stops at the ground instead
+// of sinking through it; loose snow packs under a pressing shell first.
+void Excavator::clampBucket(float q1o, float q2o, float q3o) {
+  bucketBlocked = false;
+  if (!Dig::kEnabled) return;
+  const float kTolM = Dig::kTolM;
+  float pen = bucketDepthM(q1, q2, q3, Dig::kMaskAll, true);
+  float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
+  if (!tipPrevValid || pen <= allowed || (q1 == q1o && q2 == q2o && q3 == q3o)) {
+    penAllPrevM = pen;
+    return;
+  }
+  // Keep as many joints moving as can move without going deeper: drop one,
+  // then two, then hold all three.
+  const float qn[3] = {q1, q2, q3}, qo[3] = {q1o, q2o, q3o};
+  static const unsigned char kKeep[6] = {6, 5, 3, 4, 2, 1};  // bit j: joint j keeps its motion
+  unsigned keep = 0;
+  float best = -1.0F;
+  for (int t = 0; t < 6; t++) {
+    unsigned m = kKeep[t];
+    bool moved = false;  // skip combos that only keep joints that did not move
+    for (int j = 0; j < 3; j++) if (((m >> j) & 1u) && qn[j] != qo[j]) moved = true;
+    if (!moved) continue;
+    float a = (m & 1u) ? qn[0] : qo[0], b = (m & 2u) ? qn[1] : qo[1], cc = (m & 4u) ? qn[2] : qo[2];
+    float d = bucketDepthM(a, b, cc, Dig::kMaskAll, false);
+    if (d <= allowed) {
+      keep = m;
+      best = d;
+      break;
+    }
+  }
+  q1 = (keep & 1u) ? qn[0] : qo[0];
+  q2 = (keep & 2u) ? qn[1] : qo[1];
+  q3 = (keep & 4u) ? qn[2] : qo[2];
+  for (int j = 0; j < 3; j++) {
+    if (!((keep >> j) & 1u) && qn[j] != qo[j]) {
+      qRate[j] = 0.0F;
+      stalled[j] = true;
+    }
+  }
+  buildPose();
+  penAllPrevM = best >= 0.0F ? best : bucketDepthM(q1, q2, q3, Dig::kMaskAll, false);
+  bucketBlocked = true;
+  blockedFrames++;
+}
+
 // Mouth turned down past level: the load pours out of it onto the ground
 // below, snow and dirt in proportion, each at its own mean density.
 void Excavator::dump(float dt) {
@@ -701,6 +773,7 @@ int Excavator::pour(int want, float u, float v) {
 
 void Excavator::update(float dt, const ExcavatorInput& in) {
   unsigned int t0 = cyc();
+  const float q1o = q1, q2o = q2, q3o = q3;
   hydraulics(dt, in);
   costCyc[0] = cyc() - t0;
 
@@ -719,6 +792,7 @@ void Excavator::update(float dt, const ExcavatorInput& in) {
   if (relaxFrames > 0) Terrain::prefetch(Terrain::cellCentre(relaxX), Terrain::cellCentre(relaxZ), 3.2F);
   t0 = cyc();
   cut();
+  clampBucket(q1o, q2o, q3o);
   dump(dt);
   costCyc[2] = cyc() - t0;
   tipPrevRm = tipRm;

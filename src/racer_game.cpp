@@ -437,6 +437,8 @@ void RacerGame::init() {
   // Test-only build: seated in the dozer; testDozerInput() runs the passes.
   enterDozer();
   helpHold = 0.0F;
+#elif defined(RACER_TEST_DIGDEPTH)
+  digTestSetup();
 #elif defined(RACER_LOADER_TEST)
   // Test-only build: seated in the loader; testScoopInput() runs the scoop.
   enterLoader();

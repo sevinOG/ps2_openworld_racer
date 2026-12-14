@@ -1,4 +1,5 @@
 #include "racer_skid.hpp"
+#include "racer_dig.hpp"
 
 #include "racer_rigs.hpp"
 
@@ -458,6 +459,82 @@ void SkidSteer::depositStrip(int m, int g, float f0, float f1, float lat0, float
   }
 }
 
+// digdepth: deepest the lip, the floor's heel and the back corner (three
+// across the width; the blade: its edge) lie inside material in mask, metres.
+float SkidSteer::edgeDepthM(float ah, float cu, unsigned mask, bool pack) {
+  const float sa = armH, sc0 = curl;
+  armH = ah;
+  curl = cu;
+  float worst = 0.0F;
+  if (attach == Bucket) {
+    const float prof[3][2] = {{0.85F, 0.0F}, {0.12F, -0.03F}, {-0.05F, 0.10F}};
+    float pf = edgeF() - kLipReachM * cosf(curl);
+    const float cc = cosf(curl), sn = sinf(curl);
+    const float hw = 0.45F * kBucketWM;
+    for (int k = 0; k < 3; k++) {
+      for (int s = -1; s <= 1; s++) {
+        Vec4 p = trackPoint(pf + prof[k][0] * cc - prof[k][1] * sn, armH + prof[k][0] * sn + prof[k][1] * cc,
+                            hw * static_cast<float>(s));
+        float d = Dig::depthIn(p.x, p.y, p.z, mask, pack);
+        if (d > worst) worst = d;
+      }
+    }
+  } else {
+    for (int s = -1; s <= 1; s++) {
+      Vec4 p = edgePoint(0.45F * kBladeWM * static_cast<float>(s));
+      float d = Dig::depthIn(p.x, p.y, p.z, mask, pack);
+      if (d > worst) worst = d;
+    }
+  }
+  armH = sa;
+  curl = sc0;
+  return worst / kU;
+}
+
+// digdepth: the bucket may only be in ground it took. After cut() (which
+// takes what lies above the lip, up to the room left), any ground still inside the bucket is solid: arm or curl motion
+// that left it deeper than last frame is undone. If the machine itself
+// carried it in (driving on, reversing, pitching), the arms float up out
+// of it: the bucket rides over what it cannot take. Loose snow packs under
+// a pressing bucket first.
+void SkidSteer::clampEdge(float armH0, float curl0) {
+  edgeBlocked = false;
+  // Buckets only: the blade carries no limit and back-drags below grade.
+  if (!Dig::kEnabled || attach != Bucket) {
+    penAllPrevM = 0.0F;
+    return;
+  }
+  const float kTolM = Dig::kTolM;
+  float pen = edgeDepthM(armH, curl, Dig::kMaskAll, true);
+  float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
+  if (!prevValid || pen <= allowed) {
+    penAllPrevM = pen;
+    return;
+  }
+  const float ah = armH, cu = curl;
+  float d;
+  if (cu != curl0 && (d = edgeDepthM(ah, curl0, Dig::kMaskAll, false)) <= allowed) {
+    curl = curl0;
+  } else if (ah != armH0 && (d = edgeDepthM(armH0, cu, Dig::kMaskAll, false)) <= allowed) {
+    armH = armH0;
+  } else {
+    armH = armH0;
+    curl = curl0;
+    d = edgeDepthM(armH, curl, Dig::kMaskAll, false);
+    if (d > allowed) {
+      // At most 4 cm a frame (2.4 m/s): it rides up a face, not jumps it.
+      float up = d - allowed;
+      if (up > 0.04F) up = 0.04F;
+      armH += up;
+      if (armH > kArmMaxM) armH = kArmMaxM;
+      d -= up;
+    }
+  }
+  penAllPrevM = d;
+  edgeBlocked = true;
+  blockedFrames++;
+}
+
 // Whatever lies above the edge in the cells it passed this frame goes in:
 // snow, soil and rubble, in the order they are exposed, up to the capacity.
 void SkidSteer::cut() {
@@ -706,6 +783,7 @@ void SkidSteer::settle() {
 
 void SkidSteer::update(float dt, const SkidInput& in) {
   unsigned int t0 = cyc();
+  const float armH0 = armH, curl0 = curl;
   drive(dt, in);
   costCyc[0] = cyc() - t0;
 
@@ -725,6 +803,7 @@ void SkidSteer::update(float dt, const SkidInput& in) {
   t0 = cyc();
   float moved = groundV > 0.0F ? groundV * dt : 0.0F;
   cut();
+  clampEdge(armH0, curl0);
   dump(dt);
   castAndSpill(moved);
   dropBlade(dt);

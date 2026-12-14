@@ -142,6 +142,11 @@ class Excavator {
   Tyra::Vec4 origin;      // swing axis at the bottom of the tracks
   Tyra::Vec4 tipW, tipPrevW;
   bool tipPrevValid = false;
+  // digdepth: the arms were held this frame because the bucket would have
+  // gone deeper into ground it cannot take (full, not leading, or rock).
+  bool bucketBlocked = false;
+  float penAllPrevM = 0.0F;  // shell depth in ground after last frame's cut
+  long long blockedFrames = 0;
 
  private:
   float capStruckM3 = 0.0F;
@@ -152,6 +157,8 @@ class Excavator {
   void packUnderTracks();
   void hydraulics(float dt, const ExcavatorInput& in);
   void cut();
+  float bucketDepthM(float a1, float a2, float a3, unsigned mask, bool pack);
+  void clampBucket(float q1o, float q2o, float q3o);
   void dump(float dt);
   int pour(int want, float u, float v);
 };

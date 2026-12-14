@@ -83,6 +83,8 @@ void RacerGame::updateInExcav(float dt) {
   ExcavatorInput in{};
 #ifdef RACER_TEST_EXCAV
   testExcavInput(dt, &in);
+#elif defined(RACER_TEST_DIGDEPTH)
+  digTestExcavInput(dt, &in);
 #else
   // ISO pattern: left stick swings (left/right) and runs the stick
   // (forward out, back in); right stick runs the boom (forward down, back
