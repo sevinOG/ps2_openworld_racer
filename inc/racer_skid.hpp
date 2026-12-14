@@ -34,8 +34,9 @@ class SkidSteer {
   static constexpr float kMassKg = 3600.0F;
   static constexpr float kBucketKg = 280.0F;
   static constexpr float kBladeKg = 360.0F;
-  static constexpr float kPivotF0 = 1.12F;     // lift pivot ahead of the frame centre (arms down; selfclip:
-                                               // 0.95 put the bucket's back plate inside the track fronts)
+  static constexpr float kPivotF0 = 1.40F;     // lift pivot ahead of the frame centre (arms down; selfclip:
+                                               // 0.95/1.12 put the racked-back bucket inside the track fronts,
+                                               // so the joint guard refused a full curl at ground level)
   static constexpr float kPivotFRise = 0.50F;  // it swings forward as the arms rise (vertical lift)
   static constexpr float kArmMaxM = 3.10F;     // pivot height at full lift
   static constexpr float kArmMinM = -0.30F;    // arms down: the edge digs 0.3 m under the track bottom

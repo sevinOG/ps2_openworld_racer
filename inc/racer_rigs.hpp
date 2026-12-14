@@ -149,7 +149,7 @@ constexpr float kBodySideR = 0.62F;   // lug from the body side to the ram
 constexpr float kTowerF = -0.55F, kTowerU = 1.70F;  // arm pivots
 constexpr float kLiftBaseF = -0.95F, kLiftBaseU = 1.02F;
 constexpr float kLiftRodT = 0.68F, kLiftRodN = 0.10F;  // along tower->bucket pivot, off it (up normal)
-constexpr float kLiftBarrel = 1.60F;  // 1.69 .. 2.30
+constexpr float kLiftBarrel = 1.75F;  // 1.84 .. 2.39
 // Body: tracks (stadium, ends of radius kTrackEndM), body box, cab.
 constexpr float kTrackEndF = 0.725F, kTrackEndM = 0.275F, kTrackTopU = 0.55F;
 constexpr float kBodyFrontF = 0.75F, kBodyLoU = 0.35F, kBodyTopU = 1.05F;
