@@ -5,6 +5,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_rigs.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -96,6 +97,9 @@ void RacerGame::updateInExcav(float dt) {
   in.bucket = -analog(r.h);
   in.trackL = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   in.trackR = (held.R1 ? 1.0F : 0.0F) - (held.R2 ? 1.0F : 0.0F);
+#endif
+#ifdef RACER_TEST_SELFCLIP
+  if (scOn) in = scEx;
 #endif
   excav.update(dt, in);
   if (excav.relaxHeavy) ground.holdDetail();
@@ -947,20 +951,35 @@ void RacerGame::drawExcavatorSolid() {
     ribbon(tr, ty, br, bby, 2, 0.13F, 0.04F, yellow);
   }
   SEC();
-  // Cylinders: 8-sided barrel and 6-sided chrome rod. Twin boom cylinders.
-  auto cyl = [&](const V3& base, const V3& end, float rad) {
-    V3 mid = base + (end - base) * 0.55F;
-    prismS(base, mid, rad, 8, hR, yellowD, true, false);
-    prismS(mid, end, rad * 0.5F, 6, hR, chrome, false, true);
+  // Cylinders (selfclip rig, racer_rigs.hpp): an 8-sided barrel of fixed
+  // length and a 6-sided chrome rod sliding out of it, on the pin-to-pin line.
+  auto cyl = [&](const V3& base, const V3& end, float rad, float barrelM) {
+    V3 d = end - base;
+    float L = sqrtf(dot(d, d));
+    if (L < 1e-4F) return;
+    V3 u = d * (1.0F / L);
+    float bl = barrelM * kExU;
+    if (bl > L - 0.06F * kExU) bl = L - 0.06F * kExU;
+    if (bl < 0.35F * L) bl = 0.35F * L;
+    V3 mid = base + u * bl;
+    prismS(base, mid, rad, 8, hR, yellowD, true, true);
+    prismS(base + u * (bl * 0.9F), end, rad * 0.5F, 6, hR, chrome, false, true);
   };
-  for (int s = -1; s <= 1; s += 2) {
-    float lat = 0.27F * static_cast<float>(s);
-    V3 base = HP(0.95F, 1.05F, lat);
-    V3 rod = HP(Excavator::kFootR + bx * 0.40F - nbx * 0.25F,
-                            Excavator::kFootY + by * 0.40F - nby * 0.25F, lat);
-    cyl(base, rod, 0.085F);
+  {
+    using namespace Rig::Excav;
+    float rr = Excavator::kFootR + bx * kBoomCylT + nbx * kBoomCylN;
+    float ry = Excavator::kFootY + by * kBoomCylT + nby * kBoomCylN;
+    for (int s = -1; s <= 1; s += 2) {
+      float lat = kBoomCylLat * static_cast<float>(s);
+      cyl(HP(kBoomCylBaseR, kBoomCylBaseY, lat), HP(rr, ry, lat), 0.085F, kBoomCylBarrel);
+    }
+    // Cross pin through the boom carrying both rod eyes.
+    pin(rr, ry, kBoomCylLat + 0.05F, 0.05F, steel);
+    // Stick cylinder: lug on the boom knee's top -> stick heel.
+    float sbr = kr + nbx * kStickCylBaseN, sby = ky + nby * kStickCylBaseN;
+    pin(sbr, sby, 0.10F, 0.06F, steel);
+    cyl(HP(sbr, sby, 0.0F), HP(hr, hy, 0.0F), 0.08F, kStickCylBarrel);
   }
-  cyl(HP(kr + nbx * 0.1F, ky + nby * 0.1F, 0.0F), HP(hr, hy, 0.0F), 0.08F);
 
   SEC();
   // Bucket frame: same mapping as Excavator::bucketPoint, without its trig.
@@ -970,16 +989,26 @@ void RacerGame::drawExcavatorSolid() {
     return HP(r2 + u * bc - v * bs, y2 + u * bs + v * bc, lat);
   };
   {
-    float sr = r1 + 0.35F * cosf(a2) - 0.22F * sinf(a2);
-    float sy = y1 + 0.35F * sinf(a2) + 0.22F * cosf(a2);
-    V3 base = HP(sr, sy, 0.0F);
-    V3 link = bk(0.12F, -0.22F, 0.0F);
-    cyl(base, link, 0.07F);
-    V3 knee = HP(r2 - 0.3F * cosf(a2), y2 - 0.3F * sinf(a2), 0.0F);
+    using namespace Rig::Excav;
+    // Bucket cylinder: stick back -> H; side links stick -> H; H-link H ->
+    // the bucket's link pin. H solves the four-bar, so every pin stays put.
+    float c2 = cosf(a2), s2 = sinf(a2);
+    float snx = -s2, sny = c2;  // stick's back normal
+    float sr = r1 + kBucketCylT * c2 + kBucketCylN * snx;
+    float sy = y1 + kBucketCylT * s2 + kBucketCylN * sny;
+    float kr2 = r2 - kSideLinkBack * c2, ky2 = y2 - kSideLinkBack * s2;
+    float lr = r2 + kLinkPinU * bc - kLinkPinV * bs, ly = y2 + kLinkPinU * bs + kLinkPinV * bc;
+    float hx, hy2;
+    Rig::linkJoint(kr2, ky2, kSideLinkM, lr, ly, kHLinkM, snx, sny, &hx, &hy2);
+    pin(sr, sy, 0.10F, 0.055F, steel);
+    cyl(HP(sr, sy, 0.0F), HP(hx, hy2, 0.0F), 0.07F, kBucketCylBarrel);
     for (int s = -1; s <= 1; s += 2) {
-      V3 o = hR * (0.09F * kExU * static_cast<float>(s));
-      prismS(link + o, knee + o, 0.03F, 4, hU, steel, false, false);
+      float o = 0.11F * static_cast<float>(s);
+      prismS(HP(kr2, ky2, o), HP(hx, hy2, o), 0.03F, 4, hU, steel, false, false);  // side links
+      prismS(HP(hx, hy2, o * 0.7F), HP(lr, ly, o * 0.7F), 0.035F, 4, hU, steel, false, false);  // H-link
     }
+    pin(kr2, ky2, 0.14F, 0.04F, steel);
+    pin(hx, hy2, 0.14F, 0.04F, steel);
   }
   // Pins: boom foot, boom/stick, stick/bucket, bucket link.
   pin(Excavator::kFootR, Excavator::kFootY, 0.30F, 0.085F, steel);

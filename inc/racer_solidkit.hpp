@@ -71,6 +71,13 @@ void cabin(const Frame& F, float f0, float f1, float u0, float u1, float r0, flo
 // between world points, radius in metres, k units per metre.
 void beam(const V3& a, const V3& b, float radM, float k, const Tyra::Color& c);
 void ram(const V3& base, const V3& end, float radM, float k, const Tyra::Color& barrel, const Tyra::Color& rod);
+// Selfclip: a cylinder pinned at base and end whose barrel keeps one length
+// (barrelM, metres x k; see racer_rigs.hpp) and whose rod slides out of it,
+// barrel and rod on the one pin-to-pin line.
+void ramL(const V3& base, const V3& end, float radM, float k, float barrelM, const Tyra::Color& barrel,
+          const Tyra::Color& rod);
+// A pin / lug (radius radM) from a to b, both ends capped.
+inline void lug(const V3& a, const V3& b, float radM, float k, const Tyra::Color& c) { beam(a, b, radM, k, c); }
 // Camera position (Solid::begin) and a far test for level of detail.
 V3 eye();
 bool isFar(const Tyra::Vec4& o, float metres);

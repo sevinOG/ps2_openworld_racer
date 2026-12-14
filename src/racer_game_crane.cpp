@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_rigs.hpp"
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -119,6 +120,9 @@ void RacerGame::updateInCrane(float dt) {
   in.jib = (held.DpadUp ? 1.0F : 0.0F) - (held.DpadDown ? 1.0F : 0.0F);
   in.outrig = (held.Square ? 1.0F : 0.0F) - (held.Circle ? 1.0F : 0.0F);
   craneHookClick = engine->pad.getClicked().Cross;
+#endif
+#ifdef RACER_TEST_SELFCLIP
+  if (scOn) in = scCr;
 #endif
   // Hook or release.
   if (craneHookClick) {
@@ -289,7 +293,9 @@ void RacerGame::drawCraneSolid(bool far) {
       V3 jt = TP(CraneTruck::kSlewF + (rb + CraneTruck::kJibM * cosf(je)) * cs,
                  CraneTruck::kSlewU + hb + CraneTruck::kJibM * sinf(je), (rb + CraneTruck::kJibM * cosf(je)) * sn);
       prism(bt, jt, 0.09F, k, 6, side, yellow);
-      ram(TP(CraneTruck::kSlewF + 0.6F * cs, 1.8F, 0.6F * sn), BP(1.8F, D.elev), 0.11F, k, dark, chrome);
+      ramL(TP(CraneTruck::kSlewF + Rig::Crane::kLuffBaseAlong * cs, Rig::Crane::kLuffBaseU,
+              Rig::Crane::kLuffBaseAlong * sn),
+           BP(Rig::Crane::kLuffRodAlong, D.elev), 0.11F, k, Rig::Crane::kLuffBarrel, dark, chrome);
       V3 h = v3(hk);
       line(Tyra::Vec4(jt.x, jt.y, jt.z), hk, steel);
       Frame H;

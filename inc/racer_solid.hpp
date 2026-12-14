@@ -66,6 +66,13 @@ bool cacheBegin(int slot, const float* key, int nkey);
 void cacheEnd(int slot);
 // The machine being driven (or -1): its slot rebuilds every miss, outside the budget.
 void setActiveSlot(int slot);
+// Selfclip, first person: the driven machine's triangles that cross the
+// camera's near plane or run far off the side of the view are cut on the EE
+// (the VU1 cull program drops a whole triangle when any corner is outside
+// its clip volume, so big hood / deck panels around a seated camera
+// vanished). tanX / tanY: the cut frustum's half-width per unit depth.
+void setNearClip(bool on, const Tyra::Vec4& eye, const Tyra::Vec4& look, float tanX, float tanY);
+int lastNearClipped();  // triangles cut last frame
 struct Key {
   float v[64];
   int n = 0;

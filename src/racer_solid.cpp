@@ -46,6 +46,15 @@ Vec4 gSun;
 Tyra::Texture* gTex[2] = {nullptr, nullptr};
 bool gInit = false;
 int gTris = 0;
+// Selfclip near clip (first person): camera basis and the driven machine's
+// vertex range in each batch.
+bool gClipOn = false;
+float gCE[3], gCF[3], gCR[3], gCU[3];
+float gTanX = 1.0F, gTanY = 1.0F;
+constexpr float kNearZ = 0.35F;  // world units in front of the eye (VU1 clips at 0.1)
+int gActS[kBatches] = {0, 0, 0, 0}, gActE[kBatches] = {0, 0, 0, 0};
+bool gActValid = false;
+int gNearCut = 0;
 unsigned gCyc = 0;
 unsigned gWorst = 0;
 unsigned gBuild = 0;
@@ -155,7 +164,44 @@ void init() {
 void begin(const Vec4& eye) {
   gEye = eye;
   for (int i = 0; i < kBatches; i++) gB[i].n = 0;
+  gActValid = false;
+  gClipOn = false;
+  for (int i = 0; i < kBatches; i++) gActS[i] = gActE[i] = 0;
 }
+
+void setNearClip(bool on, const Vec4& eye, const Vec4& look, float tanX, float tanY) {
+  gClipOn = on;
+  if (!on) return;
+  float f[3] = {look.x - eye.x, look.y - eye.y, look.z - eye.z};
+  float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+  if (l < 1e-5F) {
+    gClipOn = false;
+    return;
+  }
+  for (int k = 0; k < 3; k++) f[k] /= l;
+  // right = f x worldUp, up = right x f
+  float r[3] = {-f[2], 0.0F, f[0]};
+  float rl = sqrtf(r[0] * r[0] + r[2] * r[2]);
+  if (rl < 1e-4F) {
+    r[0] = 1.0F;
+    r[2] = 0.0F;
+    rl = 1.0F;
+  }
+  r[0] /= rl;
+  r[2] /= rl;
+  float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
+  const float e[3] = {eye.x, eye.y, eye.z};
+  for (int k = 0; k < 3; k++) {
+    gCE[k] = e[k];
+    gCF[k] = f[k];
+    gCR[k] = r[k];
+    gCU[k] = u[k];
+  }
+  gTanX = tanX;
+  gTanY = tanY;
+}
+
+int lastNearClipped() { return gNearCut; }
 
 void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& col) {
   B& b = gB[bi];
@@ -358,6 +404,97 @@ void triRaw(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color&
   b.n += 3;
 }
 
+namespace {
+struct CV {
+  Vec4 p;
+  Color c;
+  Vec4 st;
+  float d[5];
+};
+inline void planeD(CV& v) {
+  float x = v.p.x - gCE[0], y = v.p.y - gCE[1], z = v.p.z - gCE[2];
+  float vz = x * gCF[0] + y * gCF[1] + z * gCF[2];
+  float vx = x * gCR[0] + y * gCR[1] + z * gCR[2];
+  float vy = x * gCU[0] + y * gCU[1] + z * gCU[2];
+  v.d[0] = vz - kNearZ;
+  v.d[1] = gTanX * vz - vx;
+  v.d[2] = gTanX * vz + vx;
+  v.d[3] = gTanY * vz - vy;
+  v.d[4] = gTanY * vz + vy;
+}
+inline CV lerpCV(const CV& a, const CV& b, float t, bool st) {
+  CV o;
+  o.p = Vec4(a.p.x + (b.p.x - a.p.x) * t, a.p.y + (b.p.y - a.p.y) * t, a.p.z + (b.p.z - a.p.z) * t, 1.0F);
+  o.c = Color(a.c.r + (b.c.r - a.c.r) * t, a.c.g + (b.c.g - a.c.g) * t, a.c.b + (b.c.b - a.c.b) * t,
+              a.c.a + (b.c.a - a.c.a) * t);
+  if (st) o.st = Vec4(a.st.x + (b.st.x - a.st.x) * t, a.st.y + (b.st.y - a.st.y) * t, a.st.z, a.st.w);
+  for (int k = 0; k < 5; k++) o.d[k] = a.d[k] + (b.d[k] - a.d[k]) * t;
+  return o;
+}
+// Cut the driven machine's triangles that cross the near clip frustum; the
+// pieces inside go on the end of the batch and the original collapses to a
+// point (zero area: nothing drawn).
+void nearClipBatch(B& b, int s, int e) {
+  const bool st = b.st != nullptr;
+  if (e > b.n) e = b.n;
+  for (int i = s; i + 2 < e; i += 3) {
+    CV v[3];
+    for (int k = 0; k < 3; k++) {
+      v[k].p = b.v[i + k];
+      planeD(v[k]);
+    }
+    int outMask = 0;
+    bool culled = false;
+    for (int pl = 0; pl < 5; pl++) {
+      int o = (v[0].d[pl] < 0.0F) + (v[1].d[pl] < 0.0F) + (v[2].d[pl] < 0.0F);
+      if (o == 3) culled = true;
+      if (o) outMask |= 1 << pl;
+    }
+    if (!outMask || culled) continue;  // wholly inside, or wholly outside one plane: as is
+    for (int k = 0; k < 3; k++) {
+      v[k].c = b.c[i + k];
+      if (st) v[k].st = b.st[i + k];
+    }
+    CV poly[2][9];
+    int n = 3;
+    for (int k = 0; k < 3; k++) poly[0][k] = v[k];
+    int cur = 0;
+    for (int pl = 0; pl < 5 && n >= 3; pl++) {
+      if (!(outMask & (1 << pl))) continue;
+      int m = 0;
+      const CV* in = poly[cur];
+      CV* out = poly[cur ^ 1];
+      for (int k = 0; k < n && m < 9; k++) {
+        const CV& a = in[k];
+        const CV& c = in[(k + 1) % n];
+        bool ia = a.d[pl] >= 0.0F, ic = c.d[pl] >= 0.0F;
+        if (ia) out[m++] = a;
+        if (ia != ic && m < 9) out[m++] = lerpCV(a, c, a.d[pl] / (a.d[pl] - c.d[pl]), st);
+      }
+      n = m;
+      cur ^= 1;
+    }
+    // Collapse the original either way (the VU would drop it).
+    b.v[i + 1] = b.v[i];
+    b.v[i + 2] = b.v[i];
+    if (n < 3) continue;
+    int need = (n - 2) * 3;
+    if (!room(b, need)) continue;
+    const CV* pg = poly[cur];
+    for (int k = 1; k + 1 < n; k++) {
+      const CV* tv[3] = {&pg[0], &pg[k], &pg[k + 1]};
+      for (int q = 0; q < 3; q++) {
+        b.v[b.n] = tv[q]->p;
+        b.c[b.n] = tv[q]->c;
+        if (st) b.st[b.n] = tv[q]->st;
+        b.n++;
+      }
+    }
+    gNearCut++;
+  }
+}
+}  // namespace
+
 void drawAll(Tyra::StaticPipeline* stapip) {
   unsigned t0 = cyc();
   gTris = 0;
@@ -366,6 +503,12 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   if (!gInit || total == 0) {
     gCyc = cyc() - t0;
     return;
+  }
+  gNearCut = 0;
+  if (gClipOn && gActValid) {
+    for (int i = 0; i < kBatches; i++) {
+      if (gActE[i] > gActS[i]) nearClipBatch(gB[i], gActS[i], gActE[i]);
+    }
   }
   // The ground (and lines) chains must be done before StaPip's programs go
   // back into VU1 micro memory over theirs.
@@ -447,13 +590,19 @@ bool cacheBegin(int si, const float* key, int nkey) {
       memcpy(b.v + b.n, sl.v[i], sizeof(Vec4) * m);
       memcpy(b.c + b.n, sl.c[i], sizeof(Color) * m);
       if (b.st && sl.st[i]) memcpy(b.st + b.n, sl.st[i], sizeof(Vec4) * m);
+      if (si == gActive) {
+        gActS[i] = b.n;
+        gActE[i] = b.n + m;
+      }
       b.n += m;
     }
+    if (si == gActive) gActValid = true;
     return true;
   }
   memcpy(sl.key, key, sizeof(float) * nkey);
   sl.nkey = -2 - nkey;  // pending until cacheEnd
   for (int i = 0; i < kBatches; i++) sl.start[i] = gB[i].n;
+  if (si == gActive) gActValid = false;
   return false;
 }
 
@@ -480,7 +629,12 @@ void cacheEnd(int si) {
       if (b.st) memcpy(sl.st[i], b.st + sl.start[i], sizeof(Vec4) * m);
     }
     sl.n[i] = m;
+    if (si == gActive) {
+      gActS[i] = sl.start[i];
+      gActE[i] = sl.start[i] + m;
+    }
   }
+  if (si == gActive) gActValid = true;
   sl.nkey = -2 - sl.nkey;
 }
 
