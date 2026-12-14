@@ -195,9 +195,45 @@ void RacerGame::drawDozerSolid() {
     float cx = 0.5F * Dozer::kGaugeM * static_cast<float>(s);
     float r0 = cx - 0.5F * Dozer::kShoeM, r1 = cx + 0.5F * Dozer::kShoeM;
     track(F, hl - 0.5F * th, 0.5F * th, th, r0, r1, D.trackPhase[s < 0 ? 0 : 1], black, steel);
+    if (!lowDetail()) {
+      // burn/realism: bottom rollers and a carrier roller on the outer face.
+      float ro = (s > 0 ? r1 : r0) + 0.012F * static_cast<float>(s);
+      for (int q = 0; q < 6; q++) {
+        float fr = q < 5 ? -0.95F + 0.475F * static_cast<float>(q) : 0.0F;
+        float ur = q < 5 ? 0.17F : th - 0.14F;
+        float rr = q < 5 ? 0.11F : 0.07F;
+        V3 ctr = TP(fr, ur, ro);
+        for (int e = 0; e < 6; e++) {
+          float c0, s0, c1, s1;
+          circ(6, e, &c0, &s0);
+          circ(6, e + 1, &c1, &s1);
+          tri(Body, ctr, TP(fr + rr * c0, ur + rr * s0, ro), TP(fr + rr * c1, ur + rr * s1, ro), dark);
+        }
+      }
+    }
   }
   // Engine hood (rounded nose), cab and ROPS behind.
-  cbox(F, -0.9F, 1.6F, 0.75F, 1.75F, -0.75F, 0.75F, 0.12F, yellow, true);
+  // burn/realism: hood stepping down to a radiator guard with a grille,
+  // side louvres, lift-ram lugs on the guard sides.
+  cbox(F, -0.9F, 1.6F, 0.75F, 1.30F, -0.75F, 0.75F, 0.08F, yellow, true);
+  {
+    const float hf[5] = {-0.9F, 1.62F, 1.62F, 1.40F, -0.9F};
+    const float hu[5] = {1.28F, 1.28F, 1.62F, 1.72F, 1.78F};
+    extrude(F, hf, hu, 5, -0.70F, 0.70F, 0.07F, yellow);
+  }
+  quad(Body, TP(1.625F, 0.85F, -0.55F), TP(1.625F, 0.85F, 0.55F), TP(1.625F, 1.58F, 0.55F), TP(1.625F, 1.58F, -0.55F), black);
+  for (int g = 0; g < 4; g++) {
+    float u0 = 0.95F + 0.16F * static_cast<float>(g);
+    quad(Body, TP(1.632F, u0, -0.55F), TP(1.632F, u0, 0.55F), TP(1.632F, u0 + 0.04F, 0.55F), TP(1.632F, u0 + 0.04F, -0.55F), dark);
+  }
+  for (int s = -1; s <= 1; s += 2) {
+    for (int g = 0; g < 3; g++) {
+      float f0 = -0.4F + 0.35F * static_cast<float>(g);
+      quad(Body, TP(f0, 1.38F, 0.705F * s), TP(f0 + 0.25F, 1.38F, 0.705F * s), TP(f0 + 0.25F, 1.62F, 0.705F * s),
+           TP(f0, 1.62F, 0.705F * s), dark);
+    }
+    cbox(F, 1.15F, 1.45F, 1.30F, 1.62F, s > 0 ? 0.70F : -0.88F, s > 0 ? 0.88F : -0.70F, 0.0F, yellowD);
+  }
   cbox(F, -1.5F, -0.2F, 0.75F, 1.85F, -0.85F, 0.85F, 0.10F, yellow, true);
   if (!(inDozer && firstPerson)) cabin(F, -1.45F, -0.25F, 1.85F, 2.85F, -0.80F, 0.80F, dark, glass, 2.0F);
   prism(TP(1.2F, 1.75F, 0.3F), TP(1.2F, 2.3F, 0.3F), 0.06F, k, 6, F.f, black, false, true);  // exhaust
@@ -217,7 +253,12 @@ void RacerGame::drawDozerSolid() {
     ramL(TP(Rig::Dozer::kLiftBaseF, Rig::Dozer::kLiftBaseU, Rig::Dozer::kLiftBaseR * s),
          B.p(Rig::Dozer::kLiftRodF, Rig::Dozer::kLiftRodU, Rig::Dozer::kLiftRodR * s), 0.07F, k, Rig::Dozer::kLiftBarrel,
          dark, chrome);
+    cbox(B, -0.40F, -0.315F, 0.90F, 1.10F, Rig::Dozer::kLiftRodR * s - 0.09F, Rig::Dozer::kLiftRodR * s + 0.09F, 0.0F,
+         yellowD);  // ram lug on the blade
   }
+  // Tilt ram (right side): push arm to the blade's upper back corner; braces.
+  ramP(TP(0.75F, 0.62F, 1.2F), B.p(-0.30F, 1.20F, 1.25F), 0.06F, k, 0.75F, dark, chrome);
+  beam(TP(0.75F, 0.50F, -1.2F), B.p(-0.30F, 1.20F, -1.25F), 0.05F, k, yellowD);
   // Ripper: beam and shanks.
   float rd = D.ripD;
   prism(TP(-hl, 0.9F, -1.1F), TP(-hl, 0.9F, 1.1F), 0.08F, k, 6, F.u, yellowD);

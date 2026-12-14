@@ -49,7 +49,7 @@ void prism(const V3& a, const V3& b, float radM, float k, int n, const V3& axHin
 // Tyre: n-sided tread with rounded shoulders, outer sidewall and a hub with
 // spokes that turn (spin), inner face closed. Radii and width in world units.
 void wheel(const V3& c, const V3& axleOut, float radW, float halfWW, float spin, const Tyra::Color& tire,
-           const Tyra::Color& hub);
+           const Tyra::Color& hub, bool lugs = false);
 // Prism of a closed (f, u) profile extruded across r0..r1 with a bevel bv:
 // smooth wall (averaged normals) unless hard, flat caps (fan from centroid).
 void extrude(const Frame& F, const float* pf, const float* pu, int n, float r0, float r1, float bv,
@@ -78,6 +78,19 @@ void ramL(const V3& base, const V3& end, float radM, float k, float barrelM, con
           const Tyra::Color& rod);
 // A pin / lug (radius radM) from a to b, both ends capped.
 inline void lug(const V3& a, const V3& b, float radM, float k, const Tyra::Color& c) { beam(a, b, radM, k, c); }
+// burn/realism: ramL plus a clevis cross pin at both mounts (axis pinAx,
+// default horizontal across the ram); ends sit exactly on base and end.
+void ramP(const V3& base, const V3& end, float radM, float k, float barrelM, const Tyra::Color& barrel,
+          const Tyra::Color& rod, const V3* pinAx = nullptr);
+// Arc fender: open shell over a wheel, centre c (world), in the plane of
+// unit fwd/up axes, radius radW (world), across lateral lat0..lat1 along
+// unit axis side (world units), from angle a0 to a1 (0 = forward, pi/2 up).
+void fender(const V3& c, const V3& fwd, const V3& up, const V3& side, float radW, float lat0, float lat1, float a0,
+            float a1, const Tyra::Color& col);
+// burn/realism: beam with a top and a bottom (f, u) polyline (m <= 8
+// stations each), across r0..r1; concave / bowed outlines are fine.
+void sectionBeam(const Frame& F, const float* tf, const float* tu, const float* bf, const float* bu, int m, float r0,
+                 float r1, const Tyra::Color& c);
 // Camera position (Solid::begin) and a far test for level of detail.
 V3 eye();
 bool isFar(const Tyra::Vec4& o, float metres);

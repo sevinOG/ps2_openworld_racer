@@ -200,17 +200,59 @@ void RacerGame::drawSkidSolid() {
     float r0 = cx - 0.5F * SkidSteer::kShoeM, r1 = cx + 0.5F * SkidSteer::kShoeM;
     track(F, 1.0F - 0.5F * th, 0.5F * th, th, r0, r1, D.trackPhase[s < 0 ? 0 : 1], black, steel);
   }
-  cbox(F, -1.00F, 0.75F, 0.35F, 1.05F, -0.62F, 0.62F, 0.08F, yellow, true);
-  cbox(F, -1.00F, -0.35F, 1.05F, 1.45F, -0.55F, 0.55F, 0.07F, yellowD);
-  if (!(inSkid && firstPerson)) cabin(F, -0.20F, 0.70F, 1.05F, 2.05F, -0.56F, 0.56F, dark, glass, 1.30F);
+  // burn/realism: lower chassis, sloped rear engine bonnet with grille and
+  // tail lamps, side towers carrying the arm pivots, step, exhaust.
+  const Color redL(220.0F, 40.0F, 40.0F);
+  cbox(F, -1.00F, 0.75F, 0.35F, 1.02F, -0.60F, 0.60F, 0.07F, yellow, true);
+  {
+    const float bf[6] = {-1.04F, -0.28F, -0.28F, -0.52F, -0.90F, -1.04F};
+    const float bu[6] = {1.00F, 1.00F, 1.36F, 1.47F, 1.45F, 1.28F};
+    extrude(F, bf, bu, 6, -0.56F, 0.56F, 0.04F, yellowD);
+  }
+  quad(Body, TP(-1.045F, 1.06F, -0.30F), TP(-1.045F, 1.06F, 0.30F), TP(-1.045F, 1.24F, 0.30F), TP(-1.045F, 1.24F, -0.30F), black);
+  for (int s = -1; s <= 1; s += 2) {
+    float r = 0.46F * static_cast<float>(s);
+    quad(Body, TP(-1.012F, 0.80F, r - 0.07F), TP(-1.012F, 0.80F, r + 0.07F), TP(-1.012F, 0.92F, r + 0.07F),
+         TP(-1.012F, 0.92F, r - 0.07F), redL);
+    const float tf[4] = {-1.00F, -0.22F, -0.42F, -0.70F};
+    const float tu[4] = {0.98F, 0.98F, 1.82F, 1.82F};
+    extrude(F, tf, tu, 4, s > 0 ? 0.60F : -0.94F, s > 0 ? 0.94F : -0.60F, 0.0F, yellow, true);
+  }
+  cbox(F, 0.60F, 0.80F, 0.35F, 0.52F, -0.52F, 0.52F, 0.0F, dark);  // step
+  prism(TP(-0.80F, 1.44F, 0.32F), TP(-0.80F, 1.78F, 0.32F), 0.045F, k, 6, F.f, black, false, true);  // exhaust
+  if (!(inSkid && firstPerson)) cabin(F, -0.20F, 0.70F, 1.02F, 2.05F, -0.56F, 0.56F, dark, glass, 1.18F);
   float pf = D.edgeF() - (D.attach == SkidSteer::Bucket ? SkidSteer::kLipReachM * cosf(D.curl) : SkidSteer::kBladeReachM);
   float pu = D.armH;
+  // Arms: dog-leg box section from the tower pivot (-0.55, 1.70) to the
+  // attachment pivot (pf, pu), knee bowed up 0.28 m at 62 %. Same pivots
+  // as the line rig.
+  const float aF = -0.55F, aU = 1.70F;
+  float adf = pf - aF, adu = pu - aU;
+  float aL = sqrtf(adf * adf + adu * adu);
+  if (aL < 1e-3F) aL = 1e-3F;
+  float anf = -adu / aL, anu = adf / aL;  // perpendicular, up side
+  auto armPt = [&](float t, float off) {
+    float bow = t < 0.62F ? 0.28F * t / 0.62F : 0.28F * (1.0F - t) / 0.38F;
+    float of = off + bow;
+    return V3(aF + adf * t + anf * of, aU + adu * t + anu * of, 0.0F);
+  };
+  V3 tiltBase[2];
   for (int s = -1; s <= 1; s += 2) {
-    float r = 0.74F * static_cast<float>(s);
-    // Lift arm: a tapered bevelled beam from the tower to the pivot.
-    V3 a = TP(-0.55F, 1.70F, r), b = TP(pf, pu, r);
-    prism(a, b, 0.07F, k, 6, F.u, yellow);
-    prism(TP(-0.55F, 1.70F, r - 0.08F * s), TP(-0.55F, 1.70F, r + 0.06F * s), 0.09F, k, 6, F.f, steel);
+    float r = 1.0F * static_cast<float>(s);  // arms outside the tracks (0.615..0.935)
+    const float ts[4] = {-0.05F, 0.30F, 0.62F, 1.0F};
+    const float th[4] = {0.10F, 0.11F, 0.11F, 0.08F};
+    float tf[4], tu[4], bf[4], bu[4];
+    for (int i = 0; i < 4; i++) {
+      V3 t = armPt(ts[i] < 0.0F ? 0.0F : ts[i], th[i]);
+      V3 bt = armPt(ts[i] < 0.0F ? 0.0F : ts[i], -th[i]);
+      float ex = ts[i] < 0.0F ? ts[i] * aL : 0.0F;
+      tf[i] = t.x + ex * adf / aL;
+      tu[i] = t.y + ex * adu / aL;
+      bf[i] = bt.x + ex * adf / aL;
+      bu[i] = bt.y + ex * adu / aL;
+    }
+    sectionBeam(F, tf, tu, bf, bu, 4, r - 0.06F, r + 0.06F, yellow);
+    prism(TP(aF, aU, r - 0.08F * s), TP(aF, aU, r + 0.06F * s), 0.09F, k, 6, F.f, steel);
     {
       // Selfclip rig: body side -> a point on the arm (it rides the arm
       // instead of a fixed offset from the bucket pivot); lug on the body.
@@ -224,8 +266,14 @@ void RacerGame::drawSkidSolid() {
       lug(TP(ef, eu, r - 0.08F * static_cast<float>(s)), TP(ef, eu, r + 0.08F * static_cast<float>(s)), 0.035F, k, steel);
       ramL(TP(kLiftBaseF, kLiftBaseU, r), TP(ef, eu, r), 0.05F, k, kLiftBarrel, dark, chrome);
     }
+    V3 tb = armPt(0.84F, 0.0F);
+    tiltBase[s < 0 ? 0 : 1] = TP(tb.x, tb.y, 0.45F * s);
   }
-  prism(TP(pf, pu, -0.80F), TP(pf, pu, 0.80F), 0.05F, k, 6, F.f, yellowD);
+  {
+    V3 tb = armPt(0.84F, 0.0F);
+    prism(TP(tb.x, tb.y, -0.96F), TP(tb.x, tb.y, 0.96F), 0.05F, k, 6, F.u, yellowD);  // arm crossmember
+  }
+  prism(TP(pf, pu, -1.04F), TP(pf, pu, 1.04F), 0.05F, k, 6, F.f, yellowD);
   if (D.attach == SkidSteer::Bucket) {
     const float cc = cosf(D.curl), sc = sinf(D.curl);
     Frame B;
@@ -234,6 +282,11 @@ void RacerGame::drawSkidSolid() {
     const float puA[5] = {0.0F, -0.03F, 0.10F, 0.58F, 0.66F};
     const float hw = 0.5F * SkidSteer::kBucketWM;
     openShell(B, pfA, puA, 5, -hw, hw, yellowD, lipC);
+    cbox(B, -0.11F, -0.04F, 0.06F, 0.62F, -0.56F, 0.56F, 0.0F, dark);  // quick-attach plate
+    for (int t = 0; t < 2; t++) {
+      float r = t ? 0.45F : -0.45F;
+      ramP(tiltBase[t], B.p(-0.10F, 0.52F, r), 0.045F, k, 0.42F, dark, chrome);
+    }
     float f = D.fill();
     if (f > 0.01F) {
       float fs = f > 1.0F ? 1.0F : f;
@@ -254,6 +307,7 @@ void RacerGame::drawSkidSolid() {
     const float bu[3] = {0.0F, 0.45F, SkidSteer::kBladeHM};
     openShell(B, bf, bu, 3, -hw, hw, yellow, lipC);
     beam(TP(pf, pu, 0.0F), B.p(-0.30F, 0.35F, 0.0F), 0.05F, k, dark);
+    for (int t = 0; t < 2; t++) ramP(tiltBase[t], TP(pf - 0.08F, pu + 0.45F, t ? 0.45F : -0.45F), 0.045F, k, 0.42F, dark, chrome);
     beam(TP(pf, pu, -0.78F), B.p(-0.30F, 0.35F, -0.5F), 0.05F, k, dark);
     beam(TP(pf, pu, 0.78F), B.p(-0.30F, 0.35F, 0.5F), 0.05F, k, dark);
     float f = D.fill();
