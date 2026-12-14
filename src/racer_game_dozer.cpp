@@ -125,7 +125,7 @@ void RacerGame::updateDozerCamera(float dt) {
     camYaw = D.yaw;
     return;
   }
-#ifdef RACER_TEST_DOZER
+#if defined(RACER_TEST_DOZER) && !defined(RACER_TEST_DOZERPASS)
   {
     if (testCamOverride) {
       camPos = testCamPos;
@@ -653,6 +653,100 @@ float RacerGame::dzSteer(float latT, float yawT) {
   return clampD(-2.5F * ye, -0.4F, 0.4F);
 }
 
+#ifdef RACER_TEST_DOZERPASS
+// One straight pass as a player drives it: blade lowered into the ground,
+// full forward for a fixed distance, blade lifted (the load stays as a pile),
+// back off, let it slump. Books in a fixed world box: cut volume (ground now
+// below where it was) against filled volume (above), max pile height, max
+// step to the lowest neighbour, and mass (box + blade) per material.
+// RACER_TEST_DOZERPASS=1: edge held at -0.55 m (stick held down);
+// =2: edge held 0.25 m under the surface ahead (a feathering operator).
+#ifndef RACER_DOZERPASS_MODE
+#define RACER_DOZERPASS_MODE 1
+#define RACER_DOZERPASS_RELAXALL
+#endif
+namespace {
+constexpr int kPassMax = 70000;
+float gPass0[kPassMax];
+int gPassBox[4];
+long long gPassMass0[4];
+float gPassStartTravel = 0.0F;
+void passBooks(long long* out) {
+  for (int m = 0; m < 4; m++) out[m] = 0;
+  for (int iz = gPassBox[1]; iz <= gPassBox[3]; iz++)
+    for (int ix = gPassBox[0]; ix <= gPassBox[2]; ix++) {
+      Terrain::Column c;
+      Terrain::columnAt(ix, iz, &c);
+      for (int s = 0; s < c.n; s++) out[c.s[s].mat & 3] += c.s[s].massG;
+    }
+}
+float passTop(int ix, int iz) {
+  Terrain::Column c;
+  Terrain::columnAt(ix, iz, &c);
+  return c.n > 0 ? Terrain::columnTop(c) : Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+}
+void passSnap(const Dozer& D) {
+  const float u = Terrain::kUnitsPerMetre;
+  float xs[4], zs[4];
+  const float fa[2] = {-8.0F, 30.0F}, la[2] = {-7.0F, 7.0F};
+  for (int i = 0; i < 4; i++) {
+    Vec4 p = D.trackPoint(fa[i & 1], 0.0F, la[i >> 1]);
+    xs[i] = p.x; zs[i] = p.z;
+  }
+  float x0 = xs[0], x1 = xs[0], z0 = zs[0], z1 = zs[0];
+  for (int i = 1; i < 4; i++) {
+    if (xs[i] < x0) x0 = xs[i];
+    if (xs[i] > x1) x1 = xs[i];
+    if (zs[i] < z0) z0 = zs[i];
+    if (zs[i] > z1) z1 = zs[i];
+  }
+  gPassBox[0] = Terrain::cellOf(x0); gPassBox[1] = Terrain::cellOf(z0);
+  gPassBox[2] = Terrain::cellOf(x1); gPassBox[3] = Terrain::cellOf(z1);
+  int w = gPassBox[2] - gPassBox[0] + 1;
+  while (w * (gPassBox[3] - gPassBox[1] + 1) > kPassMax) gPassBox[3]--;
+  for (int iz = gPassBox[1]; iz <= gPassBox[3]; iz++)
+    for (int ix = gPassBox[0]; ix <= gPassBox[2]; ix++)
+      gPass0[(iz - gPassBox[1]) * w + (ix - gPassBox[0])] = passTop(ix, iz);
+  passBooks(gPassMass0);
+  (void)u;
+}
+void passScan(const Dozer& D, const char* tag, float t) {
+  const float u = Terrain::kUnitsPerMetre;
+  int w = gPassBox[2] - gPassBox[0] + 1;
+  double cutV = 0.0, fillV = 0.0;
+  float maxUp = 0.0F, maxDown = 0.0F, maxStep = 0.0F;
+  int steep = 0, raised = 0;
+  for (int iz = gPassBox[1] + 1; iz < gPassBox[3]; iz++)
+    for (int ix = gPassBox[0] + 1; ix < gPassBox[2]; ix++) {
+      float h = passTop(ix, iz);
+      float d = (h - gPass0[(iz - gPassBox[1]) * w + (ix - gPassBox[0])]) / u;
+      if (d < -0.005F) { cutV -= d * Terrain::kCellAreaM2; if (-d > maxDown) maxDown = -d; }
+      if (d > 0.005F) { fillV += d * Terrain::kCellAreaM2; if (d > maxUp) maxUp = d; raised++; }
+      if (d > 0.05F) {
+        static const int ox[4] = {1, -1, 0, 0};
+        static const int oz[4] = {0, 0, 1, -1};
+        float mn = h;
+        for (int k = 0; k < 4; k++) { float th = passTop(ix + ox[k], iz + oz[k]); if (th < mn) mn = th; }
+        float st = (h - mn) / u;
+        if (st > maxStep) maxStep = st;
+        if (st > 0.10F) steep++;  // steeper than 45 deg cell to cell
+      }
+    }
+  long long b[4];
+  passBooks(b);
+  printf("PASS %s t=%.2f travel=%.2fm cutV=%.2fm3 fillV=%.2fm3 fill/cut=%.2f maxPile=%.2fm maxCut=%.2fm "
+         "maxStep=%.2fm steep=%d raised=%d | blade load %.0fkg %.2fm3 | mass snow %lld soil %lld rubble %lld "
+         "(d snow %lld soil %lld rubble %lld g incl blade) cut %lld/%lld/%lld spilled %lld dropped %lld lost %d "
+         "blade %.2f gap %.2f pitch %.3f v %.2f%s\n",
+         tag, t, D.travelM - gPassStartTravel, cutV, fillV, cutV > 1e-6 ? fillV / cutV : 0.0, maxUp, maxDown,
+         maxStep, steep, raised, D.loadKg(), D.loadM3, b[2], b[1], b[3],
+         b[2] + D.loadG[0] - gPassMass0[2], b[1] + D.loadG[1] - gPassMass0[1], b[3] + D.loadG[2] - gPassMass0[3],
+         D.cutG[0], D.cutG[1], D.cutG[2], D.spilledG, D.droppedG, Terrain::lostG(), D.bladeH, D.edgeGapM, D.pitch,
+         D.groundV, D.stalled ? " STALL" : (D.slipping ? " SLIP" : ""));
+}
+}  // namespace
+#endif
+
 #ifdef RACER_TEST_BACKDRAG
 // Short script: push a load forward with the blade down, then reverse still
 // down (a back-drag). Logs the max surface height in a fixed box around the
@@ -718,6 +812,78 @@ void RacerGame::testDozerInput(float dt, DozerInput* in) {
   dzStepClock += dt;
   testPhaseClock += dt;
   Dozer& D = dozer;
+#ifdef RACER_TEST_DOZERPASS
+  {
+    const float kPassM = 15.0F;
+    if (dzStep < 0) {
+      dzStep = 0;
+      dzStepClock = 0.0F;
+      passSnap(D);
+      gPassStartTravel = D.travelM;
+      printf("PASS mode %d start at (%.2f,%.2f) yaw %.2f\n", RACER_TEST_DOZERPASS, D.x, D.z, D.yaw);
+      passScan(D, "start", scoopClock);
+    }
+    in->trackL = in->trackR = 0.0F;
+    in->lift = in->tilt = in->ripper = 0.0F;
+    static float sX0 = 0.0F, sZ0 = 0.0F;
+    if (dzStep == 0 && dzStepClock < 0.02F) { sX0 = D.x; sZ0 = D.z; }
+    float trav = ((D.x - sX0) * sinf(D.yaw) + (D.z - sZ0) * cosf(D.yaw)) / kDzU;
+    static float sLast = 0.0F;
+    auto next = [&](int s, const char* tag) {
+      passScan(D, tag, scoopClock);
+      dzStep = s;
+      dzStepClock = 0.0F;
+    };
+    if (dzStep == 0) {
+#if RACER_DOZERPASS_MODE == 1
+      in->lift = -1.0F;
+      if (D.bladeH <= Dozer::kLiftMinM + 0.01F || dzStepClock > 6.0F) next(1, "blade-down");
+#else
+      in->lift = -1.0F;
+      if (D.edgeGapM <= -0.25F || dzStepClock > 6.0F) next(1, "blade-down");
+#endif
+    } else if (dzStep == 1) {
+      in->trackL = in->trackR = 1.0F;
+#if RACER_DOZERPASS_MODE == 1
+      in->lift = -1.0F;
+#else
+      if (D.edgeGapM > -0.20F) in->lift = -0.5F;
+      if (D.edgeGapM < -0.30F) in->lift = 0.5F;
+#endif
+      if (scoopClock - sLast >= 2.0F) {
+        char tag[16];
+        snprintf(tag, sizeof(tag), "push%.0f", trav);
+        passScan(D, tag, scoopClock);
+        sLast = scoopClock;
+      }
+      if (trav >= kPassM || dzStepClock > 25.0F) next(2, "end-push");
+    } else if (dzStep == 2) {
+      in->lift = 1.0F;
+      if (dzStepClock > 2.5F) next(3, "lifted");
+    } else if (dzStep == 3) {
+      in->trackL = in->trackR = -0.8F;
+      if (dzStepClock > 4.0F) next(4, "backed");
+    } else if (dzStep == 4) {
+      if (scoopClock - sLast >= 3.0F) {
+        passScan(D, "settle", scoopClock);
+        sLast = scoopClock;
+      }
+      if (dzStepClock > 25.0F) {
+        next(5, "final");
+#ifdef RACER_DOZERPASS_RELAXALL
+        // Diagnostic after the final scan: how much is still above repose.
+        for (int i = 0; i < 6; i++) {
+          int mv = Terrain::relax(gPassBox[0], gPassBox[1], gPassBox[2], gPassBox[3], 10, nullptr);
+          printf("RELAXALL round %d moved %d g\n", i, mv);
+        }
+        passScan(D, "relaxall", scoopClock);
+#endif
+        printf("PASS done\n");
+      }
+    }
+    return;
+  }
+#endif
 #ifdef RACER_TEST_BACKDRAG
   // 0-2 s: lower the blade into the snow.
   // 2-8 s: push forward and pick up a load.

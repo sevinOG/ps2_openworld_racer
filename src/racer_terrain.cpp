@@ -924,7 +924,7 @@ int trimToCap(Column* c, int ix, int iz, int placed, unsigned char mat) {
 // beside a deep dozer cut. Grams that do not fit are returned unplaced and
 // the caller carries them on (strips) or keeps them (blade, bucket).
 constexpr float kMaxWallM = 0.30F;
-int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short dens) {
+int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short dens, float maxWallM) {
   if (massG <= 0) return 0;
   float top, mn = 1e30F;
   static const int kOx[4] = {1, -1, 0, 0};
@@ -946,7 +946,8 @@ int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short den
     if (t < mn) mn = t;
   }
 #endif
-  float room = mn + kMaxWallM * kUnitsPerMetre - top;
+  if (maxWallM > kMaxWallM) maxWallM = kMaxWallM;
+  float room = mn + maxWallM * kUnitsPerMetre - top;
   if (room <= 0.0F) return 0;
   unsigned short d = dens != 0 ? dens : kMaterials[mat].densityKgM3;
   int fit = massOf(room, d);

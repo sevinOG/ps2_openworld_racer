@@ -94,6 +94,14 @@ class Dozer {
   bool sValid = false;
   int sAcc[4] = {0, 0, 0, 0};
   bool sAccValid = false;
+  // Everything touched since the slump last came to rest. A sweep that
+  // finds the shrunken box still only ends the slump once a sweep of this
+  // whole box moves nothing too (the shrink used to strand windrows and the
+  // trench's start, standing at 45-70 degrees, until the next pass).
+  int sPass[4] = {0, 0, 0, 0};
+  bool sPassValid = false;
+  bool sOnPass = false;
+  int sIdle = 0;  // frames since the blade last touched anything
   int ridgeFailed = 0;     // columns that cracked so far
   int ridgeBox[4] = {0, 0, 0, 0};
   bool relaxHeavy = false;
@@ -101,9 +109,22 @@ class Dozer {
   unsigned int costCyc[4] = {0, 0, 0, 0};  // drive, pose+tracks, blade+ripper, slump+ridges
   Tyra::Vec4 tF, tR, tU, origin;
   float travelM = 0.0F;
+  // Heap drop (blade lifted): the load is laid down once, as a heap at
+  // repose in front of where the blade was, a band of rows per frame.
+  bool heapOn = false;
+  int heapBox[4] = {0, 0, 0, 0};  // world cells
+  int heapRow = 0;
 
  private:
   bool prevValid = false;
+  float prevEdgeY = 0.0F;
+  // Heap shape, frozen when the drop starts (world units / frame axes).
+  float heapCx = 0.0F, heapCz = 0.0F, heapFx = 0.0F, heapFz = 1.0F;
+  float heapH = 0.0F, heapS = 0.6F, heapLc = 0.0F, heapVol = 0.0F;
+  int heapG[3] = {0, 0, 0};
+  float heapAcc[3] = {0.0F, 0.0F, 0.0F};
+  void startHeap();
+  void heapRows();
   void buildPose();
   void seatOnGround(float dt);
   void packUnderTracks();
@@ -115,7 +136,8 @@ class Dozer {
   void drop(float dt);
   void ripCells();
   void settle();
-  void depositStrip(int mat, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile = false);
+  void depositStrip(int mat, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile = false,
+                    float wallM = 0.30F);
 };
 
 }  // namespace Racer
