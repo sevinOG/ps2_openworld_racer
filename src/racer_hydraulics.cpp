@@ -19,6 +19,14 @@ const float kDiffRatio = Systems::kMotors[0].diffRatio;
 constexpr float kLoopVolM3 = 2.5e-3F;    // A + B lines, 19 mm, ~4 m each, plus ports
 constexpr float kBetaPa = 1.0e9F;        // effective bulk modulus (oil + hose swell)
 constexpr float kMotorEtaHm = 0.92F;     // motor torque efficiency
+// Pressure-regulated variable motors: at light load they run at minimum
+// stroke (top speed); as the loop pressure climbs past kMotorRegLoPa they
+// swing out to kMotorDispMax times that, trading speed for pull (hills,
+// pushing a pile). Real hydrostatic loaders regulate the same way.
+constexpr float kMotorDispMax = 4.0F;
+constexpr float kMotorRegLoPa = 250.0e5F;
+constexpr float kMotorRegHiPa = 380.0e5F;
+constexpr float kMotorDispRate = 4.0F;  // stroke change per second
 constexpr float kDriveLeak = 1.64e-12F;  // m^3/s per Pa at 46 cSt (5% at 420 bar)
 constexpr float kDriveCrackPa = 410.0e5F;
 constexpr float kDriveReliefK = 9.2e-10F;  // full pump flow 15 bar over crack
@@ -290,7 +298,17 @@ void Hydraulics::step(float dt, const HydraulicsInput& in) {
     const float leak = kDriveLeak * nuRatio;
     float v = st.speedMs, p = st.driveP;
     float qRelAcc = 0.0F, heatAcc = 0.0F, tracAcc = 0.0F;
+    float disp = st.motorDisp < 1.0F ? 1.0F : st.motorDisp;
+    bool spin = false;
     for (int s = 0; s < kDriveSubsteps; s++) {
+      {
+        float r = (fabsf(p) - kMotorRegLoPa) / (kMotorRegHiPa - kMotorRegLoPa);
+        r = r < 0.0F ? 0.0F : (r > 1.0F ? 1.0F : r);
+        float want = 1.0F + (kMotorDispMax - 1.0F) * r;
+        float dd = want - disp, lim = kMotorDispRate * h;
+        disp += dd > lim ? lim : (dd < -lim ? -lim : dd);
+      }
+      const float kMotor = this->kMotor * disp;
       // Motor side pressure after the loop hoses' friction.
       float qm = kMotor * v;
       float dpHose = hoseDp(qm, kLoopHoseM, kLoopHoseD, nu);
@@ -313,6 +331,13 @@ void Hydraulics::step(float dt, const HydraulicsInput& in) {
         pNew = (p + c * h * (qPump - kMotor * v + kr * sgn * kDriveCrackPa)) /
                (1.0F + c * h * (leak + kr));
       }
+      // Past the tires' grip the wheels spin: the extra pump flow goes
+      // into the spin, so the loop cannot build more than the grip takes.
+      if (in.tractionMaxN > 0.0F) {
+        float pGrip = in.tractionMaxN / (kMotor * kMotorEtaHm);
+        if (pNew > pGrip) { pNew = pGrip; spin = true; }
+        if (pNew < -pGrip) { pNew = -pGrip; spin = true; }
+      }
       p = pNew;
       float qr = fabsf(p) > kDriveCrackPa ? (fabsf(p) - kDriveCrackPa) * kDriveReliefK : 0.0F;
       qRelAcc += qr;
@@ -323,6 +348,8 @@ void Hydraulics::step(float dt, const HydraulicsInput& in) {
     }
     st.speedMs = v;
     st.driveP = p;
+    st.motorDisp = disp;
+    st.wheelSpin = spin;
     st.driveQReliefM3s = qRelAcc / kDriveSubsteps;
     st.tractionN = tracAcc / kDriveSubsteps;
     float dh = heatAcc / kDriveSubsteps;

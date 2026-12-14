@@ -6,6 +6,9 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -88,6 +91,11 @@ void RacerGame::updateInGrader(float dt) {
   in.tilt = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   in.wing = (held.R1 ? 1.0F : 0.0F) - (held.R2 ? 1.0F : 0.0F);
   if (engine->pad.getClicked().L3) challengeKey(grader.x, grader.z, grader.yaw);
+#endif
+#ifdef RACER_TEST_HILL
+  in.drive = 1.0F;
+  hillLog("GRADER", grader.x, grader.baseY, grader.z, grader.pitch, grader.v,
+          grader.stalled ? "STALL" : (grader.slipping ? "SLIP" : "-"), dt);
 #endif
   grader.update(dt, in);
   if (grader.relaxHeavy) ground.holdDetail();

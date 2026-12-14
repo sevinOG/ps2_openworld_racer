@@ -4,6 +4,9 @@
 
 #include "racer_game.hpp"
 #include "racer_rigs.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_solidkit.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
@@ -111,6 +114,16 @@ void RacerGame::updateInLoader(float dt) {
 #endif
 #ifdef RACER_TEST_SELFCLIP
   if (scOn) in = scLd;
+#endif
+#ifdef RACER_TEST_HILL
+  in.drive = 1.0F;
+  {
+    char hs[160];
+    snprintf(hs, sizeof(hs), "trac=%.1f dig=%.1f roll=%.1f p=%.0fbar disp=%.2f%s lift=%.2f kN", loader.hyd.state().tractionN * 1e-3F,
+             loader.digResistN * 1e-3F, loader.rollResistN * 1e-3F, loader.hyd.state().driveP * 1e-5F,
+             loader.hyd.state().motorDisp, loader.hyd.state().wheelSpin ? " SPIN" : "", loader.lift);
+    hillLog("LOADER", loader.joint.x, loader.joint.y, loader.joint.z, loader.pitch, loader.hyd.state().speedMs, hs, dt);
+  }
 #endif
   loader.update(dt, in);
   if (loader.relaxHeavy) ground.holdDetail();

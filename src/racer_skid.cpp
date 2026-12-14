@@ -70,6 +70,8 @@ void SkidSteer::place(float px, float pz, float pyaw) {
   groundV = 0.0F;
   yawRate = 0.0F;
   armH = 0.0F;
+  rideM = 0.0F;
+  slideV = 0.0F;
   curl = 0.0F;
   angle = 0.0F;
   buildPose();
@@ -188,6 +190,44 @@ void SkidSteer::seatOnGround(float dt) {
   roll += (wantR - roll) * k;
 }
 
+// Arms at or above travel height (not lowered to dig, armH >= 0): the
+// bucket's bottom or the blade rides up the natural ground it meets, the
+// way an operator eases it over a rise, so a climb is driven, not dug
+// into. Only the undisturbed surface counts (the lower of the ground and
+// the generator), so a pile above it is still bitten and scooped. What
+// riding added is given back as the ground falls away; working the lift
+// hands the arms back to the operator.
+void SkidSteer::rideAttachment(float liftCmd) {
+  if (fabsf(liftCmd) > 0.05F) {
+    rideM = 0.0F;
+    return;
+  }
+  if (armH < -0.005F) {
+    rideM = 0.0F;
+    return;
+  }
+  const float w = widthM();
+  float worst = -1.0e9F;
+  for (int k = -1; k <= 1; k++) {
+    Vec4 e = edgePoint(0.42F * w * static_cast<float>(k));
+    float g = Terrain::heightAt(e.x, e.z);
+    float n = Terrain::generator(e.x, e.z);
+    if (n < g) g = n;
+    float pen = (g - e.y) / kU;
+    if (pen > worst) worst = pen;
+  }
+  if (worst > 0.0F) {
+    float up = worst;
+    if (armH + up > kArmMaxM) up = kArmMaxM - armH;
+    armH += up;
+    rideM += up;
+  } else if (rideM > 0.0F) {
+    float back = -worst < rideM ? -worst : rideM;
+    armH -= back;
+    rideM -= back;
+  }
+}
+
 void SkidSteer::packUnderTracks() {
   packSinkMilli = 0;
   float pPa = kMassKg * kG / (2.0F * kContactM * kShoeM);
@@ -298,7 +338,9 @@ void SkidSteer::drive(float dt, const SkidInput& in) {
       ti--;
     const Terrain::Span& t = col.s[ti];
     if (t.mat == Terrain::MatSnow) {
-      mu += (t.flags & 2) ? 0.45F : 0.35F;
+      // Rubber tracks with their lugs shear the snow: about 30 degrees of
+      // climb on loose snow, a little more where it is packed.
+      mu += (t.flags & 2) ? 0.78F : 0.68F;
       rollK += 0.08F;
     } else if (t.mat == Terrain::MatSoil) {
       mu += (t.flags & 1) ? 0.80F : 0.85F;
@@ -350,7 +392,18 @@ void SkidSteer::drive(float dt, const SkidInput& in) {
   }
   float gv[2] = {trackV[0], trackV[1]};
   if (slipping) gv[0] = gv[1] = 0.0F;
-  groundV = 0.5F * (gv[0] + gv[1]);
+  // Steeper than the tracks can hold (throttle or not): it slides down
+  // the fall line of its heading, gaining speed while the slope wins.
+  {
+    float over = fabsf(fGradeN) - fTracN;
+    if (over > 0.0F) {
+      float down = fGradeN > 0.0F ? -1.0F : 1.0F;
+      slideV = clampf(slideV + down * over / totalKg * dt, -2.5F, 2.5F);
+    } else {
+      slideV = approach(slideV, 0.0F, kDec * dt);
+    }
+  }
+  groundV = 0.5F * (gv[0] + gv[1]) + slideV;
   yawRate = (gv[0] - gv[1]) / kGaugeM * 0.80F;  // 20 % lost to the sideways scrub
   yaw += yawRate * dt;
   x += sinf(yaw) * groundV * kU * dt;
@@ -663,6 +716,7 @@ void SkidSteer::update(float dt, const SkidInput& in) {
   buildPose();
   seatOnGround(dt);
   buildPose();
+  rideAttachment(in.lift);
   costCyc[1] = cyc() - t0;
 
   Vec4 bc = trackPoint(edgeF(), 0.0F, 0.0F);

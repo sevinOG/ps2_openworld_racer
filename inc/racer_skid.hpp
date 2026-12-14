@@ -76,10 +76,12 @@ class SkidSteer {
   float x = 0.0F, z = 0.0F, yaw = 0.0F;
   float trackV[2] = {0.0F, 0.0F};
   float groundV = 0.0F;
+  float slideV = 0.0F;  // sliding down the fall line (m/s, + forward): steeper than the grip holds
   float yawRate = 0.0F;
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
   float armH = 0.0F;    // lift pivot height above the track bottom (m)
+  float rideM = 0.0F;   // of armH, what riding up rising ground added (given back as it falls away)
   float curl = 0.0F;    // bucket floor angle (rad), + racked back; blade pitch trim
   float angle = 0.0F;   // blade angle (rad), + right end back
   int loadG[3] = {0, 0, 0};  // snow, soil, rubble (grams) in the bucket or ahead of the blade
@@ -118,6 +120,7 @@ class SkidSteer {
   bool prevValid = false;
   void buildPose();
   void seatOnGround(float dt);
+  void rideAttachment(float liftCmd);
   void packUnderTracks();
   float faceResistance();
   void drive(float dt, const SkidInput& in);

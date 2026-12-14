@@ -254,6 +254,8 @@ void DumpTruck::update(float dt, const AdtInput& in) {
   hi.resistN = rollResistN;
   if (fabsf(swash) < 0.01F && fabsf(hyd.state().speedMs) < 0.3F) hi.resistN += 30000.0F;
   hi.gradeN = -massKg * kG * cF.y;
+  // Driven winter tires on snow (as the loader).
+  hi.tractionMaxN = 0.62F * massKg * kG * sqrtf(clampf(1.0F - cF.y * cF.y, 0.0F, 1.0F));
   hyd.step(dt, hi);
   speed = hyd.state().speedMs * kUnitsPerM;
 

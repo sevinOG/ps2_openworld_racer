@@ -62,6 +62,7 @@ void Grader::place(float px, float pz, float pyaw) {
   z = pz;
   yaw = pyaw;
   v = 0.0F;
+  slideV = 0.0F;
   steerA = 0.0F;
   yawRate = 0.0F;
   bladeH = 0.40F;
@@ -250,7 +251,8 @@ void Grader::drive(float dt, const GraderInput& in) {
       ti--;
     const Terrain::Span& t = col.s[ti];
     if (t.mat == Terrain::MatSnow) {
-      mu += (t.flags & 2) ? 0.50F : 0.42F;
+      // Winter tires on snow (as the loader and the truck).
+      mu += (t.flags & 2) ? 0.66F : 0.60F;
       rollK += 0.10F;
     } else if (t.mat == Terrain::MatSoil) {
       mu += (t.flags & 1) ? 0.70F : 0.75F;
@@ -292,6 +294,18 @@ void Grader::drive(float dt, const GraderInput& in) {
   float want = cmd * vmax * (slipping ? 0.6F : scale);
   v = approach(v, want, (fabsf(want) < fabsf(v) ? kDec : kAcc) * dt);
   float gv = slipping ? 0.0F : v;
+  // Steeper than the brakes on all six wheels hold: it slides down the
+  // fall line of its heading.
+  {
+    float over = fabsf(fGradeN) - fTracN / 0.70F;
+    if (over > 0.0F) {
+      float down = fGradeN > 0.0F ? -1.0F : 1.0F;
+      slideV = clampf(slideV + down * over / (W / kG) * dt, -2.5F, 2.5F);
+    } else {
+      slideV = approach(slideV, 0.0F, kDec * dt);
+    }
+  }
+  gv += slideV;
   wheelPhase += v * dt;
   yawRate = gv * tanf(steerA) / kWheelbaseM;
   // The rear tandem's centre follows its heading; the circle's centre rides ahead of it.

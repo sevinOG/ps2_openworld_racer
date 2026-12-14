@@ -1,6 +1,9 @@
 #include "racer_solid.hpp"
 #include "racer_solidkit.hpp"
 #include "racer_game.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "bench_trace.hpp"
 #include "gfx/racer_linemodel.hpp"
 #include "racer_profile.hpp"
@@ -384,6 +387,28 @@ void RacerGame::init() {
   helpHold = 0.0F;
   loader.hyd.setOilC(40.0F);
   testWax0 = wax;
+#elif defined(RACER_TEST_HILL)
+  // Test-only build: at the foot of the yard's north-east slope, full
+  // forward (racer_hilltest.hpp).
+#if RACER_TEST_HILL == 1
+  skid.place(kHillX, kHillZ, kHillYaw);
+  enterSkid();
+#elif RACER_TEST_HILL == 2
+  loader.place(kHillX, kHillZ, kHillYaw, corners[2].tire.radius);
+  enterLoader();
+  loader.hyd.setOilC(40.0F);
+#elif RACER_TEST_HILL == 3
+  dozer.place(kHillX, kHillZ, kHillYaw);
+  enterDozer();
+#elif RACER_TEST_HILL == 4
+  grader.place(kHillX, kHillZ, kHillYaw);
+  enterGrader();
+#else
+  adt.place(kHillX, kHillZ, kHillYaw, corners[2].tire.radius);
+  enterAdt();
+  adt.hyd.setOilC(40.0F);
+#endif
+  helpHold = 0.0F;
 #elif defined(RACER_TEST_SKID)
   // Test-only build: seated in the skid steer; testSkidInput() runs the script.
   // The pass runs on the dozer's flat ground; the dozer and truck move off it.

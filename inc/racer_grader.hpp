@@ -63,6 +63,7 @@ class Grader {
   // State.
   float x = 0.0F, z = 0.0F, yaw = 0.0F;  // the circle's centre
   float v = 0.0F;                        // signed ground speed
+  float slideV = 0.0F;  // sliding down the fall line (m/s, + forward): steeper than the grip holds
   float steerA = 0.0F;                   // front wheel angle (rad), + right
   float yawRate = 0.0F;
   float wheelPhase = 0.0F;

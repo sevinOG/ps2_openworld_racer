@@ -32,6 +32,7 @@ struct HydraulicsInput {
   float gradeN;      // gravity along the heading (+ pushes forward)
   float capLeakCdA = 0.0F;  // M9: leak on the lift cap lines (m^2 CdA), 0 = sound
   bool liftRestLo = false;  // M9: arms resting (bucket on the ground): cannot sink
+  float tractionMaxN = 0.0F;  // most the tires can push or brake on this ground (0 = no limit)
 };
 
 struct HydraulicsState {
@@ -40,6 +41,8 @@ struct HydraulicsState {
   float driveP = 0.0F;       // loop pressure (Pa), A minus B side
   float driveQReliefM3s = 0.0F;
   float tractionN = 0.0F;
+  float motorDisp = 1.0F;    // drive motors' stroke over their minimum (1 .. kMotorDispMax)
+  bool wheelSpin = false;    // the push is past the tires' grip
   // Work circuit.
   float workP = 0.0F;        // pump pressure (Pa)
   float liftVelMs = 0.0F;    // cylinder rod speed, + extend (raise)

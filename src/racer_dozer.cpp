@@ -71,6 +71,7 @@ void Dozer::place(float px, float pz, float pyaw) {
   yaw = pyaw;
   trackV[0] = trackV[1] = 0.0F;
   groundV = 0.0F;
+  slideV = 0.0F;
   buildPose();
   seatOnGround(-1.0F);
   buildPose();
@@ -246,7 +247,8 @@ void Dozer::drive(float dt, const DozerInput& in) {
       ti--;
     const Terrain::Span& t = col.s[ti];
     if (t.mat == Terrain::MatSnow) {
-      mu += (t.flags & 2) ? 0.45F : 0.35F;
+      // Grousers shear the snow: about 30 degrees of climb on loose snow.
+      mu += (t.flags & 2) ? 0.78F : 0.68F;
       rollK += 0.08F;
     } else if (t.mat == Terrain::MatSoil) {
       mu += (t.flags & 1) ? 0.85F : 0.90F;
@@ -299,7 +301,17 @@ void Dozer::drive(float dt, const DozerInput& in) {
   }
   float gv[2] = {trackV[0], trackV[1]};
   if (slipping) gv[0] = gv[1] = 0.0F;  // spinning in place
-  groundV = 0.5F * (gv[0] + gv[1]);
+  // Steeper than the tracks can hold: it slides down the fall line.
+  {
+    float over = fabsf(fGradeN) - fTracN;
+    if (over > 0.0F) {
+      float down = fGradeN > 0.0F ? -1.0F : 1.0F;
+      slideV = clampf(slideV + down * over / (W / kG) * dt, -2.5F, 2.5F);
+    } else {
+      slideV = approach(slideV, 0.0F, kDec * dt);
+    }
+  }
+  groundV = 0.5F * (gv[0] + gv[1]) + slideV;
   yaw += (gv[0] - gv[1]) / kGaugeM * dt;
   x += sinf(yaw) * groundV * kU * dt;
   z += cosf(yaw) * groundV * kU * dt;

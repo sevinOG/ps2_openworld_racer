@@ -677,6 +677,8 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
     // leakage on a slope.
     if (fabsf(swash) < 0.01F && fabsf(hyd.state().speedMs) < 0.3F) hi.resistN += 30000.0F;
     hi.gradeN = -massKg * kG * rF.y;  // uphill slows, downhill pushes
+    // Four driven winter tires on snow: about 29 degrees of climb.
+    hi.tractionMaxN = 0.62F * massKg * kG * sqrtf(clampf(1.0F - rF.y * rF.y, 0.0F, 1.0F));
     hi.capLeakCdA = dmg.liftCapLeakCdA();
     hi.liftRestLo = bucketGrounded;
     hyd.step(dt, hi);

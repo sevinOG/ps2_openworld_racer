@@ -3,6 +3,9 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -92,6 +95,15 @@ void RacerGame::updateInAdt(float dt) {
   in.steer = turnShape(analog(l.h));
   in.drive = (held.R2 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   in.hoist = analog(r.v);  // forward lowers the body, back hoists it
+#endif
+#ifdef RACER_TEST_HILL
+  in.drive = 1.0F;
+  {
+    char hs[96];
+    snprintf(hs, sizeof(hs), "trac=%.1fkN p=%.0fbar disp=%.2f%s", adt.hyd.state().tractionN * 1e-3F,
+             adt.hyd.state().driveP * 1e-5F, adt.hyd.state().motorDisp, adt.hyd.state().wheelSpin ? " SPIN" : "");
+    hillLog("TRUCK", adt.joint.x, adt.joint.y, adt.joint.z, adt.pitch, adt.hyd.state().speedMs, hs, dt);
+  }
 #endif
   adt.update(dt, in);
 }

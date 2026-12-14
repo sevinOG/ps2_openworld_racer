@@ -11,7 +11,8 @@ int main() {
     defined(RACER_TEST_FPCAR) || defined(RACER_TEST_EXCAV) || \
     defined(RACER_TEST_DAMAGE) || defined(RACER_TEST_DEPOT) || \
     defined(RACER_TEST_ADT) || defined(RACER_TEST_STREAM) || \
-    defined(RACER_TEST_DOZER) || defined(RACER_TEST_BACKDRAG)
+    defined(RACER_TEST_DOZER) || defined(RACER_TEST_BACKDRAG) || \
+    defined(RACER_TEST_HILL)
   // Scripted runs must not trap if the pad is missing or not a DualShock.
   options.padContinueOnAssert = true;
 #endif

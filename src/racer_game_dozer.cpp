@@ -8,6 +8,9 @@
 
 #include "racer_game.hpp"
 #include "racer_rigs.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #if defined(RACER_LOADER_TEST) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_BACKDRAG)
@@ -95,6 +98,11 @@ void RacerGame::updateInDozer(float dt) {
 #endif
 #ifdef RACER_TEST_SELFCLIP
   if (scOn) in = scDz;
+#endif
+#ifdef RACER_TEST_HILL
+  in.trackL = in.trackR = 1.0F;
+  hillLog("DOZER", dozer.x, dozer.baseY, dozer.z, dozer.pitch, dozer.groundV,
+          dozer.stalled ? "STALL" : (dozer.slipping ? (dozer.slideV < -0.01F ? "SLIP SLIDE" : "SLIP") : "-"), dt);
 #endif
   dozer.update(dt, in);
   if (dozer.relaxHeavy) ground.holdDetail();

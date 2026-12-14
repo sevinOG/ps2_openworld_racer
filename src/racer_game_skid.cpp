@@ -7,6 +7,9 @@
 
 #include "racer_game.hpp"
 #include "racer_rigs.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -102,6 +105,16 @@ void RacerGame::updateInSkid(float dt) {
 #endif
 #ifdef RACER_TEST_SELFCLIP
   if (scOn) in = scSk;
+#endif
+#ifdef RACER_TEST_HILL
+  in.trackL = in.trackR = 1.0F;
+  {
+    char hs[160];
+    snprintf(hs, sizeof(hs), "%s cut=%.1f grade=%.1f roll=%.1f res=%.1f grip=%.1f arm=%.2f gap=%.2f kN/m",
+             skid.stalled ? "STALL" : (skid.slipping ? (skid.slideV < -0.01F ? "SLIP SLIDE" : "SLIP") : "-"), skid.fCutN * 1e-3F, skid.fGradeN * 1e-3F,
+             skid.fRollN * 1e-3F, skid.fResN * 1e-3F, skid.fTracN * 1e-3F, skid.armH, skid.edgeGapM);
+    hillLog("SKID", skid.x, skid.baseY, skid.z, skid.pitch, skid.groundV, hs, dt);
+  }
 #endif
   skid.update(dt, in);
   if (skid.relaxHeavy) ground.holdDetail();
