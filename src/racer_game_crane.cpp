@@ -263,6 +263,26 @@ void RacerGame::drawCraneSolid(bool far) {
       beam(TP(-1.8F, 1.55F, r), TP(0.5F, 1.55F, r), 0.03F, k, dark);
     }
     cbox(F, -3.2F, -2.0F, 1.15F, 1.75F, -0.6F, 0.6F, 0.10F, yellow, true);
+    // burn/realism: truck front (bumper, grille, lamps, mirrors), fuel tank
+    // and tool box on the chassis.
+    {
+      const Color black(34.0F, 34.0F, 40.0F), lamp(255.0F, 250.0F, 200.0F);
+      cbox(F, 2.68F, 2.86F, 0.55F, 0.88F, -1.05F, 1.05F, 0.0F, dark);
+      quad(Body, TP(2.705F, 1.22F, -0.55F), TP(2.705F, 1.22F, 0.55F), TP(2.705F, 1.72F, 0.55F), TP(2.705F, 1.72F, -0.55F), black);
+      for (int g = 0; g < 3; g++) {
+        float u0 = 1.30F + 0.14F * static_cast<float>(g);
+        quad(Body, TP(2.712F, u0, -0.55F), TP(2.712F, u0, 0.55F), TP(2.712F, u0 + 0.04F, 0.55F), TP(2.712F, u0 + 0.04F, -0.55F), steel);
+      }
+      for (int s = -1; s <= 1; s += 2) {
+        float r = 0.80F * static_cast<float>(s);
+        quad(Body, TP(2.705F, 1.25F, r - 0.13F), TP(2.705F, 1.25F, r + 0.13F), TP(2.705F, 1.42F, r + 0.13F),
+             TP(2.705F, 1.42F, r - 0.13F), lamp);
+        beam(TP(2.2F, 2.2F, 1.0F * s), TP(2.2F, 2.2F, 1.22F * s), 0.02F, k, dark);
+        cbox(F, 2.12F, 2.22F, 1.95F, 2.45F, 1.18F * s - 0.08F, 1.18F * s + 0.08F, 0.0F, dark);  // mirror
+      }
+      prism(TP(-0.3F, 0.72F, 0.80F), TP(0.45F, 0.72F, 0.80F), 0.22F, k, 8, F.u, steel);  // fuel tank
+      cbox(F, -0.4F, 0.4F, 0.50F, 0.88F, -1.00F, -0.62F, 0.0F, dark);  // tool box
+    }
     {
       float w = 1.05F + 1.40F * D.beam;
       float jd = 0.75F * (1.0F - D.jack) + 0.05F;
@@ -282,17 +302,42 @@ void RacerGame::drawCraneSolid(bool far) {
         return TP(CraneTruck::kSlewF + along * cosf(elevA) * cs, CraneTruck::kSlewU + along * sinf(elevA),
                   along * cosf(elevA) * sn);
       };
-      prism(TP(CraneTruck::kSlewF, 1.15F, 0.0F), TP(CraneTruck::kSlewF, 1.80F, 0.0F), 0.45F, k, 12, F.f, yellowD, false,
+      prism(TP(CraneTruck::kSlewF, 1.15F, 0.0F), TP(CraneTruck::kSlewF, 1.62F, 0.0F), 0.45F, k, 12, F.f, yellowD, false,
             true);
       V3 side = unit(F.r * cs - F.f * sn);
-      prism(BP(-0.4F, D.elev), BP(CraneTruck::kBoomBaseM, D.elev), 0.24F, k, 8, side, yellow);
-      prism(BP(CraneTruck::kBoomBaseM - 0.3F, D.elev), BP(L, D.elev), 0.17F, k, 8, side, lipC);
+      // burn/realism: slewing plate with boom-foot cheeks and a ram lug;
+      // box-section telescopic boom (chamfered), boom head with sheave,
+      // box jib. Pivots as before (foot at kSlewF/kSlewU).
+      Frame Tf;
+      Tf.set(TP(CraneTruck::kSlewF, 0.0F, 0.0F), F.f * cs + F.r * sn, F.u, side, k);
+      cbox(Tf, -0.75F, 0.72F, 1.60F, 1.66F + 0.12F, -0.56F, 0.56F, 0.05F, yellow);
+      for (int s = -1; s <= 1; s += 2) {
+        const float cf[4] = {-0.55F, 0.45F, 0.15F, -0.25F};
+        const float cu[4] = {1.70F, 1.70F, 2.02F, 2.02F};
+        extrude(Tf, cf, cu, 4, s > 0 ? 0.26F : -0.33F, s > 0 ? 0.33F : -0.26F, 0.0F, yellowD, true);
+      }
+      cbox(Tf, 0.48F, 0.74F, 1.70F, 1.92F, -0.15F, 0.15F, 0.0F, yellowD);
+      float ce = cosf(D.elev), se = sinf(D.elev);
+      V3 dB = F.f * (ce * cs) + F.u * se + F.r * (ce * sn);
+      V3 uB = F.f * (-se * cs) + F.u * ce + F.r * (-se * sn);
+      Frame Bm;
+      Bm.set(BP(0.0F, D.elev), dB, uB, side, k);
+      cbox(Bm, -0.45F, CraneTruck::kBoomBaseM, -0.28F, 0.28F, -0.23F, 0.23F, 0.07F, yellow, true);
+      cbox(Bm, CraneTruck::kBoomBaseM - 0.3F, L, -0.20F, 0.20F, -0.17F, 0.17F, 0.05F, lipC);
+      cbox(Bm, L - 0.12F, L + 0.18F, -0.20F, 0.24F, -0.16F, 0.16F, 0.0F, yellowD);
+      prism(Bm.p(L + 0.12F, 0.0F, -0.10F), Bm.p(L + 0.12F, 0.0F, 0.10F), 0.20F, k, 8, dB, dark);
+      prism(Bm.p(0.0F, 0.0F, -0.34F), Bm.p(0.0F, 0.0F, 0.34F), 0.08F, k, 6, dB, steel);  // foot pin
       float rb = L * cosf(D.elev), hb = L * sinf(D.elev);
       float je = D.elev - D.jibA;
       V3 bt = BP(L, D.elev);
       V3 jt = TP(CraneTruck::kSlewF + (rb + CraneTruck::kJibM * cosf(je)) * cs,
                  CraneTruck::kSlewU + hb + CraneTruck::kJibM * sinf(je), (rb + CraneTruck::kJibM * cosf(je)) * sn);
-      prism(bt, jt, 0.09F, k, 6, side, yellow);
+      {
+        float cj = cosf(je), sj = sinf(je);
+        Frame Jb;
+        Jb.set(bt, F.f * (cj * cs) + F.u * sj + F.r * (cj * sn), F.f * (-sj * cs) + F.u * cj + F.r * (-sj * sn), side, k);
+        cbox(Jb, 0.0F, CraneTruck::kJibM, -0.12F, 0.12F, -0.10F, 0.10F, 0.0F, yellow);
+      }
       ramL(TP(CraneTruck::kSlewF + Rig::Crane::kLuffBaseAlong * cs, Rig::Crane::kLuffBaseU,
               Rig::Crane::kLuffBaseAlong * sn),
            BP(Rig::Crane::kLuffRodAlong, D.elev), 0.11F, k, Rig::Crane::kLuffBarrel, dark, chrome);

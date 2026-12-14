@@ -254,20 +254,42 @@ void RacerGame::drawLoaderSolid() {
       V3 other = v3(L.wheel[i ^ 1]);
       V3 ax = v3(ax4);
       if (dot(ax, c - other) < 0.0F) ax = ax * -1.0F;
-      wheel(c, ax, L.tireR, 0.30F, L.wheelSpin, rubber, hub);
+      wheel(c, ax, L.tireR, 0.30F, L.wheelSpin, rubber, hub, true);
+      // burn/realism: arched fenders (rear over the top, front over the top-front).
+      if (i < 2) fender(c, v3(L.rF), v3(L.rU), ax, L.tireR * 1.14F, -0.34F, 0.34F, 0.25F, 2.75F, yellowD);
+      else fender(c, v3(L.fF), v3(L.fU), ax, L.tireR * 1.14F, -0.34F, 0.34F, 0.55F, 2.35F, yellowD);
     }
     prism(v3(L.wheel[0]), v3(L.wheel[1]), 0.10F, k, 6, v3(L.rU), dark, false, false);
     prism(v3(L.wheel[2]), v3(L.wheel[3]), 0.10F, k, 6, v3(L.fU), dark, false, false);
     // Rear frame: rounded counterweight, engine hood, cab, fenders.
+    // burn/realism: rounded counterweight with grille and lamps, engine bay
+    // with a hood that slopes down to the rear, exhaust and pre-cleaner.
+    const Color redL(220.0F, 40.0F, 40.0F), black(34.0F, 34.0F, 40.0F);
     cbox(R, -1.40F, -1.05F, -0.20F, 0.70F, -0.78F, 0.78F, 0.14F, yellow, true);
-    cbox(R, -1.10F, 0.10F, 0.00F, 0.95F, -0.55F, 0.55F, 0.10F, yellow, true);
+    quad(Body, R.p(-1.405F, 0.05F, -0.45F), R.p(-1.405F, 0.05F, 0.45F), R.p(-1.405F, 0.48F, 0.45F), R.p(-1.405F, 0.48F, -0.45F), black);
+    for (int s = -1; s <= 1; s += 2) {
+      float r = 0.62F * static_cast<float>(s);
+      quad(Body, R.p(-1.405F, 0.52F, r - 0.08F), R.p(-1.405F, 0.52F, r + 0.08F), R.p(-1.405F, 0.62F, r + 0.08F),
+           R.p(-1.405F, 0.62F, r - 0.08F), redL);
+    }
+    cbox(R, -1.10F, 0.12F, 0.00F, 0.56F, -0.56F, 0.56F, 0.06F, yellow, true);
+    {
+      const float hf[5] = {-1.08F, 0.12F, 0.12F, -0.80F, -1.08F};
+      const float hu[5] = {0.54F, 0.54F, 0.98F, 0.92F, 0.80F};
+      extrude(R, hf, hu, 5, -0.50F, 0.50F, 0.06F, yellow);
+      for (int g = 0; g < 3; g++) {  // side louvres
+        float f0 = -0.85F + 0.22F * g;
+        for (int s = -1; s <= 1; s += 2)
+          quad(Body, R.p(f0, 0.66F, 0.505F * s), R.p(f0 + 0.14F, 0.66F, 0.505F * s), R.p(f0 + 0.14F, 0.82F, 0.505F * s),
+               R.p(f0, 0.82F, 0.505F * s), dark);
+      }
+    }
+    prism(R.p(-0.45F, 0.92F, 0.25F), R.p(-0.45F, 1.30F, 0.25F), 0.045F, k, 6, v3(L.rF), black, false, true);
+    prism(R.p(-0.20F, 0.94F, -0.25F), R.p(-0.20F, 1.16F, -0.25F), 0.08F, k, 8, v3(L.rF), dark, false, true);
     if (!(inLoader && firstPerson)) cabin(R, 0.10F, 1.05F, 0.30F, 2.35F, -0.62F, 0.62F, dark, glass, 1.25F);
-    cbox(R, -0.45F, 0.45F, 0.45F, 0.52F, -1.10F, -0.62F, 0.02F, yellowD);
-    cbox(R, -0.45F, 0.45F, 0.45F, 0.52F, 0.62F, 1.10F, 0.02F, yellowD);
-    // Front frame, fenders, arm towers, articulation pin.
+    // Front frame, articulation pin, ram lugs and the tilt-ram tower.
     cbox(Fr, 0.00F, 1.70F, -0.15F, 0.35F, -0.45F, 0.45F, 0.06F, yellow);
-    cbox(Fr, -0.45F, 0.45F, 0.45F, 0.52F, -1.10F, -0.50F, 0.02F, yellowD);
-    cbox(Fr, -0.45F, 0.45F, 0.45F, 0.52F, 0.50F, 1.10F, 0.02F, yellowD);
+    cbox(Fr, Rig::Loader::kTiltBaseZ - 0.10F, Rig::Loader::kTiltBaseZ + 0.10F, 0.35F, Rig::Loader::kTiltBaseY - 0.04F, -0.12F, 0.12F, 0.0F, yellow);  // tilt-ram tower under the cross tube
     const float pz = WheelLoader::kArmPivotZ, py = WheelLoader::kArmPivotY;
     for (int s = -1; s <= 1; s += 2) {
       float x = 0.48F * static_cast<float>(s);

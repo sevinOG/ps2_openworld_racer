@@ -193,7 +193,7 @@ void prism(const V3& a, const V3& b, float radM, float k, int n, const V3& axIn,
   }
 }
 
-void wheel(const V3& c, const V3& axleIn, float R, float hw, float spin, const Color& tire, const Color& hub) {
+void wheel(const V3& c, const V3& axleIn, float R, float hw, float spin, const Color& tire, const Color& hub, bool lugs) {
   const int n = gLow ? 6 : 10;
   V3 ax = unit(axleIn);
   V3 tmp = fabsf(ax.y) > 0.85F ? V3(0.0F, 0.0F, 1.0F) : V3(0.0F, 1.0F, 0.0F);
@@ -223,6 +223,23 @@ void wheel(const V3& c, const V3& axleIn, float R, float hw, float spin, const C
       V3 q[4] = {tI[i], tO[i], tO[j], tI[j]};
       V3 qn[4] = {nr[i], nr[i], nr[j], nr[j]};
       quadN(Body, q, qn, tire);
+    }
+    if (lugs && !gLow && (i & 1) == 0) {
+      // burn/realism: staggered off-road lugs, one per segment, alternating
+      // inner / outer half of the tread (top face and the two end faces).
+      bool outer = (i & 2) != 0;
+      float h0 = outer ? -0.10F * hw : -(hw - sh);
+      float h1 = outer ? hw - sh : 0.10F * hw;
+      float lr = R * 1.06F;
+      V3 a0 = nr[i] * 0.9F + nr[j] * 0.1F, a1 = nr[i] * 0.1F + nr[j] * 0.9F;
+      V3 l00 = c + a0 * R + ax * h0, l01 = c + a0 * R + ax * h1, l10 = c + a1 * R + ax * h0, l11 = c + a1 * R + ax * h1;
+      V3 u00 = c + a0 * lr + ax * h0, u01 = c + a0 * lr + ax * h1, u10 = c + a1 * lr + ax * h0, u11 = c + a1 * lr + ax * h1;
+      V3 nm = unit(a0 + a1);
+      V3 q[4] = {u00, u01, u11, u10};
+      V3 qn[4] = {nm, nm, nm, nm};
+      quadN(Body, q, qn, tire);
+      quad(Body, l00, l01, u01, u00, tire);
+      quad(Body, l10, l11, u11, u10, tire);
     }
     if (!gLow) {
       V3 q[4] = {tO[i], sO[i], sO[j], tO[j]};
@@ -555,6 +572,67 @@ void ram(const V3& base, const V3& end, float radM, float k, const Color& barrel
   V3 mid = base + (end - base) * 0.55F;
   prism(base, mid, radM, k, 8, V3(0.0F, 1.0F, 0.0F), barrel, true, false);
   prism(mid, end, radM * 0.5F, k, 6, V3(0.0F, 1.0F, 0.0F), rod, false, true);
+}
+
+void ramP(const V3& base, const V3& end, float radM, float k, float barrelM, const Color& barrel, const Color& rod,
+          const V3* pinAx) {
+  ramL(base, end, radM, k, barrelM, barrel, rod);
+  if (gLow) return;
+  V3 d = end - base;
+  float L = sqrtf(dot(d, d));
+  if (L < 1e-4F) return;
+  V3 dh = d * (1.0F / L);
+  V3 ax;
+  if (pinAx) {
+    ax = *pinAx - dh * dot(*pinAx, dh);
+  } else {
+    ax = cross(dh, V3(0.0F, 1.0F, 0.0F));
+    if (dot(ax, ax) < 1e-4F) ax = cross(dh, V3(1.0F, 0.0F, 0.0F));
+  }
+  ax = unit(ax);
+  float hl = radM * 1.15F * k;
+  prism(base - ax * hl, base + ax * hl, radM * 0.8F, k, 4, dh, barrel, true, true);
+  prism(end - ax * (hl * 0.8F), end + ax * (hl * 0.8F), radM * 0.55F, k, 4, dh, barrel, true, true);
+}
+
+void fender(const V3& c, const V3& fwd, const V3& up, const V3& side, float radW, float lat0, float lat1, float a0,
+            float a1, const Color& col) {
+  const int N = gLow ? 3 : 5;
+  Frame F;
+  F.setRaw(c, fwd, up, side);
+  float pf[5], pu[5];
+  for (int i = 0; i < N; i++) {
+    float a = a0 + (a1 - a0) * static_cast<float>(i) / static_cast<float>(N - 1);
+    pf[i] = radW * cosf(a);
+    pu[i] = radW * sinf(a);
+  }
+  openShell(F, pf, pu, N, lat0, lat1, col, col, false);
+}
+
+void sectionBeam(const Frame& F, const float* tf, const float* tu, const float* bf, const float* bu, int m, float r0,
+                 float r1, const Color& c) {
+  // burn/realism: a beam whose side outline is a top and a bottom polyline
+  // (m points each, same stations), so bent / bowed members (concave
+  // outlines) stay correct: sides are quads between the stations.
+  if (m > 8) m = 8;
+  if (m < 2) return;
+  V3 nl = F.r * -1.0F, nr = F.r;
+  for (int sd = 0; sd < 2; sd++) {
+    float rr = sd ? r1 : r0;
+    V3 n = sd ? nr : nl;
+    for (int i = 0; i + 1 < m; i++) {
+      V3 p[4] = {F.p(tf[i], tu[i], rr), F.p(tf[i + 1], tu[i + 1], rr), F.p(bf[i + 1], bu[i + 1], rr), F.p(bf[i], bu[i], rr)};
+      V3 nn[4] = {n, n, n, n};
+      quadN(Body, p, nn, c);
+    }
+  }
+  for (int i = 0; i + 1 < m; i++) {
+    quad(Body, F.p(tf[i], tu[i], r0), F.p(tf[i + 1], tu[i + 1], r0), F.p(tf[i + 1], tu[i + 1], r1), F.p(tf[i], tu[i], r1), c);
+    quad(Body, F.p(bf[i], bu[i], r0), F.p(bf[i + 1], bu[i + 1], r0), F.p(bf[i + 1], bu[i + 1], r1), F.p(bf[i], bu[i], r1), c);
+  }
+  quad(Body, F.p(tf[0], tu[0], r0), F.p(bf[0], bu[0], r0), F.p(bf[0], bu[0], r1), F.p(tf[0], tu[0], r1), c);
+  quad(Body, F.p(tf[m - 1], tu[m - 1], r0), F.p(bf[m - 1], bu[m - 1], r0), F.p(bf[m - 1], bu[m - 1], r1),
+       F.p(tf[m - 1], tu[m - 1], r1), c);
 }
 
 void ramL(const V3& base, const V3& end, float radM, float k, float barrelM, const Color& barrel, const Color& rod) {

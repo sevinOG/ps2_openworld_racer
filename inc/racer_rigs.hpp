@@ -158,7 +158,8 @@ constexpr float kCabFrontF = 0.70F, kCabTopU = 2.05F;
 
 // Dozer, machine frame: hood top -> blade back.
 namespace Dozer {
-constexpr float kLiftBaseF = 1.30F, kLiftBaseU = 1.50F, kLiftBaseR = 0.55F;
+// burn/realism: base on lugs outside the remodelled hood (half width 0.70).
+constexpr float kLiftBaseF = 1.30F, kLiftBaseU = 1.50F, kLiftBaseR = 0.80F;
 constexpr float kLiftRodF = -0.30F, kLiftRodU = 1.00F, kLiftRodR = 0.90F;  // blade frame
 constexpr float kLiftBarrel = 0.96F;  // 1.01 .. 1.46
 }  // namespace Dozer

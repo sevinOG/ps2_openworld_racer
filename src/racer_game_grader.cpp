@@ -206,9 +206,36 @@ void RacerGame::drawGraderSolid(bool far) {
       cbox(F, -4.25F, -2.55F, wr - 0.12F, wr + 0.12F, rc - 0.42F * s - 0.08F, rc - 0.42F * s + 0.08F, 0.04F, dark);  // tandem
     }
     prism(TP(Grader::kFrontF, wr, -1.0F), TP(Grader::kFrontF, wr, 1.0F), 0.08F, k, 6, F.u, dark, false, false);
-    cbox(F, -1.0F, 4.2F, 1.15F, 1.45F, -0.30F, 0.30F, 0.08F, yellow);
-    cbox(F, -5.4F, -3.0F, 0.85F, 2.35F, -1.0F, 1.0F, 0.16F, yellow, true);
-    if (!(inGrader && firstPerson)) cabin(F, -2.95F, -1.15F, 1.45F, 3.35F, -1.0F, 1.0F, dark, glass, 2.1F);
+    // burn/realism: arched gooseneck main frame, front push plate, rear
+    // engine with a hood sloping to the back, grille, lamps, rear block,
+    // blade lift rams from the frame saddle to the circle.
+    const Color black(34.0F, 34.0F, 40.0F), redL(220.0F, 40.0F, 40.0F);
+    {
+      const float tf[6] = {-1.0F, 0.8F, 2.0F, 3.0F, 3.9F, 4.25F};
+      const float tu[6] = {1.50F, 1.55F, 1.85F, 1.95F, 1.75F, 1.40F};
+      const float bf[6] = {-1.0F, 0.4F, 1.6F, 2.8F, 3.6F, 4.25F};
+      const float bu[6] = {1.15F, 1.15F, 1.35F, 1.45F, 1.18F, 1.05F};
+      sectionBeam(F, tf, tu, bf, bu, 6, -0.28F, 0.28F, yellow);
+    }
+    cbox(F, 4.20F, 4.36F, 0.60F, 1.38F, -0.85F, 0.85F, 0.0F, yellowD);
+    cbox(F, -5.4F, -3.0F, 0.85F, 1.72F, -1.0F, 1.0F, 0.10F, yellow, true);
+    {
+      const float hf[5] = {-5.35F, -3.0F, -3.0F, -5.0F, -5.35F};
+      const float hu[5] = {1.70F, 1.70F, 2.35F, 2.22F, 2.02F};
+      extrude(F, hf, hu, 5, -0.90F, 0.90F, 0.08F, yellow);
+    }
+    quad(Body, TP(-5.405F, 1.00F, -0.60F), TP(-5.405F, 1.00F, 0.60F), TP(-5.405F, 1.62F, 0.60F), TP(-5.405F, 1.62F, -0.60F), black);
+    for (int s = -1; s <= 1; s += 2) {
+      float r = 0.82F * static_cast<float>(s);
+      quad(Body, TP(-5.405F, 1.30F, r - 0.08F), TP(-5.405F, 1.30F, r + 0.08F), TP(-5.405F, 1.42F, r + 0.08F),
+           TP(-5.405F, 1.42F, r - 0.08F), redL);
+    }
+    cbox(F, -5.65F, -5.38F, 0.55F, 1.00F, -0.95F, 0.95F, 0.0F, dark);
+    prism(TP(-3.5F, 2.25F, 0.55F), TP(-3.5F, 2.80F, 0.55F), 0.05F, k, 6, F.f, black, false, true);
+    cbox(F, 0.72F, 1.08F, 1.15F, 1.66F, -0.46F, 0.46F, 0.0F, yellowD);  // lift saddle
+    for (int s = -1; s <= 1; s += 2)
+      ramP(TP(0.90F, 1.56F, 0.46F * s), TP(0.45F, 0.99F, 0.72F * s), 0.065F, k, 0.45F, dark, steel, &F.f);
+    if (!(inGrader && firstPerson)) cabin(F, -2.95F, -1.15F, 1.45F, 3.35F, -1.0F, 1.0F, dark, glass, 1.80F);
     prism(TP(Grader::kFrontF, wr, 0.0F), TP(3.6F, 1.30F, 0.0F), 0.13F, k, 6, F.r, yellow);
     const float cu = 0.95F;
     prism(TP(3.6F, 1.25F, 0.0F), TP(0.0F, cu + 0.05F, 0.0F), 0.08F, k, 6, F.r, yellowD);

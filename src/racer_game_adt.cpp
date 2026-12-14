@@ -167,7 +167,8 @@ void RacerGame::drawAdtSolid() {
       V3 c = v3(T.wheel[i]);
       V3 ax = v3(i < 2 ? T.cR : T.bR);
       if (dot(ax, c - v3(T.wheel[i ^ 1])) < 0.0F) ax = ax * -1.0F;
-      wheel(c, ax, T.tireR, 0.28F, T.wheelSpin, rubber, hub);
+      wheel(c, ax, T.tireR, 0.28F, T.wheelSpin, rubber, hub, true);
+      if (i < 2) fender(c, v3(T.cF), v3(T.cU), ax, T.tireR * 1.15F, -0.32F, 0.32F, 0.35F, 2.60F, yellowD);
     }
     prism(v3(T.wheel[0]), v3(T.wheel[1]), 0.09F, 1.0F, 6, v3(T.cU), dark, false, false);
     prism(v3(T.wheel[2]), v3(T.wheel[3]), 0.09F, 1.0F, 6, v3(T.bU), dark, false, false);
@@ -175,14 +176,50 @@ void RacerGame::drawAdtSolid() {
     prism(v3(T.joint), v3(T.bodyAxle), 0.07F, 1.0F, 6, v3(T.bU), steel);
     prism(v3(T.joint) + v3(T.cU) * -0.2F, v3(T.joint) + v3(T.cU) * 0.6F, 0.08F, 1.0F, 6, v3(T.cF), steel);
     cbox(C, 0.15F, 1.85F, 0.15F, 0.55F, -0.70F, 0.70F, 0.10F, yellow, true);
+    {
+      // burn/realism: grille, lamps, bumper, exhaust stack on the tractor unit.
+      const Color black(34.0F, 34.0F, 40.0F), lamp(255.0F, 250.0F, 200.0F);
+      quad(Body, C.p(1.855F, 0.22F, -0.42F), C.p(1.855F, 0.22F, 0.42F), C.p(1.855F, 0.50F, 0.42F), C.p(1.855F, 0.50F, -0.42F), black);
+      for (int g = 0; g < 3; g++) {
+        float u0 = 0.27F + 0.08F * static_cast<float>(g);
+        quad(Body, C.p(1.862F, u0, -0.42F), C.p(1.862F, u0, 0.42F), C.p(1.862F, u0 + 0.025F, 0.42F), C.p(1.862F, u0 + 0.025F, -0.42F), dark);
+      }
+      for (int s = -1; s <= 1; s += 2) {
+        float r = 0.56F * static_cast<float>(s);
+        quad(Body, C.p(1.856F, 0.40F, r - 0.07F), C.p(1.856F, 0.40F, r + 0.07F), C.p(1.856F, 0.49F, r + 0.07F),
+             C.p(1.856F, 0.49F, r - 0.07F), lamp);
+      }
+      cbox(C, 1.85F, 1.97F, 0.10F, 0.24F, -0.72F, 0.72F, 0.0F, dark);
+      prism(C.p(0.85F, 0.50F, -0.70F), C.p(0.85F, 1.38F, -0.70F), 0.04F, 1.0F, 6, v3(T.cF), black, false, true);
+    }
     if (!(inAdt && firstPerson)) cabin(C, 0.70F, 1.55F, 0.55F, 1.25F, -0.62F, 0.62F, yellow, glass, 0.80F);
     // Dump body: a tub (floor, two sides, head board), tail open.
     const float t0 = DumpTruck::kTailZ, h0 = DumpTruck::kHeadZ, fy = DumpTruck::kFloorY;
     const float hb = DumpTruck::kBodyH, hw = DumpTruck::kBodyHalfW, w = 0.06F;
-    cbox(Bd, t0, h0, fy - w, fy, -hw, hw, 0.02F, bedC);
-    cbox(Bd, t0, h0, fy, fy + hb, -hw, -hw + w, 0.025F, bedC, true);
-    cbox(Bd, t0, h0, fy, fy + hb, hw - w, hw, 0.025F, bedC, true);
+    // burn/realism: tub with flared side walls (one swept section), top
+    // rails, outside ribs, a ski-slope tail lip, head board with canopy.
+    {
+      Frame Tb;
+      Tb.set(Bd.o, Bd.r, Bd.u, Bd.f, 1.0F);
+      const float sf[4] = {-hw - 0.08F, -hw + 0.10F, hw - 0.10F, hw + 0.08F};
+      const float su[4] = {fy + hb, fy - w, fy - w, fy + hb};
+      openShell(Tb, sf, su, 4, t0, h0, bedC, bedC, false);
+      for (int s = -1; s <= 1; s += 2) {
+        float x = static_cast<float>(s);
+        cbox(Bd, t0, h0, fy + hb - 0.07F, fy + hb + 0.02F, s > 0 ? hw + 0.02F : -hw - 0.14F, s > 0 ? hw + 0.14F : -hw - 0.02F,
+             0.02F, bedC);
+        for (int r = 0; r < 3; r++) {
+          float z = t0 + 0.55F + (h0 - t0 - 1.1F) * 0.5F * static_cast<float>(r);
+          V3 p0 = Bd.p(z - 0.05F, fy + hb - 0.07F, x * (hw + 0.09F)), p1 = Bd.p(z + 0.05F, fy + hb - 0.07F, x * (hw + 0.09F));
+          V3 p2 = Bd.p(z + 0.05F, fy + 0.05F, x * (hw - 0.05F)), p3 = Bd.p(z - 0.05F, fy + 0.05F, x * (hw - 0.05F));
+          quad(Body, p0, p1, p2, p3, bedC);
+        }
+      }
+      quad(Body, Bd.p(t0, fy - w, -hw + 0.10F), Bd.p(t0, fy - w, hw - 0.10F), Bd.p(t0 - 0.30F, fy + 0.20F, hw - 0.02F),
+           Bd.p(t0 - 0.30F, fy + 0.20F, -hw + 0.02F), bedC);
+    }
     cbox(Bd, h0 - w, h0 + 0.10F, fy, fy + hb + 0.25F, -hw, hw, 0.04F, bedC);
+    cbox(Bd, h0 - 0.05F, h0 + 0.45F, fy + hb + 0.15F, fy + hb + 0.25F, -hw + 0.05F, hw - 0.05F, 0.0F, bedC);
     cbox(Bd, t0 + 0.4F, h0 - 0.3F, fy - 0.30F, fy - w, -0.30F, 0.30F, 0.04F, dark);  // sub-frame
     if (T.loadG > 0) {
       float t = T.fill();
@@ -194,7 +231,12 @@ void RacerGame::drawAdtSolid() {
       quad(Body, Bd.p(t0 + 0.08F, y, -hw + 0.08F), Bd.p(t0 + 0.08F, y, hw - 0.08F), Bd.p(t0 + 0.08F, fy, hw - 0.08F),
            Bd.p(t0 + 0.08F, fy, -hw + 0.08F), fillC);
     }
-    ram(v3(T.joint) + v3(T.bU) * 0.15F, Bd.p(h0, fy, 0.0F), 0.08F, 1.0F, dark, steel);
+    // Twin hoist rams: rear frame lugs to lugs under the tub floor.
+    for (int s = -1; s <= 1; s += 2) {
+      V3 base = v3(T.joint) + (v3(T.bodyAxle) - v3(T.joint)) * 0.12F + v3(T.bU) * 0.12F + v3(T.bR) * (0.42F * s);
+      ramP(base, Bd.p(h0 - 0.75F, fy - w - 0.04F, 0.42F * s), 0.07F, 1.0F, 0.50F, dark, steel);
+      cbox(Bd, h0 - 0.85F, h0 - 0.65F, fy - w - 0.10F, fy - w, 0.42F * s - 0.08F, 0.42F * s + 0.08F, 0.0F, dark);
+    }
     cacheEnd(kCacheAdt);
   }
   setLowDetail(false);
