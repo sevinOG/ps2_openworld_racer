@@ -73,6 +73,8 @@ void setActiveSlot(int slot);
 // vanished). tanX / tanY: the cut frustum's half-width per unit depth.
 void setNearClip(bool on, const Tyra::Vec4& eye, const Tyra::Vec4& look, float tanX, float tanY);
 int lastNearClipped();  // triangles cut last frame
+// Triangles saved in a slot's last build (all batches, shadow included).
+int slotTris(int slot);
 struct Key {
   float v[64];
   int n = 0;
