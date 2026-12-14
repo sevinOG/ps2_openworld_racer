@@ -1,5 +1,7 @@
 #include "racer_excavator.hpp"
 
+#include "racer_rigs.hpp"
+
 #include <math.h>
 
 #include "racer_hydraulics.hpp"
@@ -479,13 +481,66 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
   float open = clampf((oilC - kThermoOpenC) * 0.1F, 0.0F, 1.0F);
   oilC += (heat - (kTankWK + kCoolerWK * open) * (oilC - ambientC)) / kOilHeatJK * dt;
 
-  q1 = clampf(q1 + qRate[0] * dt, kQ1Min, kQ1Max);
-  q2 = clampf(q2 + qRate[1] * dt, kQ2Min, kQ2Max);
-  q3 = clampf(q3 + qRate[2] * dt, kQ3Min, kQ3Max);
+  {
+    // Selfclip: the stick and bucket slow and stop short of the house, cab
+    // and undercarriage instead of passing through them.
+    float qs[3] = {q1, q2, q3};
+    const float qn[3] = {clampf(q1 + qRate[0] * dt, kQ1Min, kQ1Max), clampf(q2 + qRate[1] * dt, kQ2Min, kQ2Max),
+                         clampf(q3 + qRate[2] * dt, kQ3Min, kQ3Max)};
+    bodyHeld = Clear::guardStep<3>(qs, qn, [this](const float* q) { return bodyClearance(q[0], q[1], q[2]); });
+    if (bodyHeld && dt > 0.0F) {
+      const float was[3] = {q1, q2, q3};
+      for (int j = 0; j < 3; j++) {
+        if (qs[j] != qn[j]) qRate[j] = (qs[j] - was[j]) / dt;
+      }
+    }
+    q1 = qs[0];
+    q2 = qs[1];
+    q3 = qs[2];
+  }
   const float qAfter[3] = {q1, q2, q3};
   for (int j = 0; j < 3; j++) {
     if ((qAfter[j] <= qMin[j] && qRate[j] < 0.0F) || (qAfter[j] >= qMax[j] && qRate[j] > 0.0F)) qRate[j] = 0.0F;
   }
+}
+
+float Excavator::bodyClearance(float a1, float a2r, float a3r) const {
+  using namespace Rig::Excav;
+  float r1, y1, r2, y2, rt, yt;
+  jointsRY(a1, a2r, a3r, &r1, &y1, &r2, &y2, &rt, &yt);
+  // Body: everything from the deck front back, up to the cab roof (the
+  // bucket's width overlaps the cab), and the undercarriage at any swing.
+  auto sd = [](float r, float y) {
+    float a = r - kHouseFrontR;
+    if (y - kCabTopY > a) a = y - kCabTopY;
+    float b = r - kUnderR;
+    if (y - kUnderTopY > b) b = y - kUnderTopY;
+    return a < b ? a : b;
+  };
+  float c = 9.0F;
+  // Bucket profile corners and edge midpoints.
+  float a3 = a1 + a2r + a3r;
+  float cs = cosf(a3), sn = sinf(a3);
+  for (int i = 0; i < kProfileN; i++) {
+    const float* p = kProfile[i];
+    const float* q = kProfile[(i + 1) % kProfileN];
+    float u = p[0], v = p[1];
+    float d = sd(r2 + u * cs - v * sn, y2 + u * sn + v * cs);
+    if (d < c) c = d;
+    u = 0.5F * (p[0] + q[0]);
+    v = 0.5F * (p[1] + q[1]);
+    d = sd(r2 + u * cs - v * sn, y2 + u * sn + v * cs);
+    if (d < c) c = d;
+  }
+  // Stick from its heel to the bucket pin.
+  float a2 = a1 + a2r;
+  float hr = r1 - kStickHeelM * cosf(a2), hy = y1 - kStickHeelM * sinf(a2);
+  for (int k = 0; k < 4; k++) {
+    float t = 0.25F * static_cast<float>(k);
+    float d = sd(hr + (r2 - hr) * t, hy + (y2 - hy) * t);
+    if (d < c) c = d;
+  }
+  return c;
 }
 
 float Excavator::holdCapacityM3() const {

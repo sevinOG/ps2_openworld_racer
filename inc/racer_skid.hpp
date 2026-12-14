@@ -34,7 +34,8 @@ class SkidSteer {
   static constexpr float kMassKg = 3600.0F;
   static constexpr float kBucketKg = 280.0F;
   static constexpr float kBladeKg = 360.0F;
-  static constexpr float kPivotF0 = 0.95F;     // lift pivot ahead of the frame centre (arms down)
+  static constexpr float kPivotF0 = 1.12F;     // lift pivot ahead of the frame centre (arms down; selfclip:
+                                               // 0.95 put the bucket's back plate inside the track fronts)
   static constexpr float kPivotFRise = 0.50F;  // it swings forward as the arms rise (vertical lift)
   static constexpr float kArmMaxM = 3.10F;     // pivot height at full lift
   static constexpr float kArmMinM = -0.30F;    // arms down: the edge digs 0.3 m under the track bottom
@@ -62,6 +63,10 @@ class SkidSteer {
   float edgeUpM() const;               // edge height above the track bottom (m)
   Tyra::Vec4 edgePoint(float lat) const;  // lat metres along the edge line, world
   float fill() const { return loadM3 / capM3(); }
+  // Selfclip: how far (m) the bucket stays off the tracks, body and cab with
+  // the arms at armM and the bucket at curlA; negative inside.
+  float bucketClearance(float armM, float curlA) const;
+  bool bodyHeld = false;  // lift or curl was slowed or held off the machine's own body
   float loadKg() const { return static_cast<float>(loadG[0] + loadG[1] + loadG[2]) * 0.001F; }
   static constexpr int kSwapResidueG = 20000;  // a scrape this small is set down by a swap
   int loadTotalG() const { return loadG[0] + loadG[1] + loadG[2]; }

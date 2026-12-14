@@ -80,6 +80,9 @@ class Excavator {
   // M15: what the bucket holds at its present tilt (m3): heaped with the
   // mouth up, less as it tips toward vertical, nothing once it faces down.
   float holdCapacityM3() const;
+  // Selfclip: how far (m) the stick and bucket stay off the house, cab and
+  // undercarriage at joint angles (a1, a2r, a3r); negative inside.
+  float bodyClearance(float a1, float a2r, float a3r) const;
 
   // State.
   float x = 0.0F, z = 0.0F;   // undercarriage centre (world units)
@@ -99,6 +102,7 @@ class Excavator {
   float cutHoldT = 0.0F;   // just cut: the face holds the load in the bucket
   float powerW = 0.0F;     // hydraulic power the moving cylinders draw
   bool powerLimited = false;
+  bool bodyHeld = false;   // a joint was slowed or held off the machine's own body
   int spilledThisFrameG = 0;
   long long spilledTotalG = 0;
   float q1 = 0.3F, q2 = -2.2F, q3 = -1.6F;

@@ -1,5 +1,7 @@
 #include "racer_skid.hpp"
 
+#include "racer_rigs.hpp"
+
 #include <math.h>
 
 #include "racer_terrain.hpp"
@@ -84,6 +86,32 @@ Vec4 SkidSteer::trackPoint(float f, float u, float r) const {
 float SkidSteer::edgeF() const {
   float pf = kPivotF0 + kPivotFRise * sinf(3.14159265F * clampf(armH / kArmMaxM, 0.0F, 1.0F));
   return attach == Bucket ? pf + kLipReachM * cosf(curl) : pf + kBladeReachM;
+}
+
+float SkidSteer::bucketClearance(float armM, float curlA) const {
+  using namespace Rig::Skid;
+  // Bucket side profile (pivot frame: u along the floor, w up), as drawn.
+  static const float kU[5] = {0.85F, 0.12F, -0.05F, -0.05F, 0.30F};
+  static const float kW[5] = {0.0F, -0.03F, 0.10F, 0.58F, 0.66F};
+  float pf = kPivotF0 + kPivotFRise * sinf(3.14159265F * clampf(armM / kArmMaxM, 0.0F, 1.0F));
+  float cs = cosf(curlA), sn = sinf(curlA);
+  float c = 9.0F;
+  for (int i = 0; i < 10; i++) {
+    int a = i >> 1, b = (a + 1) % 5;
+    float u = (i & 1) ? 0.5F * (kU[a] + kU[b]) : kU[a];
+    float w = (i & 1) ? 0.5F * (kW[a] + kW[b]) : kW[a];
+    float f = pf + u * cs - w * sn, h = armM + u * sn + w * cs;
+    // Tracks (a stadium: rounded ends), body, cab; all span the bucket's width.
+    float d = Clear::box2(f, h, -kTrackEndF, kTrackEndF, 0.0F, kTrackTopU);
+    float e = Clear::disc2(f, h, kTrackEndF, kTrackEndM, kTrackEndM);
+    if (e < d) d = e;
+    e = Clear::box2(f, h, -1.0F, kBodyFrontF, kBodyLoU, kBodyTopU);
+    if (e < d) d = e;
+    e = Clear::box2(f, h, -1.0F, kCabFrontF, kBodyTopU, kCabTopU);
+    if (e < d) d = e;
+    if (d < c) c = d;
+  }
+  return c;
 }
 
 float SkidSteer::edgeUpM() const { return attach == Bucket ? armH + kLipReachM * sinf(curl) : armH; }
@@ -232,8 +260,21 @@ void SkidSteer::drive(float dt, const SkidInput& in) {
   float demand = fabsf(lift) * kLiftLmin + fabsf(tilt) * kCurlLmin + fabsf(aux) * kAuxLmin;
   flowShare = demand > kAuxPumpLmin ? kAuxPumpLmin / demand : 1.0F;
   auxFlowLmin = demand < kAuxPumpLmin ? demand : kAuxPumpLmin;
-  armH = clampf(armH + lift * kLiftRate * flowShare * dt, kArmMinM, kArmMaxM);
-  if (attach == Bucket) curl = clampf(curl + tilt * kCurlRate * flowShare * dt, kCurlMin, kCurlMax);
+  {
+    float qs[2] = {armH, curl};
+    const float qn[2] = {clampf(armH + lift * kLiftRate * flowShare * dt, kArmMinM, kArmMaxM),
+                         attach == Bucket ? clampf(curl + tilt * kCurlRate * flowShare * dt, kCurlMin, kCurlMax) : curl};
+    if (attach == Bucket) {
+      // Selfclip: a racked-back bucket slows and stops short of the track
+      // fronts, body and cab instead of passing into them.
+      bodyHeld = Clear::guardStep<2>(qs, qn, [this](const float* q) { return bucketClearance(q[0], q[1]); });
+    } else {
+      bodyHeld = false;
+      qs[0] = qn[0];
+    }
+    armH = qs[0];
+    curl = qs[1];
+  }
   angle = clampf(angle + aux * kAngleRate * flowShare * dt, -kAngleMax, kAngleMax);
 
   float cmd[2] = {clampf(in.trackL, -1.0F, 1.0F), clampf(in.trackR, -1.0F, 1.0F)};

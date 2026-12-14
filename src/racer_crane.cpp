@@ -1,5 +1,7 @@
 #include "racer_crane.hpp"
 
+#include "racer_rigs.hpp"
+
 #include <math.h>
 
 #include "racer_terrain.hpp"
@@ -79,6 +81,38 @@ Vec4 CraneTruck::hookPoint() const {
   float h2 = rope * rope - swingX * swingX - swingZ * swingZ;
   float drop = sqrtf(h2 > 0.04F ? h2 : 0.04F);
   return Vec4(t.x + swingX * kU, t.y - drop * kU, t.z + swingZ * kU);
+}
+
+float CraneTruck::bodyClearance(float slewA, float elevA, float extA, float jibAng) const {
+  using namespace Rig::Crane;
+  const float cs = cosf(slewA), sn = sinf(slewA);
+  auto sd = [&](float along, float up, float rad) {
+    // Truck frame of a point 'along' the slewed azimuth and 'up' above the
+    // slew axis's foot.
+    float f = kSlewF + along * cs, r = along * sn, u = kSlewU + up;
+    float d = Clear::box3(f, u, r, kCabF0, kCabF1, kCabU0, kCabU1, -kCabHalfW, kCabHalfW);
+    float e = Clear::box3(f, u, r, kDeckF0, kDeckF1, -9.0F, kDeckU1, -kDeckHalfW, kDeckHalfW);
+    return (d < e ? d : e) - rad;
+  };
+  const float L = kBoomBaseM + extA * kBoomExtM;
+  const float ce = cosf(elevA), se = sinf(elevA);
+  float c = 9.0F;
+  // Boom from clear of the slew house to the tip (base section, then fly).
+  for (float a = 1.2F; a < L + 0.01F; a += 0.6F) {
+    float d = sd(a * ce, a * se, a < kBoomBaseM ? kBoomRadM : kFlyRadM);
+    if (d < c) c = d;
+  }
+  float d = sd(L * ce, L * se, kFlyRadM);
+  if (d < c) c = d;
+  // Jib.
+  const float je = elevA - jibAng;
+  const float cj = cosf(je), sj = sinf(je);
+  for (int k = 1; k <= 3; k++) {
+    float b = kJibM * static_cast<float>(k) / 3.0F;
+    d = sd(L * ce + b * cj, L * se + b * sj, kJibRadM);
+    if (d < c) c = d;
+  }
+  return c;
 }
 
 float CraneTruck::marginFor(float slewA, float elevA, float extA, float jibAng, float loadKg) const {
@@ -218,6 +252,16 @@ void CraneTruck::crane(float dt, const CraneInput& in) {
   if (nj != jibA) {
     m = marginFor(ts, te, tx, nj, hookLoadKg);
     if (m >= kMinMarginM || m >= marginFor(ts, te, tx, tj, hookLoadKg)) tj = nj; else any = true;
+  }
+  {
+    // Selfclip: the boom and jib slow and stop short of the cab and deck.
+    float qs[4] = {slew, elev, ext, jibA};
+    const float qn[4] = {ts, te, tx, tj};
+    bodyHeld = Clear::guardStep<4>(qs, qn, [this](const float* q) { return bodyClearance(q[0], q[1], q[2], q[3]); });
+    ts = qs[0];
+    te = qs[1];
+    tx = qs[2];
+    tj = qs[3];
   }
   slew = ts;
   elev = te;

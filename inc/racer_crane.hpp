@@ -55,6 +55,10 @@ class CraneTruck {
   // Centre-of-gravity margin to the nearest outrigger edge (m, + inside), with a hook load of loadKg.
   float marginFor(float slewA, float elev, float ext, float jibA, float loadKg) const;
   float margin() const { return marginFor(slew, elev, ext, jibA, hookLoadKg); }
+  // Selfclip: how far (m) the boom and jib stay off the carrier's cab and
+  // deck at (slewA, elevA, extA, jibAng); negative inside.
+  float bodyClearance(float slewA, float elevA, float extA, float jibAng) const;
+  bool bodyHeld = false;  // a boom or jib motion was slowed or held off the carrier
 
   // State.
   float x = 0.0F, z = 0.0F, yaw = 0.0F;  // origin (mid-wheelbase), world
