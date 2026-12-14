@@ -253,7 +253,7 @@ void Grader::drive(float dt, const GraderInput& in) {
     if (t.mat == Terrain::MatSnow) {
       // Winter tires on snow (as the loader and the truck).
       mu += (t.flags & 2) ? 0.66F : 0.60F;
-      rollK += 0.10F;
+      rollK += 0.06F;
     } else if (t.mat == Terrain::MatSoil) {
       mu += (t.flags & 1) ? 0.70F : 0.75F;
       rollK += 0.04F;
@@ -268,7 +268,8 @@ void Grader::drive(float dt, const GraderInput& in) {
   mu *= 0.5F;
   rollK *= 0.5F;
   float cp = cosf(pitch);
-  fTracN = mu * W * cp * 0.70F;  // the tandem carries 70 % of the weight
+  // All-wheel drive (front wheel motors assist the tandem): every tire pulls.
+  fTracN = mu * W * cp;
   fRollN = rollK * W * cp;
   fGradeN = W * sinf(pitch);
   float fwd = cmd > 0.02F ? 1.0F : (cmd < -0.02F ? -1.0F : 0.0F);
@@ -297,7 +298,7 @@ void Grader::drive(float dt, const GraderInput& in) {
   // Steeper than the brakes on all six wheels hold: it slides down the
   // fall line of its heading.
   {
-    float over = fabsf(fGradeN) - fTracN / 0.70F;
+    float over = fabsf(fGradeN) - fTracN;
     if (over > 0.0F) {
       float down = fGradeN > 0.0F ? -1.0F : 1.0F;
       slideV = clampf(slideV + down * over / (W / kG) * dt, -2.5F, 2.5F);
