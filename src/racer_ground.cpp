@@ -106,6 +106,267 @@ inline unsigned int cyc() {
 }
 inline int floorDiv2(int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); }
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Terrain edits at coarse distance. The ring and outer corners used the
+// generator only, so a trench, pile or slump vanished once its chunk left
+// the fine patches (~14 units). A ring corner now samples the live columns
+// when all four chunks around it are stored, and the result is kept in a
+// world-anchored table of edited corners, so it survives the chunk being
+// evicted from the pool (evicted edits are packed and cannot be read).
+// Corners not in the table are the generator, as before.
+constexpr int kEditCornerSlots = 2048;  // power of two
+struct EditCorner {
+  int cx, cz;
+  float h;
+  Color c;
+};
+EditCorner editCorners[kEditCornerSlots];
+int editCornerN = 0;
+// Stored chunk versions seen last time, to find chunks edited since.
+struct SeenChunk {
+  int cx, cz;
+  unsigned int ver;
+};
+constexpr int kSeenChunks = 128;
+SeenChunk seenChunks[kSeenChunks];
+int seenN = 0;
+bool editCornersReady = false;
+// Ring corners (and the quads / fine seams / outer corners using them)
+// whose edited sample changed since the last refresh.
+constexpr int kChangedMax = 512;
+int changedX[kChangedMax], changedZ[kChangedMax];
+int changedN = 0;
+bool changedAll = false;
+
+unsigned cornerHash(int cx, int cz) {
+  unsigned h = static_cast<unsigned>(cx) * 73856093u ^ static_cast<unsigned>(cz) * 19349663u;
+  h ^= h >> 15;
+  return h & (kEditCornerSlots - 1);
+}
+EditCorner* findEditCorner(int cx, int cz) {
+  unsigned i = cornerHash(cx, cz);
+  for (int n = 0; n < kEditCornerSlots; n++, i = (i + 1) & (kEditCornerSlots - 1)) {
+    EditCorner& e = editCorners[i];
+    if (e.cx == 0x7fffffff) return nullptr;
+    if (e.cx == cx && e.cz == cz) return &e;
+  }
+  return nullptr;
+}
+void putEditCorner(int cx, int cz, float h, const Color& c) {
+  unsigned i = cornerHash(cx, cz);
+  for (int n = 0; n < kEditCornerSlots; n++, i = (i + 1) & (kEditCornerSlots - 1)) {
+    EditCorner& e = editCorners[i];
+    if (e.cx == 0x7fffffff || (e.cx == cx && e.cz == cz)) {
+      if (e.cx == 0x7fffffff) editCornerN++;
+      e.cx = cx;
+      e.cz = cz;
+      e.h = h;
+      e.c = c;
+      return;
+    }
+  }
+}
+// Drop an entry (back-shift the following entries of its probe run).
+void dropEditCorner(int cx, int cz) {
+  EditCorner* f = findEditCorner(cx, cz);
+  if (!f) return;
+  unsigned mask = kEditCornerSlots - 1;
+  unsigned i = static_cast<unsigned>(f - editCorners);
+  unsigned j = i;
+  for (;;) {
+    j = (j + 1) & mask;
+    if (editCorners[j].cx == 0x7fffffff) break;
+    unsigned k = cornerHash(editCorners[j].cx, editCorners[j].cz);
+    bool movable = (i <= j) ? (k <= i || k > j) : (k <= i && k > j);
+    if (movable) {
+      editCorners[i] = editCorners[j];
+      i = j;
+    }
+  }
+  editCorners[i].cx = 0x7fffffff;
+  editCornerN--;
+}
+
+// Edited chunk interiors. Chunk-corner samples alone miss a trench or pile
+// that lies inside a chunk, and a coarse quad has one colour per corner, so
+// the brown floor of a cut faded out. Each edited chunk keeps a 5x5 grid
+// (one vertex every 8 cells, 0.98 units): heights and lit material colours
+// sampled from the live columns while the chunk is stored, kept after it is
+// evicted. A coarse ring quad of an edited chunk, and an outer quad (2x2
+// chunks) that holds one, is drawn from these grids instead of its flat
+// quad. Grid points on a chunk edge shared with a quad that is not drawn
+// from a grid are put on that quad's straight edge, so no T-junction crack
+// opens; edges between two grid quads use the same samples on both sides.
+float editCellTop(int ix, int iz, const Terrain::Column** col);
+constexpr int kEditChunkSlots = 512;  // power of two
+constexpr int kGrid = 4;              // subdivisions per chunk side
+struct EditChunk {
+  int cx, cz;
+  float h[3][3];   // interior points [j-1][i-1]
+  Color c[3][3];
+  float eh[4][3];  // edge points: 0 z- edge, 1 z+ edge, 2 x- edge, 3 x+ edge
+  Color ec[4][3];
+};
+EditChunk editChunks[kEditChunkSlots];
+int editChunkN = 0;
+bool editChunksReady = false;
+bool editSetChanged = false;  // a chunk became edited or stopped being edited
+int editChunksDrawn = 0;
+// Grid vertices of the edited-chunk mesh, kept per chunk so a rebuild
+// (focus moved, a patch came or went) recomputes only chunks whose inputs
+// changed. Key: chunk, lod and which neighbours show an edited profile.
+// Edits and corner changes drop the entries around them (box below).
+constexpr int kGridCache = 256;  // power of two; 4-way (slot..slot+3)
+struct GridCacheEntry {
+  int cx, cz;
+  unsigned key;  // lod | neighbour bits << 1; 0xffffffff = empty
+  bool stale;    // inputs changed: recomputed when the per-build budget allows
+  float y[5][5];
+  Color c[5][5];
+};
+GridCacheEntry gridCache[kGridCache];
+bool gridCacheReady = false;
+int invX0 = 0x7fffffff, invX1 = -0x7fffffff, invZ0 = 0x7fffffff, invZ1 = -0x7fffffff;
+bool invAll = false;
+// Stale grids recomputed per mesh build; the rest wait (showing the
+// previous sample) for the next build, so one edit burst cannot stack up.
+constexpr int kStaleBudget = 6;
+int staleLeft = 0;
+bool staleWaiting = false;
+void noteInv(int cx, int cz) {
+  if (cx < invX0) invX0 = cx;
+  if (cx > invX1) invX1 = cx;
+  if (cz < invZ0) invZ0 = cz;
+  if (cz > invZ1) invZ1 = cz;
+}
+unsigned gridCacheSlot(int cx, int cz, int lod) {
+  unsigned h = static_cast<unsigned>(cx) * 73856093u ^ static_cast<unsigned>(cz) * 19349663u ^
+               static_cast<unsigned>(lod) * 83492791u;
+  h ^= h >> 11;
+  return h & (kGridCache - 1);
+}
+// Drop cached grids near the edits and corner changes noted since the last
+// call (2 chunks margin: outer quad corners sit up to 2 chunks away).
+void applyGridInv() {
+  if (!gridCacheReady) {
+    for (int k = 0; k < kGridCache; k++) gridCache[k].key = 0xffffffffu;
+    gridCacheReady = true;
+  }
+  if (!invAll && invX0 > invX1) return;
+  for (int k = 0; k < kGridCache; k++) {
+    GridCacheEntry& g = gridCache[k];
+    if (g.key == 0xffffffffu) continue;
+    if (invAll || (g.cx >= invX0 - 2 && g.cx <= invX1 + 2 && g.cz >= invZ0 - 2 && g.cz <= invZ1 + 2))
+      g.stale = true;
+  }
+  invX0 = invZ0 = 0x7fffffff;
+  invX1 = invZ1 = -0x7fffffff;
+  invAll = false;
+}
+
+unsigned chunkHash(int cx, int cz) {
+  unsigned h = static_cast<unsigned>(cx) * 83492791u ^ static_cast<unsigned>(cz) * 2971215073u;
+  h ^= h >> 13;
+  return h & (kEditChunkSlots - 1);
+}
+EditChunk* findEditChunk(int cx, int cz) {
+  if (editChunkN == 0) return nullptr;
+  unsigned i = chunkHash(cx, cz);
+  for (int n = 0; n < kEditChunkSlots; n++, i = (i + 1) & (kEditChunkSlots - 1)) {
+    EditChunk& e = editChunks[i];
+    if (e.cx == 0x7fffffff) return nullptr;
+    if (e.cx == cx && e.cz == cz) return &e;
+  }
+  return nullptr;
+}
+EditChunk* putEditChunk(int cx, int cz) {
+  unsigned i = chunkHash(cx, cz);
+  for (int n = 0; n < kEditChunkSlots; n++, i = (i + 1) & (kEditChunkSlots - 1)) {
+    EditChunk& e = editChunks[i];
+    if (e.cx == cx && e.cz == cz) return &e;
+    if (e.cx == 0x7fffffff) {
+      if (editChunkN >= kEditChunkSlots - 32) return nullptr;
+      editChunkN++;
+      e.cx = cx;
+      e.cz = cz;
+      return &e;
+    }
+  }
+  return nullptr;
+}
+void dropEditChunk(int cx, int cz) {
+  EditChunk* f = findEditChunk(cx, cz);
+  if (!f) return;
+  unsigned mask = kEditChunkSlots - 1;
+  unsigned i = static_cast<unsigned>(f - editChunks);
+  unsigned j = i;
+  for (;;) {
+    j = (j + 1) & mask;
+    if (editChunks[j].cx == 0x7fffffff) break;
+    unsigned k = chunkHash(editChunks[j].cx, editChunks[j].cz);
+    bool movable = (i <= j) ? (k <= i || k > j) : (k <= i && k > j);
+    if (movable) {
+      editChunks[i] = editChunks[j];
+      i = j;
+    }
+  }
+  editChunks[i].cx = 0x7fffffff;
+  editChunkN--;
+}
+
+// Live top, material and "edited" flag at grid point (gx, gz) in cells
+// (a cell corner: mean of the four cells around it, as the fine corners).
+struct GridSample {
+  float h;
+  const Terrain::Column* col;
+  bool edited;
+};
+GridSample sampleGridPoint(int gx, int gz) {
+  const Terrain::Column* cols[4];
+  float t[4];
+  t[0] = editCellTop(gx - 1, gz - 1, &cols[0]);
+  t[1] = editCellTop(gx, gz - 1, &cols[1]);
+  t[2] = editCellTop(gx - 1, gz, &cols[2]);
+  t[3] = editCellTop(gx, gz, &cols[3]);
+  GridSample s;
+  s.h = 0.25F * (t[0] + t[1] + t[2] + t[3]);
+  s.col = nullptr;
+  s.edited = false;
+  // Prefer a disturbed / non-snow cell for the colour, so a brown trench
+  // floor colours the point even when a neighbour cell is still snow.
+  for (int k = 0; k < 4; k++) {
+    const Terrain::Column* c = cols[k];
+    if (!c) continue;
+    if (!s.col) s.col = c;
+    if (c->n > 0) {
+      const Terrain::Span& top = c->s[c->n - 1];
+      if (top.mat != Terrain::MatSnow || (top.flags & 3) || (top.flags & Terrain::kFlagOiled)) {
+        s.col = c;
+        s.edited = true;
+        break;
+      }
+    }
+  }
+  float hg = Terrain::generator(static_cast<float>(gx) * Terrain::kCell,
+                                static_cast<float>(gz) * Terrain::kCell);
+  if (fabsf(s.h - hg) > 0.01F) s.edited = true;
+  return s;
+}
+
+Color gridColour(const GridSample& s, int gx, int gz) {
+  const Terrain::Column* tmp;
+  const float d = 4.0F * Terrain::kCell;
+  float dx = (editCellTop(gx + 2, gz, &tmp) - editCellTop(gx - 2, gz, &tmp)) / d;
+  float dz = (editCellTop(gx, gz + 2, &tmp) - editCellTop(gx, gz - 2, &tmp)) / d;
+#ifndef RACER_TERRAIN_WIRE
+  if (s.col) return matColorLit(*s.col, dx, dz, gx, gz);
+  return litColor(kSnowR, kSnowG, kSnowB, dx, dz, gx, gz, true);
+#else
+  float sh = shadeOf(dx, dz);
+  if (s.col) return matColor(*s.col, sh);
+  return Color(kSnowR * sh, kSnowG * sh, kSnowB * sh, 128.0F);
+#endif
+}
 }  // namespace
 
 void GroundRenderer::init() {
@@ -173,6 +434,600 @@ void GroundRenderer::init() {
   }
 }
 
+
+namespace {
+// Top and material column of cell (ix, iz): the stored column if its chunk
+// is stored, else the generator.
+float editCellTop(int ix, int iz, const Terrain::Column** col) {
+  const Terrain::Column* c = Terrain::storedColumnAt(ix, iz);
+  float t = c ? Terrain::columnTop(*c) : -1000.0F;
+  if (t < -500.0F) {
+    c = nullptr;
+    t = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+  }
+  *col = c;
+  return t;
+}
+bool chunkStored(int cx, int cz) { return Terrain::chunkColumns(cx, cz) != nullptr; }
+}  // namespace
+
+// Resample ring corner (cx, cz) from the live columns (all four chunks
+// around it stored). Updates the edited-corner table; records a change.
+void GroundRenderer::refreshEditCorner(int cx, int cz) {
+  if (!chunkStored(cx - 1, cz - 1) || !chunkStored(cx, cz - 1) || !chunkStored(cx - 1, cz) ||
+      !chunkStored(cx, cz)) {
+    return;
+  }
+  const int gx = cx << Terrain::kChunkShift, gz = cz << Terrain::kChunkShift;
+  const Terrain::Column* cols[4];
+  float t00 = editCellTop(gx - 1, gz - 1, &cols[0]);
+  float t10 = editCellTop(gx, gz - 1, &cols[1]);
+  float t01 = editCellTop(gx - 1, gz, &cols[2]);
+  float t11 = editCellTop(gx, gz, &cols[3]);
+  float h = 0.25F * (t00 + t10 + t01 + t11);
+  float x = static_cast<float>(cx) * kChunkSize;
+  float z = static_cast<float>(cz) * kChunkSize;
+  const float e = kChunkSize;
+  float hg = Terrain::generator(x, z);
+  // Material: the first stored of the four cells (same pick as the fine
+  // patch corner colours use for their cell).
+  const Terrain::Column* mc = nullptr;
+  for (int k = 0; k < 4 && !mc; k++) mc = cols[k];
+  bool edited = fabsf(h - hg) > 0.004F;
+  if (mc && mc->n > 0) {
+    const Terrain::Span& t = mc->s[mc->n - 1];
+    if (t.mat != Terrain::MatSnow || (t.flags & 3) || (t.flags & Terrain::kFlagOiled)) edited = true;
+  }
+  EditCorner* old = findEditCorner(cx, cz);
+  if (!edited) {
+    if (!old) return;
+    dropEditCorner(cx, cz);
+  } else {
+    float dx, dz;
+    if (mc) {
+      // Slope from the cells around the corner, as the fine patches do.
+      const Terrain::Column* tmp;
+      float xa = editCellTop(gx + 1, gz, &tmp), xb = editCellTop(gx - 2, gz, &tmp);
+      float za = editCellTop(gx, gz + 1, &tmp), zb = editCellTop(gx, gz - 2, &tmp);
+      const float d = 3.0F * Terrain::kCell;
+      dx = (xa - xb) / d;
+      dz = (za - zb) / d;
+    } else {
+      dx = (Terrain::generator(x + e, z) - Terrain::generator(x - e, z)) / (2.0F * e);
+      dz = (Terrain::generator(x, z + e) - Terrain::generator(x, z - e)) / (2.0F * e);
+    }
+    Color c;
+#ifndef RACER_TERRAIN_WIRE
+    if (mc) {
+      c = matColorLit(*mc, dx, dz, cx * 16, cz * 16);
+    } else {
+      c = litColor(kSnowR, kSnowG, kSnowB, dx, dz, cx * 16, cz * 16, true);
+    }
+#else
+    float s = shadeOf(dx, dz);
+    if (mc) {
+      c = matColor(*mc, s);
+    } else {
+      c = Color(kSnowR * s, kSnowG * s, kSnowB * s, 128.0F);
+    }
+#endif
+    if (old && fabsf(old->h - h) < 0.002F && fabsf(old->c.r - c.r) < 0.5F &&
+        fabsf(old->c.g - c.g) < 0.5F && fabsf(old->c.b - c.b) < 0.5F) {
+      return;
+    }
+    if (!old && editCornerN >= kEditCornerSlots - 64) return;
+    putEditCorner(cx, cz, h, c);
+  }
+  noteInv(cx, cz);
+  if (changedN < kChangedMax) {
+    changedX[changedN] = cx;
+    changedZ[changedN] = cz;
+    changedN++;
+  } else {
+    changedAll = true;
+    invAll = true;
+  }
+  // Drop the cached ring / outer corners so they pick up the new sample.
+  int i = cx & (kRingCache - 1), j = cz & (kRingCache - 1);
+  if (ringKeyX[j][i] == cx && ringKeyZ[j][i] == cz) ringKeyX[j][i] = 0x7fffffff;
+  if ((cx & 1) == 0 && (cz & 1) == 0) {
+    int ox = cx >> 1, oz = cz >> 1;
+    int oi = ox & (kOuterCache - 1), oj = oz & (kOuterCache - 1);
+    if (outerKeyX[oj][oi] == ox) outerKeyX[oj][oi] = 0x7fffffff;
+  }
+}
+
+
+// Once a frame: stored chunks whose version changed (edited, or newly
+// stored / restored) resample the ring corners their cells can touch.
+void GroundRenderer::refreshEditedCorners() {
+  if (!editCornersReady) {
+    for (int i = 0; i < kEditCornerSlots; i++) editCorners[i].cx = 0x7fffffff;
+    editCornersReady = true;
+  }
+  changedN = 0;
+  changedAll = false;
+  int cxs[64], czs[64];
+  int n = Terrain::storedChunks(cxs, czs, 64);
+  SeenChunk next[kSeenChunks];
+  int nextN = 0;
+  for (int q = 0; q < n; q++) {
+    unsigned int v = Terrain::chunkVersion(cxs[q], czs[q]);
+    bool changed = true;
+    for (int k = 0; k < seenN; k++) {
+      if (seenChunks[k].cx == cxs[q] && seenChunks[k].cz == czs[q]) {
+        changed = seenChunks[k].ver != v;
+        break;
+      }
+    }
+    // A chunk drawn as a fine patch shows its edits there already; its
+    // grid and corners are resampled once it turns coarse (its old version
+    // is kept, so it still reads as changed then). Saves the resample on
+    // every frame of digging.
+    bool defer = false;
+    if (changed) {
+      for (int f = 0; f < kFineSlots; f++) {
+        if (fine[f].valid && fine[f].cx == cxs[q] && fine[f].cz == czs[q] && fine[f].used + 1 >= frame) {
+          defer = true;
+          break;
+        }
+      }
+    }
+    if (nextN < kSeenChunks) {
+      next[nextN].cx = cxs[q];
+      next[nextN].cz = czs[q];
+      next[nextN].ver = v;
+      if (defer) {
+        next[nextN].ver = v + 1;
+        for (int k = 0; k < seenN; k++) {
+          if (seenChunks[k].cx == cxs[q] && seenChunks[k].cz == czs[q]) {
+            next[nextN].ver = seenChunks[k].ver;
+            break;
+          }
+        }
+      }
+      nextN++;
+    }
+    if (!changed || defer) continue;
+    refreshEditChunk(cxs[q], czs[q]);
+    // Corners from chunk corner -1 to +2: the apron reaches neighbours.
+    for (int dz = -1; dz <= 2; dz++) {
+      for (int dx = -1; dx <= 2; dx++) {
+        refreshEditCorner(cxs[q] + dx, czs[q] + dz);
+      }
+    }
+  }
+  for (int k = 0; k < nextN; k++) seenChunks[k] = next[k];
+  seenN = nextN;
+}
+
+// Resample edited chunk (cx, cz) from its live columns (chunk stored).
+void GroundRenderer::refreshEditChunk(int cx, int cz) {
+  if (!chunkStored(cx, cz)) return;
+  if (!editChunksReady) {
+    for (int i = 0; i < kEditChunkSlots; i++) editChunks[i].cx = 0x7fffffff;
+    editChunksReady = true;
+  }
+  const int step = Terrain::kChunkCells / kGrid;
+  const int bx = cx << Terrain::kChunkShift, bz = cz << Terrain::kChunkShift;
+  GridSample sm[5][5];
+  bool edited = false;
+  for (int j = 0; j <= kGrid; j++) {
+    for (int i = 0; i <= kGrid; i++) {
+      sm[j][i] = sampleGridPoint(bx + i * step, bz + j * step);
+      if (sm[j][i].edited) edited = true;
+    }
+  }
+  EditChunk* old = findEditChunk(cx, cz);
+  if (!edited) {
+    if (old) {
+      dropEditChunk(cx, cz);
+      editSetChanged = true;
+      noteInv(cx, cz);
+    }
+    return;
+  }
+  EditChunk* e = old ? old : putEditChunk(cx, cz);
+  if (!e) return;
+  if (!old) editSetChanged = true;
+  for (int j = 1; j < kGrid; j++) {
+    for (int i = 1; i < kGrid; i++) {
+      e->h[j - 1][i - 1] = sm[j][i].h;
+      e->c[j - 1][i - 1] = gridColour(sm[j][i], bx + i * step, bz + j * step);
+    }
+  }
+  for (int k = 1; k < kGrid; k++) {
+    e->eh[0][k - 1] = sm[0][k].h;
+    e->ec[0][k - 1] = gridColour(sm[0][k], bx + k * step, bz);
+    e->eh[1][k - 1] = sm[kGrid][k].h;
+    e->ec[1][k - 1] = gridColour(sm[kGrid][k], bx + k * step, bz + Terrain::kChunkCells);
+    e->eh[2][k - 1] = sm[k][0].h;
+    e->ec[2][k - 1] = gridColour(sm[k][0], bx, bz + k * step);
+    e->eh[3][k - 1] = sm[k][kGrid].h;
+    e->ec[3][k - 1] = gridColour(sm[k][kGrid], bx + Terrain::kChunkCells, bz + k * step);
+  }
+  editDetailDirty = true;
+  noteInv(cx, cz);
+}
+
+namespace {
+
+inline Color mixC(const Color& a, const Color& b, float t) {
+  return Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 128.0F);
+}
+// Point on the split of quad p00-p10-p11 / p00-p11-p01 (diagonal p00-p11),
+// the triangulation writeRingQuad and buildOuter use.
+void planeAt(const GroundRenderer::GV& p00, const GroundRenderer::GV& p10, const GroundRenderer::GV& p01, const GroundRenderer::GV& p11, float u, float v,
+             GroundRenderer::GV* o) {
+  o->x = p00.x + u * (p10.x - p00.x);
+  o->z = p00.z + v * (p01.z - p00.z);
+  if (u >= v) {
+    o->y = p00.y + u * (p10.y - p00.y) + v * (p11.y - p10.y);
+    o->c = mixC(mixC(p00.c, p10.c, u), p11.c, v);
+  } else {
+    o->y = p00.y + v * (p01.y - p00.y) + u * (p11.y - p01.y);
+    o->c = mixC(mixC(p00.c, p01.c, v), p11.c, u);
+  }
+}
+}  // namespace
+
+// Grid vertex (i, j) of chunk (cx, cz) for the ring (lod 0) or the outer
+// LOD (lod 1). Corners come from ringCorner (edited corners included).
+void GroundRenderer::editGridVertex(int cx, int cz, int i, int j, int lod, GroundRenderer::GV* o) {
+  const float s = kChunkSize / static_cast<float>(kGrid);
+  o->x = static_cast<float>(cx) * kChunkSize + static_cast<float>(i) * s;
+  o->z = static_cast<float>(cz) * kChunkSize + static_cast<float>(j) * s;
+  const bool ci = (i == 0 || i == kGrid), cj = (j == 0 || j == kGrid);
+  if (ci && cj) {
+    ringCorner(cx + i / kGrid, cz + j / kGrid, &o->y, &o->c);
+    return;
+  }
+  EditChunk* e = findEditChunk(cx, cz);
+  if (!ci && !cj) {
+    if (e) {
+      o->y = e->h[j - 1][i - 1];
+      o->c = e->c[j - 1][i - 1];
+      return;
+    }
+  } else {
+    // Edge point. Shared with a grid-drawn neighbour: use the sample.
+    int nx = cx, nz = cz;
+    int edge;
+    if (j == 0) { nz = cz - 1; edge = 0; }
+    else if (j == kGrid) { nz = cz + 1; edge = 1; }
+    else if (i == 0) { nx = cx - 1; edge = 2; }
+    else { nx = cx + 1; edge = 3; }
+    bool nbGrid = gvNbValid ? gvNb[edge] : editProfileSide(nx, nz);
+    if (nbGrid || !e) {
+      if (e) {
+        int k = (edge < 2 ? i : j) - 1;
+        o->y = e->eh[edge][k];
+        o->c = e->ec[edge][k];
+        return;
+      }
+    }
+    if (e && lod == 0) {
+      // Neighbour is a flat coarse quad (or fine, whose edge snaps to the
+      // coarse edge): put the point on the straight edge between corners.
+      float h0, h1;
+      Color c0, c1;
+      if (edge < 2) {
+        int cjz = cz + (edge == 1 ? 1 : 0);
+        ringCorner(cx, cjz, &h0, &c0);
+        ringCorner(cx + 1, cjz, &h1, &c1);
+      } else {
+        int cix = cx + (edge == 3 ? 1 : 0);
+        ringCorner(cix, cz, &h0, &c0);
+        ringCorner(cix, cz + 1, &h1, &c1);
+      }
+      float t = static_cast<float>(edge < 2 ? i : j) / static_cast<float>(kGrid);
+      o->y = h0 + (h1 - h0) * t;
+      o->c = mixC(c0, c1, t);
+      return;
+    }
+    if (e && lod == 1) {
+      // Neighbour outer quad is flat: snap to that outer quad's edge,
+      // unless this edge is inside its own outer quad.
+      int ox = floorDiv2(cx), oz = floorDiv2(cz);
+      int nox = floorDiv2(nx), noz = floorDiv2(nz);
+      int k = (edge < 2 ? i : j) - 1;
+      if (nox == ox && noz == oz) {
+        o->y = e->eh[edge][k];
+        o->c = e->ec[edge][k];
+        return;
+      }
+      GroundRenderer::GV q00, q10, q01, q11;
+      outerQuadCorners(ox, oz, &q00, &q10, &q01, &q11);
+      float u = (o->x - q00.x) / (2.0F * kChunkSize);
+      float v = (o->z - q00.z) / (2.0F * kChunkSize);
+      planeAt(q00, q10, q01, q11, u, v, o);
+      return;
+    }
+  }
+  // Unedited chunk (drawn as part of a replaced outer quad), or an edge
+  // without data: the flat coarse quad's plane.
+  GroundRenderer::GV q00, q10, q01, q11;
+  float h;
+  ringCorner(cx, cz, &h, &q00.c); q00.y = h;
+  ringCorner(cx + 1, cz, &h, &q10.c); q10.y = h;
+  ringCorner(cx, cz + 1, &h, &q01.c); q01.y = h;
+  ringCorner(cx + 1, cz + 1, &h, &q11.c); q11.y = h;
+  q00.x = q01.x = static_cast<float>(cx) * kChunkSize;
+  q10.x = q11.x = q00.x + kChunkSize;
+  q00.z = q10.z = static_cast<float>(cz) * kChunkSize;
+  q01.z = q11.z = q00.z + kChunkSize;
+  planeAt(q00, q10, q01, q11, static_cast<float>(i) / kGrid, static_cast<float>(j) / kGrid, o);
+}
+
+bool GroundRenderer::editChunkDrawnRing(int cx, int cz) const {
+  if (!findEditChunk(cx, cz)) return false;
+  int si = ((cx % kRingSlots) + kRingSlots) % kRingSlots;
+  int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
+  return ringQMode[sj][si] == 1 && ringQX[sj][si] == cx && ringQZ[sj][si] == cz;
+}
+
+void GroundRenderer::outerQuadCorners(int ox, int oz, GroundRenderer::GV* q00, GV* q10, GV* q01, GV* q11) {
+  int budget = 1000;
+  const float e = 2.0F * kChunkSize;
+  constexpr float kSink = 0.08F;
+  float xa = static_cast<float>(ox) * e, za = static_cast<float>(oz) * e;
+  outerCorner(ox, oz, &budget, &q00->y, &q00->c);
+  outerCorner(ox + 1, oz, &budget, &q10->y, &q10->c);
+  outerCorner(ox, oz + 1, &budget, &q01->y, &q01->c);
+  outerCorner(ox + 1, oz + 1, &budget, &q11->y, &q11->c);
+  q00->y -= kSink; q10->y -= kSink; q01->y -= kSink; q11->y -= kSink;
+  q00->x = q01->x = xa; q10->x = q11->x = xa + e;
+  q00->z = q10->z = za; q01->z = q11->z = za + e;
+}
+
+// Outer quad (ox, oz) is drawn from grids when it holds an edited chunk and
+// is not (fully) inside the ring window, as buildOuter decides.
+bool GroundRenderer::editOuterDrawn(int ox, int oz) const {
+  int cx0 = ox * 2, cz0 = oz * 2;
+  const int in0x = editFcx - kRing + 1, in1x = editFcx + kRing - 1;
+  const int in0z = editFcz - kRing + 1, in1z = editFcz + kRing - 1;
+  if (cx0 >= in0x && cx0 + 1 < in1x && cz0 >= in0z && cz0 + 1 < in1z) return false;
+  for (int dz = 0; dz < 2; dz++)
+    for (int dx = 0; dx < 2; dx++)
+      if (findEditChunk(cx0 + dx, cz0 + dz)) return true;
+  return false;
+}
+
+void GroundRenderer::emitEditChunk(int cx, int cz, int lod) {
+  if (editDetailN + kGrid * kGrid * 6 > kEditDetailVerts) return;
+  GroundRenderer::GV g[kGrid + 1][kGrid + 1];
+  const unsigned key = static_cast<unsigned>(lod) | (editProfileSide(cx, cz - 1) ? 2u : 0u) |
+                       (editProfileSide(cx, cz + 1) ? 4u : 0u) | (editProfileSide(cx - 1, cz) ? 8u : 0u) |
+                       (editProfileSide(cx + 1, cz) ? 16u : 0u);
+  // Look in the 4 slots from the hashed one; on a miss take an empty one,
+  // else a rotating victim.
+  static unsigned victim = 0;
+  const unsigned slot0 = gridCacheSlot(cx, cz, lod);
+  GridCacheEntry* pick = nullptr;
+  for (unsigned w = 0; w < 4 && !pick; w++) {
+    GridCacheEntry& t = gridCache[(slot0 + w) & (kGridCache - 1)];
+    if (t.key != 0xffffffffu && t.cx == cx && t.cz == cz && (t.key & 1u) == static_cast<unsigned>(lod)) pick = &t;
+  }
+  for (unsigned w = 0; w < 4 && !pick; w++) {
+    GridCacheEntry& t = gridCache[(slot0 + w) & (kGridCache - 1)];
+    if (t.key == 0xffffffffu) pick = &t;
+  }
+  if (!pick) pick = &gridCache[(slot0 + (victim++ & 3u)) & (kGridCache - 1)];
+  GridCacheEntry& ce = *pick;
+  const float s = kChunkSize / static_cast<float>(kGrid);
+  bool hit = ce.key == key && ce.cx == cx && ce.cz == cz;
+  if (hit && ce.stale) {
+    if (staleLeft > 0) {
+      staleLeft--;
+      hit = false;
+    } else {
+      staleWaiting = true;
+    }
+  }
+  if (hit) {
+    for (int j = 0; j <= kGrid; j++) {
+      for (int i = 0; i <= kGrid; i++) {
+        g[j][i].x = static_cast<float>(cx) * kChunkSize + static_cast<float>(i) * s;
+        g[j][i].z = static_cast<float>(cz) * kChunkSize + static_cast<float>(j) * s;
+        g[j][i].y = ce.y[j][i];
+        g[j][i].c = ce.c[j][i];
+      }
+    }
+  } else if (!findEditChunk(cx, cz)) {
+    // Unedited chunk of a replaced outer quad: the flat quad's plane.
+    GroundRenderer::GV q00, q10, q01, q11;
+    float h;
+    ringCorner(cx, cz, &h, &q00.c); q00.y = h;
+    ringCorner(cx + 1, cz, &h, &q10.c); q10.y = h;
+    ringCorner(cx, cz + 1, &h, &q01.c); q01.y = h;
+    ringCorner(cx + 1, cz + 1, &h, &q11.c); q11.y = h;
+    q00.x = q01.x = static_cast<float>(cx) * kChunkSize;
+    q10.x = q11.x = q00.x + kChunkSize;
+    q00.z = q10.z = static_cast<float>(cz) * kChunkSize;
+    q01.z = q11.z = q00.z + kChunkSize;
+    for (int j = 0; j <= kGrid; j++) {
+      for (int i = 0; i <= kGrid; i++) {
+        planeAt(q00, q10, q01, q11, static_cast<float>(i) / kGrid, static_cast<float>(j) / kGrid, &g[j][i]);
+        ce.y[j][i] = g[j][i].y;
+        ce.c[j][i] = g[j][i].c;
+      }
+    }
+    ce.cx = cx;
+    ce.cz = cz;
+    ce.key = key;
+    ce.stale = false;
+  } else {
+    gvNbValid = true;
+    gvNb[0] = (key & 2u) != 0;
+    gvNb[1] = (key & 4u) != 0;
+    gvNb[2] = (key & 8u) != 0;
+    gvNb[3] = (key & 16u) != 0;
+    for (int j = 0; j <= kGrid; j++) {
+      for (int i = 0; i <= kGrid; i++) {
+        editGridVertex(cx, cz, i, j, lod, &g[j][i]);
+        ce.y[j][i] = g[j][i].y;
+        ce.c[j][i] = g[j][i].c;
+      }
+    }
+    gvNbValid = false;
+    ce.cx = cx;
+    ce.cz = cz;
+    ce.key = key;
+    ce.stale = false;
+  }
+  const float sink = lod == 1 ? 0.08F : 0.0F;
+  auto put = [&](const GroundRenderer::GV& p) {
+    editDetailV[editDetailN] = Vec4(p.x, p.y - sink, p.z);
+    editDetailC[editDetailN] = p.c;
+    editDetailN++;
+  };
+  for (int j = 0; j < kGrid; j++) {
+    for (int i = 0; i < kGrid; i++) {
+      put(g[j][i]); put(g[j][i + 1]); put(g[j + 1][i + 1]);
+      put(g[j][i]); put(g[j + 1][i + 1]); put(g[j + 1][i]);
+    }
+  }
+  editChunksDrawn++;
+}
+
+// Rebuild the edited-chunk mesh: edited chunks drawn coarse in the ring,
+// and the outer quads that hold an edited chunk.
+void GroundRenderer::buildEditDetail(int fcx, int fcz) {
+  editFcx = fcx;
+  editFcz = fcz;
+  editDetailN = 0;
+  editChunksDrawn = 0;
+  editDetailDirty = false;
+  editBuiltFx = fcx;
+  editBuiltFz = fcz;
+  applyGridInv();
+  staleLeft = kStaleBudget;
+  staleWaiting = false;
+  if (editChunkN == 0) {
+    editDetailChainDirty = true;
+    return;
+  }
+  for (int s = 0; s < kEditChunkSlots; s++) {
+    const EditChunk& e = editChunks[s];
+    if (e.cx == 0x7fffffff) continue;
+    if (editChunkDrawnRing(e.cx, e.cz)) emitEditChunk(e.cx, e.cz, 0);
+  }
+#ifndef RACER_NO_OUTER_LOD
+  const int ox0 = (fcx >> 1) - kOuter, oz0 = (fcz >> 1) - kOuter;
+  // Outer quads holding an edited chunk, each once.
+  constexpr int kOq = 256;
+  int oqX[kOq], oqZ[kOq];
+  int oqN = 0;
+  for (int s = 0; s < kEditChunkSlots; s++) {
+    const EditChunk& e = editChunks[s];
+    if (e.cx == 0x7fffffff) continue;
+    int ox = floorDiv2(e.cx), oz = floorDiv2(e.cz);
+    if (ox < ox0 || ox >= ox0 + 2 * kOuter || oz < oz0 || oz >= oz0 + 2 * kOuter) continue;
+    bool dup = false;
+    for (int q = 0; q < oqN && !dup; q++) dup = oqX[q] == ox && oqZ[q] == oz;
+    if (dup || oqN >= kOq) continue;
+    oqX[oqN] = ox;
+    oqZ[oqN] = oz;
+    oqN++;
+  }
+  for (int q = 0; q < oqN; q++) {
+    {
+      const int ox = oqX[q], oz = oqZ[q];
+      if (!editOuterDrawn(ox, oz)) continue;
+      for (int dz = 0; dz < 2; dz++) {
+        for (int dx = 0; dx < 2; dx++) {
+          int cx = ox * 2 + dx, cz = oz * 2 + dz;
+          // Chunks of this outer quad that the ring draws itself.
+          if (editChunkDrawnRing(cx, cz)) continue;
+          bool isFine = false;
+          for (int f = 0; f < kFineSlots; f++) {
+            if (fine[f].valid && fine[f].cx == cx && fine[f].cz == cz && fine[f].used == frame) isFine = true;
+          }
+          if (isFine) continue;
+          emitEditChunk(cx, cz, 1);
+        }
+      }
+    }
+  }
+#endif
+  if (editDetailN > 0) {
+    Gfx::syncRange(editDetailV, static_cast<unsigned>(editDetailN) * sizeof(Vec4));
+    Gfx::syncRange(editDetailC, static_cast<unsigned>(editDetailN) * sizeof(Color));
+  }
+  editDetailChainDirty = true;
+  if (staleWaiting) editDetailDirty = true;  // finish the stale grids next frame
+}
+
+
+unsigned GroundRenderer::editDrawSig(int fcx, int fcz) const {
+  if (editChunkN == 0) return 0;
+  unsigned h = 2166136261u;
+  for (int s = 0; s < kEditChunkSlots; s++) {
+    const EditChunk& e = editChunks[s];
+    if (e.cx == 0x7fffffff) continue;
+    int dx = e.cx - fcx, dz = e.cz - fcz;
+    if (dx < -kRing - 1 || dx > kRing + 1 || dz < -kRing - 1 || dz > kRing + 1) continue;
+    unsigned b = (editChunkDrawnRing(e.cx, e.cz) ? 1u : 0u) | (fineChunkDrawn(e.cx, e.cz) ? 2u : 0u) |
+                 (editProfileSide(e.cx, e.cz - 1) ? 4u : 0u) | (editProfileSide(e.cx, e.cz + 1) ? 8u : 0u) |
+                 (editProfileSide(e.cx - 1, e.cz) ? 16u : 0u) | (editProfileSide(e.cx + 1, e.cz) ? 32u : 0u);
+    h = (h ^ (static_cast<unsigned>(s) * 64u + b)) * 16777619u;
+  }
+  return h;
+}
+
+bool GroundRenderer::fineChunkDrawn(int cx, int cz) const {
+  for (int f = 0; f < kFineSlots; f++) {
+    if (fine[f].valid && fine[f].cx == cx && fine[f].cz == cz && fine[f].used == frame) return true;
+  }
+  return false;
+}
+
+// Neighbour chunk (nx, nz) shows the edited edge profile: it is edited and
+// drawn from a grid (ring or outer), or it is a fine patch (which follows
+// the profile on an edge facing an edited coarse chunk).
+bool GroundRenderer::editProfileSide(int nx, int nz) const {
+  if (fineChunkDrawn(nx, nz)) return findEditChunk(nx, nz) != nullptr;
+  if (editChunkDrawnRing(nx, nz)) return true;
+#ifndef RACER_NO_OUTER_LOD
+  if (findEditChunk(nx, nz) && editOuterDrawn(floorDiv2(nx), floorDiv2(nz))) return true;
+#endif
+  return false;
+}
+
+// Height / colour along the edited profile of one chunk edge, at t in 0..1.
+// Points at 0, 1/4, 1/2, 3/4, 1: corners from ringCorner, the rest the
+// stored edge samples.
+void GroundRenderer::editEdgeAt(int cx, int cz, int edge, float t, float* h, Color* c) {
+  EditChunk* e = findEditChunk(cx, cz);
+  float hs[5];
+  Color cs[5];
+  int ax = cx + (edge == 3 ? 1 : 0), az = cz + (edge == 1 ? 1 : 0);
+  if (edge < 2) {
+    ringCorner(cx, az, &hs[0], &cs[0]);
+    ringCorner(cx + 1, az, &hs[4], &cs[4]);
+  } else {
+    ringCorner(ax, cz, &hs[0], &cs[0]);
+    ringCorner(ax, cz + 1, &hs[4], &cs[4]);
+  }
+  for (int k = 1; k < 4; k++) {
+    if (e) {
+      hs[k] = e->eh[edge][k - 1];
+      cs[k] = e->ec[edge][k - 1];
+    } else {
+      float u = static_cast<float>(k) / 4.0F;
+      hs[k] = hs[0] + (hs[4] - hs[0]) * u;
+      cs[k] = lerpColor(cs[0], cs[4], u);
+    }
+  }
+  float f = t * 4.0F;
+  int k = static_cast<int>(f);
+  if (k > 3) k = 3;
+  if (k < 0) k = 0;
+  float u = f - static_cast<float>(k);
+  *h = hs[k] + (hs[k + 1] - hs[k]) * u;
+  *c = lerpColor(cs[k], cs[k + 1], u);
+}
+
 bool GroundRenderer::ringCached(int cx, int cz) const {
   int i = cx & (kRingCache - 1), j = cz & (kRingCache - 1);
   return ringKeyX[j][i] == cx && ringKeyZ[j][i] == cz;
@@ -198,6 +1053,11 @@ void GroundRenderer::ringCorner(int cx, int cz, float* h, Color* c) {
 #endif
     ringKeyX[j][i] = cx;
     ringKeyZ[j][i] = cz;
+    const EditCorner* ec = editCornerN > 0 ? findEditCorner(cx, cz) : nullptr;
+    if (ec) {
+      ringH[j][i] = ec->h;
+      ringC[j][i] = ec->c;
+    }
   }
   *h = ringH[j][i];
   *c = ringC[j][i];
@@ -260,10 +1120,24 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       float h = 0.25F * (s->top[tz][tx] + s->top[tz][tx + 1] + s->top[tz + 1][tx] +
                          s->top[tz + 1][tx + 1]);
       // Seam snap: an edge facing a coarse quad lies on that quad's edge.
-      if (i == 0 && !(s->mask & 1) && j >= 0 && j <= kFineQuads) h = r00 + (r01 - r00) * (j * inv);
-      if (i == kFineQuads && !(s->mask & 2) && j >= 0 && j <= kFineQuads) h = r10 + (r11 - r10) * (j * inv);
-      if (j == 0 && !(s->mask & 4) && i >= 0 && i <= kFineQuads) h = r00 + (r10 - r00) * (i * inv);
-      if (j == kFineQuads && !(s->mask & 8) && i >= 0 && i <= kFineQuads) h = r01 + (r11 - r01) * (i * inv);
+      // Facing an edited coarse chunk drawn from its grid, the edge follows
+      // that chunk's edited edge profile instead of the straight edge.
+      if (i == 0 && !(s->mask & 1) && j >= 0 && j <= kFineQuads) {
+        if (findEditChunk(s->cx - 1, s->cz)) { Color tc; editEdgeAt(s->cx - 1, s->cz, 3, j * inv, &h, &tc); }
+        else h = r00 + (r01 - r00) * (j * inv);
+      }
+      if (i == kFineQuads && !(s->mask & 2) && j >= 0 && j <= kFineQuads) {
+        if (findEditChunk(s->cx + 1, s->cz)) { Color tc; editEdgeAt(s->cx + 1, s->cz, 2, j * inv, &h, &tc); }
+        else h = r10 + (r11 - r10) * (j * inv);
+      }
+      if (j == 0 && !(s->mask & 4) && i >= 0 && i <= kFineQuads) {
+        if (findEditChunk(s->cx, s->cz - 1)) { Color tc; editEdgeAt(s->cx, s->cz - 1, 1, i * inv, &h, &tc); }
+        else h = r00 + (r10 - r00) * (i * inv);
+      }
+      if (j == kFineQuads && !(s->mask & 8) && i >= 0 && i <= kFineQuads) {
+        if (findEditChunk(s->cx, s->cz + 1)) { Color tc; editEdgeAt(s->cx, s->cz + 1, 0, i * inv, &h, &tc); }
+        else h = r01 + (r11 - r01) * (i * inv);
+      }
       s->h[j + 1][i + 1] = h;
     }
   }
@@ -280,12 +1154,16 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
       Color col;
       if (i == 0 && !(s->mask & 1)) {
         col = lerpColor(c00, c01, j * inv);
+        if (findEditChunk(s->cx - 1, s->cz)) { float th; editEdgeAt(s->cx - 1, s->cz, 3, j * inv, &th, &col); }
       } else if (i == kFineQuads && !(s->mask & 2)) {
         col = lerpColor(c10, c11, j * inv);
+        if (findEditChunk(s->cx + 1, s->cz)) { float th; editEdgeAt(s->cx + 1, s->cz, 2, j * inv, &th, &col); }
       } else if (j == 0 && !(s->mask & 4)) {
         col = lerpColor(c00, c10, i * inv);
+        if (findEditChunk(s->cx, s->cz - 1)) { float th; editEdgeAt(s->cx, s->cz - 1, 1, i * inv, &th, &col); }
       } else if (j == kFineQuads && !(s->mask & 8)) {
         col = lerpColor(c01, c11, i * inv);
+        if (findEditChunk(s->cx, s->cz + 1)) { float th; editEdgeAt(s->cx, s->cz + 1, 0, i * inv, &th, &col); }
       } else {
         float dx = (s->h[j + 1][i + 2] - s->h[j + 1][i]) / (2.0F * d);
         float dz = (s->h[j + 2][i + 1] - s->h[j][i + 1]) / (2.0F * d);
@@ -669,6 +1547,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   for (int i = 0; i < 5; i++) phase[i] = 0;
   int fcx = static_cast<int>(floorf(focusX / kChunkSize));
   int fcz = static_cast<int>(floorf(focusZ / kChunkSize));
+  refreshEditedCorners();
 
   // 1. Pick the fine chunks: stored, within reach, nearest first. Chunks that
   //    already have a patch keep it; at most one new patch is built a frame
@@ -866,6 +1745,25 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   }
 
   finePatches = sel;
+  // Edited corners changed: rewrite the live coarse ring quads that use
+  // them, and rebuild the outer LOD (its corners are even ring corners).
+  if (changedN > 0 || changedAll) {
+    for (int j = 0; j < kRingSlots; j++) {
+      for (int i = 0; i < kRingSlots; i++) {
+        if (ringQMode[j][i] != 1) continue;
+        int cx = ringQX[j][i], cz = ringQZ[j][i];
+        bool touch = changedAll;
+        for (int c = 0; c < changedN && !touch; c++) {
+          int dx = changedX[c] - cx, dz = changedZ[c] - cz;
+          touch = dx >= 0 && dx <= 1 && dz >= 0 && dz <= 1;
+        }
+        if (touch) writeRingQuad(i, j, cx, cz, true);
+      }
+    }
+#ifndef RACER_NO_OUTER_LOD
+    outerPending = true;
+#endif
+  }
   // 3. Coarse ring, minus the fine chunks. The ring lives in a toroidal
   //    list of kRingSlots^2 quads keyed by chunk; a quad is rewritten only
   //    when it changes (enters the window, turns fine or coarse), and quads
@@ -910,20 +1808,50 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       }
       if (!ringCached(cx, cz) || !ringCached(cx + 1, cz) || !ringCached(cx, cz + 1) ||
           !ringCached(cx + 1, cz + 1)) {
-        if (budget <= 0) {
-          if (ringQMode[sj][si] != 0) writeRingQuad(si, sj, cx, cz, false);
-          continue;
-        }
+        // Out of budget: keep a quad that is already drawn (a cached corner
+        // dropped by an edit would otherwise leave a one-frame gap; it is
+        // rebuilt once the budget allows). A quad whose fine patch just left
+        // is drawn by nothing, so it is written anyway (a few a frame).
+        const bool wasFine = ringQMode[sj][si] == 0 && ringQX[sj][si] == cx && ringQZ[sj][si] == cz;
+        if (budget <= 0 && !wasFine) continue;
         budget -= 4;
       }
       writeRingQuad(si, sj, cx, cz, true);
     }
   }
   const int base = kRingSlots * kRingSlots * 6;
+  editFcx = fcx;
+  editFcz = fcz;
 #ifndef RACER_NO_OUTER_LOD
   if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
 #endif
+  // Ring quads rewritten this frame (a fine patch came or went) must
+  // rebuild the edited-chunk mesh in the same frame, or an edited chunk
+  // whose fine patch just left is drawn by neither for a frame.
+  const bool ringChangedBefore = ringPackDirty;
   packRing(fcx, fcz);
+  if (editSetChanged) {
+    // A chunk started or stopped being drawn from its grid: repack the
+    // ring and rebuild the outer LOD so the flat quads are left out.
+    ringPackDirty = true;
+    outerPending = true;
+    editSetChanged = false;
+  }
+#ifndef RACER_NO_OUTER_LOD
+  if (outerPending) buildOuter(fcx, fcz);
+#endif
+  bool ringRepacked = ringPackDirty || ringChangedBefore;
+  if (ringPackDirty) packRing(fcx, fcz);
+  // Rebuild the edited-chunk mesh only when its inputs changed: grid data,
+  // ring corners, focus, or how an edited chunk or its neighbours are drawn
+  // (a ring repack alone is usually an unedited quad).
+  (void)ringRepacked;
+  const unsigned sig = editDrawSig(fcx, fcz);
+  if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || fcx != editBuiltFx ||
+      fcz != editBuiltFz) {
+    buildEditDetail(fcx, fcz);
+    editBuiltSig = sig;
+  }
 #ifdef RACER_TYRA_DRAW
   // The pre-chain path: one deferred StaPip submission per frame.
   int nearN = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
@@ -953,7 +1881,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   (void)stapip;
   constexpr unsigned kGridVerts = (kFineQuads + 1) * (kFineQuads + 1);
   static_assert(kGridVerts == 289, "VU grid is 17x17");
-  constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 1;
+  constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 2;
   Hf::Mesh meshes[kSubMax];
   int nMeshes = 0;
   int culledN = 0;
@@ -1046,6 +1974,18 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     tris += outerCnt[g] / 3;
   }
 #endif
+  if (editDetailN > 0) {
+    Hf::Mesh& em = meshes[take(120, static_cast<unsigned>(editDetailN))];
+    em.chain = &editDetailChain;
+    em.verts = editDetailV;
+    em.colors = editDetailC;
+    em.mask = nullptr;
+    em.count = static_cast<unsigned>(editDetailN);
+    em.reserve = kEditDetailVerts;
+    em.kind = Hf::Quads6;
+    em.dirty = &editDetailChainDirty;
+    tris += editDetailN / 3;
+  }
   culled = culledN;
   kicks = kickN;
 #ifdef RACER_HF_FLAT
@@ -1108,7 +2048,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   unsigned maxTri = stapip->core.getMaxVertCountByBag(&bag);
   unsigned progQuad = Gfx::cullProgram(true);
   unsigned progTri = Gfx::cullProgram(false);
-  constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 2;
+  constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 3;
   Hf::Batch batches[kSubMax];
   int nBatches = 0;
   int culledN = 0;
@@ -1200,6 +2140,17 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     tris += outerCnt[g] / 3;
   }
 #endif
+  if (editDetailN > 0) {
+    Hf::Batch& eb = batches[take(static_cast<unsigned>(editDetailN), maxTri)];
+    eb.chain = &editDetailChain;
+    eb.verts = editDetailV;
+    eb.colors = editDetailC;
+    eb.count = static_cast<unsigned>(editDetailN);
+    eb.reserve = kEditDetailVerts;
+    eb.quads = false;
+    eb.dirty = &editDetailChainDirty;
+    tris += editDetailN / 3;
+  }
   if (nearN > 0) {
     Hf::Batch& nb = batches[take(static_cast<unsigned>(nearN), maxTri)];
     nb.chain = &ringChain;
@@ -1264,6 +2215,12 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
 #endif
     outerKeyX[j][i] = ox;
     outerKeyZ[j][i] = oz;
+    // Outer corners sit on even ring corners.
+    const EditCorner* ec = editCornerN > 0 ? findEditCorner(ox * 2, oz * 2) : nullptr;
+    if (ec) {
+      outerH[j][i] = ec->h;
+      outerC[j][i] = ec->c;
+    }
   }
   *h = outerH[j][i];
   *c = outerC[j][i];
@@ -1364,6 +2321,10 @@ void GroundRenderer::packRing(int fcx, int fcz) {
           int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
           if (ringQMode[sj][si] != 1 || ringQX[sj][si] != cx || ringQZ[sj][si] != cz) continue;
           int k0 = (sj * kRingSlots + si) * 6;
+          if (findEditChunk(cx, cz)) {
+            copied++;
+            continue;
+          }
           if (n + 6 > kGroupVerts) {
             printf("ASSERT ring tile %d verts %d\n", g, n + 6);
             for (;;) {
@@ -1428,6 +2389,7 @@ void GroundRenderer::buildOuter(int fcx, int fcz) {
           int ox = tileOx + i, oz = tileOz + j;
           int cx0 = ox * 2, cz0 = oz * 2;  // chunks cx0..cx0+1
           if (cx0 >= in0x && cx0 + 1 < in1x && cz0 >= in0z && cz0 + 1 < in1z) continue;
+          if (editOuterDrawn(ox, oz)) continue;  // drawn from the chunk grids
           float h00, h10, h01, h11;
           Color a00, a10, a01, a11;
           if (!outerCorner(ox, oz, &budget, &h00, &a00) ||

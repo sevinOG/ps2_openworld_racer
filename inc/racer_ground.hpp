@@ -154,6 +154,24 @@ private:
   int pendingDetailQuads[kFineSlots];
 
   void ringCorner(int cx, int cz, float* h, Tyra::Color* c);
+  void refreshEditedCorners();
+  void refreshEditCorner(int cx, int cz);
+  void refreshEditChunk(int cx, int cz);
+ public:
+  struct GV {
+    float x, y, z;
+    Tyra::Color c;
+  };
+  void editGridVertex(int cx, int cz, int i, int j, int lod, GV* o);
+  bool editChunkDrawnRing(int cx, int cz) const;
+  void outerQuadCorners(int ox, int oz, GV* q00, GV* q10, GV* q01, GV* q11);
+  bool editOuterDrawn(int ox, int oz) const;
+  void emitEditChunk(int cx, int cz, int lod);
+  void buildEditDetail(int fcx, int fcz);
+  bool fineChunkDrawn(int cx, int cz) const;
+  unsigned editDrawSig(int fcx, int fcz) const;
+  bool editProfileSide(int nx, int nz) const;
+  void editEdgeAt(int cx, int cz, int edge, float t, float* h, Tyra::Color* c);
   bool ringCached(int cx, int cz) const;
   void writeRingQuad(int si, int sj, int cx, int cz, bool live);
   void updateSlot(FineSlot* s, const int* box, bool full);
@@ -252,6 +270,19 @@ private:
   int detailTris = 0;
   int detailDropped = 0;
   unsigned int phase[5] = {};  // tops, corners, colours, quads, span detail
+  // Edited chunks drawn from their stored 5x5 grids (coarse ring and outer).
+  static constexpr int kEditDetailVerts = 96 * 4 * 4 * 6;
+  Tyra::Vec4 editDetailV[kEditDetailVerts];
+  Tyra::Color editDetailC[kEditDetailVerts];
+  int editDetailN = 0;
+  bool editDetailDirty = true;
+  bool editDetailChainDirty = true;
+  void* editDetailChain = nullptr;
+  int editFcx = 0x7fffffff, editFcz = 0x7fffffff;
+  int editBuiltFx = 0x7fffffff, editBuiltFz = 0x7fffffff;
+  unsigned editBuiltSig = 0;
+  bool gvNbValid = false;  // emitEditChunk passes neighbour bits to editGridVertex
+  bool gvNb[4] = {};
   Tyra::Vec4 eyePos, eyeLook;
   Tyra::RendererCore* renderer = nullptr;
   // The reject path's near batch. Ring tiles and outer tiles have their
