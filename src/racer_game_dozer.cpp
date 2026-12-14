@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_rigs.hpp"
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #if defined(RACER_LOADER_TEST) || defined(RACER_TEST_DOZER) || defined(RACER_TEST_BACKDRAG)
@@ -91,6 +92,9 @@ void RacerGame::updateInDozer(float dt) {
 #endif
 #ifdef RACER_TEST_VIEWS
   if (viewsDozerOn) in = viewsDozerIn;
+#endif
+#ifdef RACER_TEST_SELFCLIP
+  if (scOn) in = scDz;
 #endif
   dozer.update(dt, in);
   if (dozer.relaxHeavy) ground.holdDetail();
@@ -210,7 +214,9 @@ void RacerGame::drawDozerSolid() {
   for (int s = -1; s <= 1; s += 2) {
     float lat = 1.2F * static_cast<float>(s);
     prism(TP(0.2F, 0.45F, lat), B.p(-0.35F, 0.3F, lat), 0.09F, k, 6, F.u, yellowD);  // push arm
-    ram(TP(1.3F, 1.5F, 0.55F * s), B.p(-0.30F, 1.0F, 0.9F * s), 0.07F, k, dark, chrome);
+    ramL(TP(Rig::Dozer::kLiftBaseF, Rig::Dozer::kLiftBaseU, Rig::Dozer::kLiftBaseR * s),
+         B.p(Rig::Dozer::kLiftRodF, Rig::Dozer::kLiftRodU, Rig::Dozer::kLiftRodR * s), 0.07F, k, Rig::Dozer::kLiftBarrel,
+         dark, chrome);
   }
   // Ripper: beam and shanks.
   float rd = D.ripD;

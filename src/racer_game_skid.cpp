@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_rigs.hpp"
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
@@ -97,6 +98,9 @@ void RacerGame::updateInSkid(float dt) {
       say("PARK, ARMS DOWN, EMPTY TO SWAP");
     }
   }
+#endif
+#ifdef RACER_TEST_SELFCLIP
+  if (scOn) in = scSk;
 #endif
   skid.update(dt, in);
   if (skid.relaxHeavy) ground.holdDetail();
@@ -207,7 +211,19 @@ void RacerGame::drawSkidSolid() {
     V3 a = TP(-0.55F, 1.70F, r), b = TP(pf, pu, r);
     prism(a, b, 0.07F, k, 6, F.u, yellow);
     prism(TP(-0.55F, 1.70F, r - 0.08F * s), TP(-0.55F, 1.70F, r + 0.06F * s), 0.09F, k, 6, F.f, steel);
-    ram(TP(-0.55F, 0.60F, r), TP(pf - 0.35F, pu + 0.15F, r), 0.05F, k, dark, chrome);
+    {
+      // Selfclip rig: body side -> a point on the arm (it rides the arm
+      // instead of a fixed offset from the bucket pivot); lug on the body.
+      using namespace Rig::Skid;
+      float df = pf - kTowerF, du = pu - kTowerU;
+      float dl = sqrtf(df * df + du * du);
+      if (dl < 1e-4F) dl = 1e-4F;
+      float nf = -du / dl, nu = df / dl;
+      float ef = kTowerF + df * kLiftRodT + nf * kLiftRodN, eu = kTowerU + du * kLiftRodT + nu * kLiftRodN;
+      lug(TP(kLiftBaseF, kLiftBaseU, kBodySideR * static_cast<float>(s) * 0.95F), TP(kLiftBaseF, kLiftBaseU, r + 0.06F * static_cast<float>(s)), 0.05F, k, dark);
+      lug(TP(ef, eu, r - 0.08F * static_cast<float>(s)), TP(ef, eu, r + 0.08F * static_cast<float>(s)), 0.035F, k, steel);
+      ramL(TP(kLiftBaseF, kLiftBaseU, r), TP(ef, eu, r), 0.05F, k, kLiftBarrel, dark, chrome);
+    }
   }
   prism(TP(pf, pu, -0.80F), TP(pf, pu, 0.80F), 0.05F, k, 6, F.f, yellowD);
   if (D.attach == SkidSteer::Bucket) {

@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_rigs.hpp"
 #include "racer_solidkit.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
@@ -107,6 +108,9 @@ void RacerGame::updateInLoader(float dt) {
   // racks the bucket back, right dumps.
   in.lift = -analog(r.v);
   in.tilt = -analog(r.h);
+#endif
+#ifdef RACER_TEST_SELFCLIP
+  if (scOn) in = scLd;
 #endif
   loader.update(dt, in);
   if (loader.relaxHeavy) ground.holdDetail();
@@ -268,7 +272,15 @@ void RacerGame::drawLoaderSolid() {
       const float af[4] = {AZ(-0.04F, -0.08F), AZ(1.02F, -0.07F), AZ(0.92F, 0.13F), AZ(-0.04F, 0.15F)};
       const float au[4] = {AY(-0.04F, -0.08F), AY(1.02F, -0.07F), AY(0.92F, 0.13F), AY(-0.04F, 0.15F)};
       extrude(Fr, af, au, 4, x - 0.07F, x + 0.07F, 0.03F, yellow);
-      ram(Fr.p(1.15F, 0.05F, 0.68F * s), Fr.p(AZ(0.42F, -0.10F), AY(0.42F, -0.10F), 0.68F * s), 0.08F, k, dark, chrome);
+      {
+        // Selfclip rig: frame nose -> under the arm, in line with it; a lug
+        // from the frame side carries the base pin.
+        using namespace Rig::Loader;
+        float rx = kArmX * static_cast<float>(s);
+        V3 b0 = Fr.p(kLiftBaseZ, kLiftBaseY, rx);
+        lug(Fr.p(kLiftBaseZ, kLiftBaseY, kFrameSideX * static_cast<float>(s) * 0.9F), Fr.p(kLiftBaseZ, kLiftBaseY, rx + 0.10F * static_cast<float>(s)), 0.06F, k, dark);
+        ramL(b0, Fr.p(AZ(kLiftRodT, kLiftRodN), AY(kLiftRodT, kLiftRodN), rx), 0.08F, k, kLiftBarrel, dark, chrome);
+      }
     }
     prism(Fr.p(AZ(0.62F, 0.0F), AY(0.62F, 0.0F), -0.58F), Fr.p(AZ(0.62F, 0.0F), AY(0.62F, 0.0F), 0.58F), 0.07F, k, 6,
           Fr.u, yellowD);
@@ -299,7 +311,13 @@ void RacerGame::drawLoaderSolid() {
       prism(Fr.p(tz, ty, 0.0F), Fr.p(bz, by, 0.0F), 0.08F, k, 6, Fr.r, yellowD);
       prism(Fr.p(cz, cy, -0.12F), Fr.p(cz, cy, 0.12F), 0.06F, k, 6, Fr.u, steel);
       beam(Fr.p(tz, ty, 0.0F), Fr.p(lz, ly, 0.0F), 0.045F, k, steel);
-      ram(Fr.p(0.70F, 1.20F, 0.0F), Fr.p(bz, by, 0.0F), 0.09F, k, dark, chrome);
+      {
+        // Selfclip rig: a cross tube between the arm towers carries the
+        // tilt ram's base.
+        using namespace Rig::Loader;
+        lug(Fr.p(kTiltBaseZ, kTiltBaseY, -kTowerX), Fr.p(kTiltBaseZ, kTiltBaseY, kTowerX), 0.06F, k, yellowD);
+        ramL(Fr.p(kTiltBaseZ, kTiltBaseY, 0.0F), Fr.p(bz, by, 0.0F), 0.09F, k, kTiltBarrel, dark, chrome);
+      }
     }
     // Bucket shell in its own frame (bucketPoint is affine in u, w, x).
     const float hw = WheelLoader::kBucketHalfW;

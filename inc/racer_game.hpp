@@ -152,6 +152,19 @@ class RacerGame : public Tyra::Game {
   bool ctlPinned = false;
   int ctlSeat = 0;
   int seatId() const;
+#ifdef RACER_TEST_SELFCLIP
+  void testSelfclip(float dt);
+  void scLeaveSeat();
+  void scReport(const char* tag);
+  float scClock = 0.0F;
+  int scStep = -1, scMachine = -1;
+  bool scOn = false, scDone = false;
+  ExcavatorInput scEx{};
+  SkidInput scSk{};
+  LoaderInput scLd{};
+  CraneInput scCr{};
+  DozerInput scDz{};
+#endif
 #ifdef RACER_TEST_VIEWS
   void testViews(float dt);
   void viewsLeaveSeat();

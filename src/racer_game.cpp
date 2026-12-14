@@ -5167,6 +5167,9 @@ void RacerGame::loop() {
 #ifdef RACER_TEST_VIEWS
   testViews(dt);
 #endif
+#ifdef RACER_TEST_SELFCLIP
+  testSelfclip(dt);
+#endif
   PROF_LAP(ProfUpdate);
 
 #ifdef RACER_EE_LINES
@@ -5198,6 +5201,19 @@ void RacerGame::loop() {
   Solid::setActiveSlot(inExcav ? Solid::kCacheExcav : inDozer ? Solid::kCacheDozer : inSkid ? Solid::kCacheSkid :
                        inLoader ? Solid::kCacheLoader : inGrader ? Solid::kCacheGrader : inCrane ? Solid::kCacheCrane :
                        inAdt ? Solid::kCacheAdt : inCar ? Solid::kCacheCar : -1);
+  {
+    // Selfclip: in the seated view, cut the driven machine's panels at a
+    // near plane and inside the VU1 guard band instead of losing them whole.
+    const auto& rs = engine->renderer.core.getSettings();
+    float th = tanf(engine->renderer.core.renderer3D.getFov() * 0.008726646F);
+    float tx = 0.85F * th * rs.getAspectRatio() * rs.getProjectionScale() / rs.getWidth();
+    float ty = 0.85F * th * rs.getProjectionScale() / rs.getHeight();
+    bool seated = firstPerson && !atBench && (inExcav || inDozer || inSkid || inLoader || inGrader || inCrane || inAdt || inCar);
+#ifdef RACER_NO_NEARCLIP
+    seated = false;  // before/after check only
+#endif
+    Solid::setNearClip(seated, camPos, camLook, tx, ty);
+  }
 #endif
   PROF_LAP(ProfBegin);
 #ifndef RACER_NO_GROUND

@@ -557,5 +557,20 @@ void ram(const V3& base, const V3& end, float radM, float k, const Color& barrel
   prism(mid, end, radM * 0.5F, k, 6, V3(0.0F, 1.0F, 0.0F), rod, false, true);
 }
 
+void ramL(const V3& base, const V3& end, float radM, float k, float barrelM, const Color& barrel, const Color& rod) {
+  V3 d = end - base;
+  float L = sqrtf(dot(d, d));
+  if (L < 1e-4F) return;
+  V3 u = d * (1.0F / L);
+  float bl = barrelM * k;
+  // Only past the closed length (a pose the rig data did not plan for) does
+  // the barrel shorten, so it never pokes out past the rod eye.
+  if (bl > L - 0.06F * k) bl = L - 0.06F * k;
+  if (bl < 0.35F * L) bl = 0.35F * L;
+  V3 mid = base + u * bl;
+  prism(base, mid, radM, k, 8, V3(0.0F, 1.0F, 0.0F), barrel, true, true);
+  prism(base + u * (bl * 0.9F), end, radM * 0.5F, k, 6, V3(0.0F, 1.0F, 0.0F), rod, false, true);
+}
+
 }  // namespace Solid
 }  // namespace Racer
