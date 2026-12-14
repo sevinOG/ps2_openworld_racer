@@ -76,7 +76,8 @@ void RacerGame::updateInSkid(float dt) {
   testSkidInput(dt, &in);
 #else
   // Left stick drives (the tracks skid-steer), right stick: forward lowers
-  // and back raises the arms, left / right curls and dumps. L1 / L2 swing
+  // and back raises the arms, left curls / racks back, right dumps (same
+  // as the wheel loader and excavator). L1 / L2 swing
   // the blade's angle (the aux circuit). R3 swaps bucket and blade when
   // parked with the arms down and the attachment empty.
   const auto& l = engine->pad.getLeftJoyPad();
@@ -86,7 +87,7 @@ void RacerGame::updateInSkid(float dt) {
   in.trackL = clampS(v + s, -1.0F, 1.0F);
   in.trackR = clampS(v - s, -1.0F, 1.0F);
   in.lift = analog(r.v);
-  in.tilt = analog(r.h);
+  in.tilt = -analog(r.h);
   in.aux = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   if (engine->pad.getClicked().L3) challengeKey(skid.x, skid.z, skid.yaw);
   if (engine->pad.getClicked().R3) {

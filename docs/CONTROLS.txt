@@ -5,8 +5,7 @@ playtest-latest GitHub prerelease.
 These are PS2 DualShock buttons as wired in the game. Map them 1:1 on a
 handheld. Analog-stick "forward" means pushed up, "back" means pulled down.
 
-There is no crane you can drive in this build (the depot gantry is scenery
-only). There is no save menu; terrain save/load is not hooked to a button.
+There is no save menu; terrain save/load is not hooked to a button.
 
 
 Enter and exit
@@ -76,9 +75,9 @@ Wheel loader
 Left stick  Steer (articulated).
 R2          Drive forward.
 L2          Drive backward.
-Right stick ISO-style lift and tilt, but note the vertical sign in this
-            build: stick forward/up raises the arms, back lowers them.
-            Stick left racks the bucket back; stick right dumps.
+Right stick ISO loader pattern: stick forward/up lowers the arms, back
+            raises them. Stick left racks the bucket back; stick right
+            dumps.
 Triangle    Get out.
 Select      Cab / chase camera.
 
@@ -88,9 +87,9 @@ Excavator
 L1 / L2     Left track forward / back.
 R1 / R2     Right track forward / back.
 Left stick  Left/right swings the house (right is clockwise from above).
-            Forward/back runs the stick (arm): forward retracts, back
-            extends it out.
-Right stick Forward/back runs the boom: forward/up raises, back lowers.
+            Forward/back runs the stick (arm): forward extends it out,
+            back retracts it.
+Right stick Forward/back runs the boom: forward/up lowers, back raises.
             Left curls the bucket in; right dumps.
 Triangle    Get out.
 Select      Cab / chase camera.
@@ -111,7 +110,7 @@ Skid steer (compact track loader)
 ---------------------------------
 Left stick  Drive (skid-steer tracks).
 Right stick Forward/up lowers the arms, back raises them.
-            Left dumps; right curls / racks back.
+            Left curls / racks back; right dumps.
 L1 / L2     Aux circuit: with the angle blade fitted, swings its angle
             (L1 swings the right-hand end back, L2 the other way).
 R3          Swap bucket and angle blade. Only works when you are parked,
@@ -126,10 +125,36 @@ Articulated dump truck
 Left stick  Steer (articulated).
 R2          Drive forward.
 L2          Drive backward.
-Right stick Vertical only: stick forward/up hoists (raises) the body,
-            back lowers it so the load slides out the tail.
+Right stick Vertical only: stick forward/up lowers the body so the load
+            slides out the tail, back hoists (raises) it.
 Triangle    Get out.
 Select      Has no visible camera change (chase view only).
+
+
+Motor grader
+------------
+Left stick  Drive. Forward/back drives; left/right steers the front wheels.
+Right stick Blade: forward/up lowers, back raises; left/right swings the
+            circle (right swings the right-hand end back).
+L1 / L2     Tilt the blade (L1 raises the right-hand end).
+R1 / R2     Lower / raise the wing plow.
+L3          Start a challenge.
+Triangle    Get out.
+Select      Cab / chase camera.
+
+
+Crane truck
+-----------
+Left stick  Drive and steer.
+Right stick Forward/up lowers the boom, back raises it; left/right slews.
+L1 / L2     Telescope the boom out / in.
+R1 / R2     Pay rope out / reel it in.
+D-pad up/dn Jib up / down.
+Square      Hold: outriggers out.
+Circle      Hold: outriggers in.
+Cross       Hook the crate, or let it go.
+Triangle    Get out.
+Select      Cab / chase camera.
 
 
 Wax bench

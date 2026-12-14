@@ -105,7 +105,7 @@ void RacerGame::updateInLoader(float dt) {
   in.drive = (held.R2 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   // One joystick, ISO loader pattern: forward lowers, back raises; left
   // racks the bucket back, right dumps.
-  in.lift = -analog(r.v);
+  in.lift = analog(r.v);
   in.tilt = -analog(r.h);
 #endif
   loader.update(dt, in);

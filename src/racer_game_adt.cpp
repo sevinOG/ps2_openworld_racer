@@ -91,7 +91,7 @@ void RacerGame::updateInAdt(float dt) {
   const auto& held = engine->pad.getPressed();
   in.steer = turnShape(analog(l.h));
   in.drive = (held.R2 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
-  in.hoist = -analog(r.v);
+  in.hoist = analog(r.v);  // forward lowers the body, back hoists it
 #endif
   adt.update(dt, in);
 }

@@ -42,7 +42,7 @@ Full DualShock bindings: [`docs/CONTROLS.txt`](docs/CONTROLS.txt).
 - **R3** on foot — summon the loader
 - **Cross** — jump (on foot, when standing on the ground)
 
-Machine raise/lower directions are not all the same (the loader and excavator are the opposite of the dozer and skid steer). There is no driveable crane or save button in the current build.
+On every machine, pushing the right stick forward/up lowers the implement (arms, blade, excavator boom, crane boom, dump body) and pulling it back raises it; stick left curls a bucket back, right dumps. The excavator uses the ISO layout. The motor grader and crane truck are driveable. There is no save button in the current build.
 
 ## Layout
 

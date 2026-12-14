@@ -91,8 +91,8 @@ void RacerGame::updateInExcav(float dt) {
   const auto& r = engine->pad.getRightJoyPad();
   const auto& held = engine->pad.getPressed();
   in.swing = analog(l.h);
-  in.stick = analog(l.v);
-  in.boom = -analog(r.v);
+  in.stick = -analog(l.v);
+  in.boom = analog(r.v);
   in.bucket = -analog(r.h);
   in.trackL = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   in.trackR = (held.R1 ? 1.0F : 0.0F) - (held.R2 ? 1.0F : 0.0F);

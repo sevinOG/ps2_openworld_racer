@@ -4526,14 +4526,14 @@ static int seatControls(int seat, const char* const** out) {
   static const char* const dozer[] = {"DOZER",
                                       "L STICK    DRIVE + STEER",
                                       "R STICK    FWD LOWER, BACK RAISE",
-                                      "           LEFT / RIGHT TILT BLADE",
+                                      "           RIGHT RAISES RIGHT END",
                                       "L1 / L2    RIPPER UP / DOWN",
                                       "SELECT     CAB / CHASE VIEW",
                                       "TRIANGLE   GET OUT"};
   static const char* const adt[] = {"DUMP TRUCK",
                                     "L STICK    STEER",
                                     "R2 / L2    DRIVE / REVERSE",
-                                    "R STICK    RAISE / LOWER THE BODY",
+                                    "R STICK    FWD LOWER, BACK RAISE BODY",
                                     "SELECT     CAB / CHASE VIEW",
                                     "TRIANGLE   GET OUT"};
   static const char* const skid[] = {"SKID STEER",
@@ -4557,7 +4557,7 @@ static int seatControls(int seat, const char* const** out) {
                                        "TRIANGLE   GET OUT"};
   static const char* const crane[] = {"CRANE TRUCK",
                                       "L STICK    DRIVE + STEER",
-                                      "R STICK    BACK RAISE, FWD LOWER BOOM",
+                                      "R STICK    FWD LOWER, BACK RAISE BOOM",
                                       "           LEFT / RIGHT SLEW",
                                       "L1 / L2    BOOM OUT / IN",
                                       "R1 / R2    ROPE OUT / IN",
