@@ -5,6 +5,7 @@
 // (add -DRACER_PROFILE for frame-section timings).
 #include "racer_game.hpp"
 #include "racer_terrain.hpp"
+#include "racer_solid.hpp"
 
 #include <math.h>
 #include <stdio.h>
@@ -106,6 +107,74 @@ void RacerGame::testViews(float dt) {
   viewsClock += dt;
   const float t = viewsClock;
   viewsCam = false;
+#ifdef RACER_VIEWS_GALLERY
+  // Burn/realism: fixed-camera gallery of every parked machine (front
+  // 3/4 then rear 3/4, 4 s each) so before/after shots match exactly.
+  {
+    const float kShotT = 4.0F;
+    const float t0 = 3.0F;
+    if (t < t0) return;
+    int s = static_cast<int>((t - t0) / kShotT);
+    if (s >= 18) {
+      if (!viewsDone) {
+        viewsDone = true;
+        printf("GALLERY DONE t=%.1f\n", t);
+      }
+      return;
+    }
+    int m = s >> 1;
+    bool rear = (s & 1) != 0;
+    Vec4 c, f, r;
+    float d = 10.0F, h = 3.5F, lookU = 1.3F;
+    switch (m) {
+      case 0: c = excav.origin; f = excav.tF; r = excav.tR; d = 9.0F; h = 3.6F; lookU = 1.6F; break;
+      case 1: c = skid.origin; f = skid.tF; r = skid.tR; d = 5.2F; h = 2.3F; lookU = 1.0F; break;
+      case 2: c = loader.joint; f = loader.fF; r = loader.fR; d = 7.5F; h = 3.0F; lookU = 1.2F; break;
+      case 3: c = dozer.origin; f = dozer.tF; r = dozer.tR; d = 8.0F; h = 3.2F; lookU = 1.3F; break;
+      case 4: c = grader.origin; f = grader.tF; r = grader.tR; d = 11.0F; h = 3.8F; lookU = 1.4F; break;
+      case 5: c = crane.origin; f = crane.tF; r = crane.tR; d = 12.0F; h = 4.2F; lookU = 2.0F; break;
+      case 6: c = adt.joint; f = adt.cF; r = adt.cR; d = 8.5F; h = 3.2F; lookU = 1.0F; break;
+      case 7: {
+        Vec4 up;
+        carBasis(&f, &r, &up);
+        c = carPos; d = 7.0F; h = 2.6F; lookU = 0.6F;
+        break;
+      }
+      default: {  // close front 3/4 of the excavator cab again (rounded reference)
+        c = excav.origin; f = excav.tF; r = excav.tR; d = 7.0F; h = 3.0F; lookU = 2.0F;
+        break;
+      }
+    }
+    if (s != viewsRing) {
+      viewsRing = s;
+      printf("GALLERY shot %d machine %d %s t=%.2f\n", s, m, rear ? "rear" : "front", t);
+      printf("GALLERY tris excav %d dozer %d skid %d loader %d grader %d crane %d adt %d car %d total %d\n",
+             Solid::slotTris(Solid::kCacheExcav), Solid::slotTris(Solid::kCacheDozer), Solid::slotTris(Solid::kCacheSkid),
+             Solid::slotTris(Solid::kCacheLoader), Solid::slotTris(Solid::kCacheGrader), Solid::slotTris(Solid::kCacheCrane),
+             Solid::slotTris(Solid::kCacheAdt), Solid::slotTris(Solid::kCacheCar), Solid::lastTris());
+    }
+    float a = rear ? 0.75F + 3.1415927F : 0.75F;
+    float ca = cosf(a), sa = sinf(a);
+    Vec4 off((f.x * ca + r.x * sa) * d * kVU, 0.0F, (f.z * ca + r.z * sa) * d * kVU);
+    viewsCamPos = Vec4(c.x + off.x, 0.0F, c.z + off.z);
+    float gy = Terrain::heightAt(c.x, c.z);
+    float ch = Terrain::heightAt(viewsCamPos.x, viewsCamPos.z);
+    viewsCamPos.y = fmaxf(c.y, gy) + h * kVU;
+    if (viewsCamPos.y < ch + 1.5F) viewsCamPos.y = ch + 1.5F;
+    viewsCamLook = Vec4(c.x, fmaxf(c.y, gy) + lookU * kVU, c.z);
+    // Robot parked 4 m behind the camera, out of the shot.
+    {
+      float ol = sqrtf(off.x * off.x + off.z * off.z);
+      float kk = ol > 1e-3F ? (ol + 4.0F * kVU) / ol : 1.0F;
+      float px = c.x + off.x * kk, pz = c.z + off.z * kk;
+      playerPos = Vec4(px, Terrain::heightAt(px, pz), pz);
+    }
+    viewsCam = true;
+    camPos = viewsCamPos;
+    camLook = viewsCamLook;
+    return;
+  }
+#endif
   // 1. Seat tour, 2 s on foot first.
 #ifdef RACER_VIEWS_WALK
   // Test-only: walk forward 6 s first so the robot's walk cycle shows.

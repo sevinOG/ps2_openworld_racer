@@ -639,6 +639,11 @@ void cacheEnd(int si) {
 }
 
 void setActiveSlot(int slot) { gActive = slot; }
+int slotTris(int si) {
+  int t = 0;
+  for (int i = 0; i < kBatches; i++) t += gSlot[si].n[i];
+  return t / 3;
+}
 int lastTris() { return gTris; }
 V3 eyePos() { return V3(gEye.x, gEye.y, gEye.z); }
 unsigned lastCycles() { return gCyc; }
