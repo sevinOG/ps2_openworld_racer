@@ -192,6 +192,9 @@ void RacerGame::testViews(float dt) {
 #endif
   if (t >= t1 && t < t1 + kSeatT * kSeats) {
     int k = static_cast<int>((t - t1) / kSeatT);
+#ifdef RACER_VIEWS_FP
+    firstPerson = true;  // burn/realism: seat tour in the operator's view
+#endif
     if (k != viewsSeat) {
       viewsLeaveSeat();
       viewsSeat = k;

@@ -268,6 +268,7 @@ void RacerGame::drawCraneSolid(bool far) {
     {
       const Color black(34.0F, 34.0F, 40.0F), lamp(255.0F, 250.0F, 200.0F);
       cbox(F, 2.68F, 2.86F, 0.55F, 0.88F, -1.05F, 1.05F, 0.0F, dark);
+      if (!(inCrane && firstPerson)) {  // grille/lamps sit on the cab face, which the seated view skips
       quad(Body, TP(2.705F, 1.22F, -0.55F), TP(2.705F, 1.22F, 0.55F), TP(2.705F, 1.72F, 0.55F), TP(2.705F, 1.72F, -0.55F), black);
       for (int g = 0; g < 3; g++) {
         float u0 = 1.30F + 0.14F * static_cast<float>(g);
@@ -279,6 +280,7 @@ void RacerGame::drawCraneSolid(bool far) {
              TP(2.705F, 1.42F, r - 0.13F), lamp);
         beam(TP(2.2F, 2.2F, 1.0F * s), TP(2.2F, 2.2F, 1.22F * s), 0.02F, k, dark);
         cbox(F, 2.12F, 2.22F, 1.95F, 2.45F, 1.18F * s - 0.08F, 1.18F * s + 0.08F, 0.0F, dark);  // mirror
+      }
       }
       prism(TP(-0.3F, 0.72F, 0.80F), TP(0.45F, 0.72F, 0.80F), 0.22F, k, 8, F.u, steel);  // fuel tank
       cbox(F, -0.4F, 0.4F, 0.50F, 0.88F, -1.00F, -0.62F, 0.0F, dark);  // tool box

@@ -179,6 +179,7 @@ void RacerGame::drawAdtSolid() {
     {
       // burn/realism: grille, lamps, bumper, exhaust stack on the tractor unit.
       const Color black(34.0F, 34.0F, 40.0F), lamp(255.0F, 250.0F, 200.0F);
+      if (!(inAdt && firstPerson)) {
       quad(Body, C.p(1.855F, 0.22F, -0.42F), C.p(1.855F, 0.22F, 0.42F), C.p(1.855F, 0.50F, 0.42F), C.p(1.855F, 0.50F, -0.42F), black);
       for (int g = 0; g < 3; g++) {
         float u0 = 0.27F + 0.08F * static_cast<float>(g);
@@ -188,6 +189,7 @@ void RacerGame::drawAdtSolid() {
         float r = 0.56F * static_cast<float>(s);
         quad(Body, C.p(1.856F, 0.40F, r - 0.07F), C.p(1.856F, 0.40F, r + 0.07F), C.p(1.856F, 0.49F, r + 0.07F),
              C.p(1.856F, 0.49F, r - 0.07F), lamp);
+      }
       }
       cbox(C, 1.85F, 1.97F, 0.10F, 0.24F, -0.72F, 0.72F, 0.0F, dark);
       prism(C.p(0.85F, 0.50F, -0.70F), C.p(0.85F, 1.38F, -0.70F), 0.04F, 1.0F, 6, v3(T.cF), black, false, true);
