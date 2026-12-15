@@ -489,7 +489,9 @@ void shadow(const Frame& F, float hf, float hr) {
   // soft rim. Alpha is also raised where the ground under the machine was
   // dug below the generated surface (shadowed cut floors).
   const int G = gLow ? 5 : 7;
+#ifdef RACER_V4_SPRAY
   Particles::ground(F.p(0.0F, 0.0F, 0.0F), F.f, hf * F.k, hr * F.k);
+#endif
   V3 p[7][7];
   Color c[7][7];
   for (int i = 0; i < G; i++) {

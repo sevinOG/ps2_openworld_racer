@@ -505,7 +505,9 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     gCyc = cyc() - t0;
     return;
   }
+#ifdef RACER_V4_SPRAY
   Particles::updateAndDraw();  // V4: spray goes into the Shadow batch
+#endif
   gNearCut = 0;
   if (gClipOn && gActValid) {
     for (int i = 0; i < kBatches; i++) {

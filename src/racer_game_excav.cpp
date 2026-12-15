@@ -637,7 +637,9 @@ void RacerGame::drawExcavatorSolid() {
   // Blob shadow: a 5x5 grid on the ground under the machine, darkest under
   // the house, fading out at the rim.
   {
+#ifdef RACER_V4_SPRAY
     Particles::ground(TP(0.0F, 0.0F, 0.0F), tF, 2.1F * kExU, 1.75F * kExU);  // V4 spray emitter
+#endif
     const int G = 5;
     V3 p[G][G];
     Color c[G][G];

@@ -1,5 +1,9 @@
 #include "racer_particles.hpp"
 
+// V4: spray is unfinished (particles are simulated but not visible yet), so
+// it is compiled out unless built with -DRACER_V4_SPRAY. Shadows are unaffected.
+#ifdef RACER_V4_SPRAY
+
 #include <math.h>
 #include <stdio.h>
 
@@ -206,6 +210,13 @@ void updateAndDraw() {
   }
   gN = w;
 #ifdef RACER_V4_DBG
+  if (gFrame % 15 == 0 && gN > 0) {
+    const P& q = gP[0];
+    printf("V4POS f=%d p0=(%.2f,%.2f,%.2f) size=%.2f age=%.2f/%.2f eye=(%.2f,%.2f,%.2f) emit0=(%.2f,%.2f) terr=%.2f\n", gFrame,
+           q.x, q.y, q.z, q.size, q.age, q.life, eye.x, eye.y, eye.z, gE[0].x, gE[0].z, Terrain::heightAt(q.x, q.z));
+  }
+#endif
+#ifdef RACER_V4_DBG
   if (gFrame % 60 == 0) {
     printf("V4DBG f=%d reports=%d emitters=%d skipStamp=%d skipSeen=%d tele=%d spawned=%d live=%d |", gFrame, gDbgReports, gNE, gDbgSkipStamp, gDbgSkipSeen, gDbgTele, gDbgSpawn, gN);
     for (int i = 0; i < gNE; i++) printf(" [%.1f,%.1f st=%d seen=%d]", gE[i].x, gE[i].z, gE[i].stamp, gE[i].seen);
@@ -219,3 +230,4 @@ int liveCount() { return gN; }
 
 }  // namespace Particles
 }  // namespace Racer
+#endif  // RACER_V4_SPRAY
