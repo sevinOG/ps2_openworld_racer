@@ -588,13 +588,18 @@ void GroundRenderer::refreshEditedCorners() {
   changedAll = false;
   int cxs[64], czs[64];
   int n = Terrain::storedChunks(cxs, czs, 64);
-  // V1/P1: resample at most one changed coarse chunk every 4 frames (slump
+  // V1/P1: resample at most one changed coarse chunk every 2 frames (slump
   // keeps bumping versions). A chunk whose fine patch just left is done at
   // once, so its edits never vanish for a frame.
-  int throttleLeft = (frame & 3) == 0 ? 1 : 0;
+  // Round robin from a rotating start, so a chunk that keeps changing
+  // (slump next to the machine) cannot starve the others: every changed
+  // coarse chunk is resampled within a few frames. One every 2 frames.
+  int throttleLeft = (frame & 1) == 0 ? 1 : 0;
+  const int rr = n > 0 ? static_cast<int>(frame % static_cast<unsigned>(n)) : 0;
   SeenChunk next[kSeenChunks];
   int nextN = 0;
-  for (int q = 0; q < n; q++) {
+  for (int qq = 0; qq < n; qq++) {
+    const int q = (qq + rr) % n;
     unsigned int v = Terrain::chunkVersion(cxs[q], czs[q]);
     bool changed = true;
     for (int k = 0; k < seenN; k++) {
