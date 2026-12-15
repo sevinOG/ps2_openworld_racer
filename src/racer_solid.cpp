@@ -10,6 +10,7 @@
 #include "gfx/racer_gfx.hpp"
 #include "gfx/racer_hf.hpp"
 #include "gfx/racer_linemodel.hpp"
+#include "gfx/racer_sky.hpp"
 #include "racer_textures_gen.hpp"
 
 namespace Racer {
@@ -103,14 +104,52 @@ float lightOf(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
 }
 
+// Outward normal y of a flat face, turned toward the camera (as lightOf).
+float faceNy(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) return 0.0F;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) ny = -ny;
+  return ny / sqrtf(l2);
+}
+float faceNyV(const V3& p0, const V3& p1, const V3& p2) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) return 0.0F;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) ny = -ny;
+  return ny / sqrtf(l2);
+}
+
 float lightN(const V3& n) {
   float d = n.x * gSun.x + n.y * gSun.y + n.z * gSun.z;
   if (d < 0.0F) d = 0.0F;
   return 0.36F + 0.16F * (n.y + 1.0F) * 0.5F + 0.62F * d;
 }
 
+
+// V3 lighting: warmer sun on lit faces, cooler blue sky fill in shade, and
+// a cheap baked-style occlusion: faces turned down (undersides, recesses
+// under the chassis / bucket) lose some sky fill.
+inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
+  float d = (l - 0.36F - 0.08F * (ny + 1.0F) * 0.5F) / 0.62F;  // sun term 0..1
+  if (d < 0.0F) d = 0.0F;
+  if (d > 1.0F) d = 1.0F;
+  float ao = ny < 0.0F ? 1.0F + 0.28F * ny : 1.0F;  // down faces: up to -28%
+  float amb = (1.0F - d);
+  fr = l * ao * (1.0F + 0.07F * d - 0.10F * amb);
+  fg = l * ao * (1.0F + 0.01F * d - 0.03F * amb);
+  fb = l * ao * (1.0F - 0.10F * d + 0.10F * amb);
+}
+
+float gFaceNy = 0.0F;  // set by the flat-face writers before lit()/setC()
 inline Color lit(const Color& c, float l, float maxV) {
-  float r = c.r * l, g = c.g * l, b = c.b * l;
+  float fr, fg, fb;
+  shadeRGB(l, gFaceNy, fr, fg, fb);
+  float r = c.r * fr, g = c.g * fg, b = c.b * fb;
   return Color(r > maxV ? maxV : r, g > maxV ? maxV : g, b > maxV ? maxV : b, 128.0F);
 }
 
@@ -206,6 +245,7 @@ int lastNearClipped() { return gNearCut; }
 void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 3)) return;
+  gFaceNy = faceNy(p0, p1, p2);
   Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
   b.v[b.n] = p0;
   b.v[b.n + 1] = p1;
@@ -219,6 +259,7 @@ void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& co
 void quad(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& p3, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 6)) return;
+  gFaceNy = faceNy(p0, p1, p2);
   Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
   const Vec4* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
   for (int k = 0; k < 6; k++) {
@@ -233,6 +274,7 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
   // Texture modulate: 128 is the texel as is.
+  gFaceNy = faceNy(p0, p1, p2);
   Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
   const Vec4* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
   const int ix[6] = {0, 1, 2, 0, 2, 3};
@@ -245,7 +287,9 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
 }
 
 inline void setC(Color& d, const Color& c, float l) {
-  float r = c.r * l, g = c.g * l, b = c.b * l;
+  float fr, fg, fb;
+  shadeRGB(l, gFaceNy, fr, fg, fb);
+  float r = c.r * fr, g = c.g * fg, b = c.b * fb;
   d.r = r > 255.0F ? 255.0F : r;
   d.g = g > 255.0F ? 255.0F : g;
   d.b = b > 255.0F ? 255.0F : b;
@@ -282,6 +326,7 @@ float lightF(const V3& p0, const V3& p1, const V3& p2) {
 void tri(int bi, const V3& p0, const V3& p1, const V3& p2, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 3)) return;
+  gFaceNy = faceNyV(p0, p1, p2);
   float l = lightF(p0, p1, p2);
   put(b.v[b.n], p0);
   put(b.v[b.n + 1], p1);
@@ -293,6 +338,7 @@ void tri(int bi, const V3& p0, const V3& p1, const V3& p2, const Color& col) {
 void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 6)) return;
+  gFaceNy = faceNyV(p0, p1, p2);
   float l = lightF(p0, p1, p2);
   Vec4* v = b.v + b.n;
   put(v[0], p0);
@@ -308,6 +354,7 @@ void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const 
 void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv, const Color& col) {
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
+  gFaceNy = faceNyV(p0, p1, p2);
   float l = lightF(p0, p1, p2);
   Vec4* v = b.v + b.n;
   put(v[0], p0);
@@ -350,6 +397,7 @@ void triN(int bi, const V3* p, const V3* n, const Color& col) {
   if (!room(b, 3)) return;
   for (int k = 0; k < 3; k++) {
     put(b.v[b.n + k], p[k]);
+    gFaceNy = n[k].y;
     setC(b.c[b.n + k], col, lightN(n[k]));
   }
   b.n += 3;
@@ -363,6 +411,7 @@ void quadN(int bi, const V3* p, const V3* n, const Color& col) {
   for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
+    gFaceNy = n[ix[k]].y;
     setC(b.c[b.n + k], col, l[ix[k]]);
   }
   b.n += 6;
@@ -376,6 +425,7 @@ void quadUVN(int bi, const V3* p, const V3* n, const float* uv, const Color& col
   for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
+    gFaceNy = n[ix[k]].y;
     setC(b.c[b.n + k], col, l[ix[k]]);
     Vec4& t = b.st[b.n + k];
     t.x = uv[ix[k] * 2];
@@ -495,6 +545,32 @@ void nearClipBatch(B& b, int s, int e) {
 }
 }  // namespace
 
+namespace {
+void fogBatch(Vec4* v, Color* c, int n) {
+  const V3 e = eyePos();
+  float hr, hg, hb;
+  Sky::hazeColor(hr, hg, hb);
+  const float start2 = Sky::kFogStart * Sky::kFogStart;
+  bool any = false;
+  for (int i = 0; i < n; i += 3) {  // sample every third vertex for the range test
+    float dx = v[i].x - e.x, dy = v[i].y - e.y, dz = v[i].z - e.z;
+    if (dx * dx + dy * dy + dz * dz > start2) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) return;
+  for (int i = 0; i < n; i++) {
+    float dx = v[i].x - e.x, dy = v[i].y - e.y, dz = v[i].z - e.z;
+    float f = Sky::fogAmount(sqrtf(dx * dx + dy * dy + dz * dz)) * 0.85F;
+    if (f <= 0.0F) continue;
+    c[i].r += (hr - c[i].r) * f;
+    c[i].g += (hg - c[i].g) * f;
+    c[i].b += (hb - c[i].b) * f;
+  }
+}
+}  // namespace
+
 void drawAll(Tyra::StaticPipeline* stapip) {
   unsigned t0 = cyc();
   gTris = 0;
@@ -519,6 +595,13 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   for (int k = 0; k < kBatches; k++) {
     B& b = gB[order[k]];
     if (b.n <= 0) continue;
+#ifndef RACER_NO_MACHINE_FOG
+    // V3 distance fog for machines: fade vertex colours toward the haze by
+    // distance from the camera (StaPip writes no GS fog F). Only batches
+    // that reach past the fog start pay for it; the batch is rebuilt or
+    // recopied from the cache every frame, so this never accumulates.
+    if (order[k] != Shadow) fogBatch(b.v, b.c, b.n);
+#endif
     Gfx::syncRange(b.v, sizeof(Vec4) * b.n);
     Gfx::syncRange(b.c, sizeof(Color) * b.n);
     if (b.st) Gfx::syncRange(b.st, sizeof(Vec4) * b.n);

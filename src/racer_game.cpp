@@ -6,6 +6,7 @@
 #endif
 #include "bench_trace.hpp"
 #include "gfx/racer_linemodel.hpp"
+#include "gfx/racer_sky.hpp"
 #include "racer_profile.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_cooling.hpp"
@@ -5209,6 +5210,9 @@ void RacerGame::loop() {
   unsigned int beginMark = eeCycles();
 #endif
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
+#ifndef RACER_NO_SKY
+  Sky::drawSky(&engine->renderer.core, camPos, camLook);  // V3 sky (PATH3, before the ground)
+#endif
 #ifdef RACER_PROFILE
   gProf.noteBeginFrame(eeCycles() - beginMark);
 #endif
