@@ -27,6 +27,7 @@ struct P {
   float age, life;
   float size;
   float r, g, b;
+  bool dirt;
   float floorY;  // terrain height where it was born
 };
 
@@ -74,14 +75,16 @@ void spawn(const E& e, unsigned& rng, float mx, float mz, float spd, bool dug) {
   p.vy = 1.6F + 1.8F * frand(rng) + kick * 0.5F;
   p.age = 0.0F;
   p.life = 0.6F + 0.5F * frand(rng);
-  p.size = 0.26F + 0.18F * frand(rng);
-  // Mostly snow; dirt-coloured when working dug ground.
-  // Powder snow reads as a cool blue-grey against the white snow (white on
-  // white was invisible); clods of dirt when working dug ground.
-  if (dug && frand(rng) < 0.45F) {
-    p.r = 124.0F; p.g = 94.0F; p.b = 64.0F;
+  p.size = 0.24F + 0.16F * frand(rng);
+  // Lit snow puff: warm brownish white, lighter than the cool lavender snow
+  // (blue-grey 176,186,214 matched the snow ~190,190,215 and vanished). Dirt
+  // clods when working dug ground.
+  p.dirt = dug && frand(rng) < 0.45F;
+  float j = srnd(rng) * 8.0F;
+  if (p.dirt) {
+    p.r = 112.0F + j; p.g = 84.0F + j; p.b = 56.0F + j;
   } else {
-    p.r = 176.0F; p.g = 186.0F; p.b = 214.0F;
+    p.r = 240.0F + j; p.g = 230.0F + j; p.b = 208.0F + j;
   }
 }
 
@@ -186,8 +189,8 @@ void updateAndDraw() {
     p.z += p.vz * kDt;
     if (p.y < p.floorY - 0.3F) continue;
     float t = p.age / p.life;
-    float a = 112.0F * (1.0F - t) * (t < 0.1F ? t / 0.1F : 1.0F);
-    float s = p.size * (1.0F + 1.6F * t);
+    float a = 120.0F * (1.0F - t) * (t < 0.1F ? t / 0.1F : 1.0F);
+    float s = p.size * (1.0F + 1.2F * t);
     // Billboard basis from the view direction.
     float vx = p.x - eye.x, vz = p.z - eye.z;
     float vl = sqrtf(vx * vx + vz * vz);
@@ -200,10 +203,14 @@ void updateAndDraw() {
     V3 ctr(p.x, p.y, p.z);
     V3 q0(p.x - rx * s, p.y - s, p.z - rz * s), q1(p.x + rx * s, p.y - s, p.z + rz * s);
     V3 q2(p.x + rx * s, p.y + s, p.z + rz * s), q3(p.x - rx * s, p.y + s, p.z - rz * s);
-    Color cc(p.r, p.g, p.b, a), ce(p.r, p.g, p.b, 0.0F);
-    Solid::triRaw(Solid::Shadow, ctr, q0, q1, cc, ce, ce);
+    // Rim keeps some alpha so the puff has a body; bottom corners are shaded.
+    float ar = a * 0.12F;
+    Color cc(p.r, p.g, p.b, a), ce(p.r, p.g, p.b, ar);
+    float k = p.dirt ? 0.85F : 0.78F;
+    Color cd(p.r * k, p.g * k, p.b * k, a), cde(p.r * k, p.g * k, p.b * k, ar);
+    Solid::triRaw(Solid::Shadow, ctr, q0, q1, cd, cde, cde);  // bottom
     Solid::triRaw(Solid::Shadow, ctr, q1, q2, cc, ce, ce);
-    Solid::triRaw(Solid::Shadow, ctr, q2, q3, cc, ce, ce);
+    Solid::triRaw(Solid::Shadow, ctr, q2, q3, cc, ce, ce);    // top
     Solid::triRaw(Solid::Shadow, ctr, q3, q0, cc, ce, ce);
     if (w != i) gP[w] = p;
     w++;
