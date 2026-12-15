@@ -10,6 +10,8 @@
 
 #include <tyra>
 
+#include "renderer/core/renderer_core.hpp"
+
 namespace Racer {
 namespace TerrainTex {
 
@@ -25,6 +27,15 @@ enum Id {
 // Once, after the engine is up. Builds the Tyra textures from the embedded
 // data. VRAM is allocated by Tyra on first use (first textured draw).
 void init();
+// V2 integrate: remember the renderer so the terrain texture can be
+// uploaded to GS VRAM (Tyra allocates on first use).
+void bindCore(Tyra::RendererCore* core);
+// Uploads the snow texture (once) and returns its GS buffers, or id 0 if
+// no core was bound. CLUT is rescaled so the mean texel is ~128 (neutral
+// modulate): the terrain vertex colours keep their material and lighting.
+Tyra::RendererCoreTextureBuffers groundBuffers();
+// 1 / world units per tile.
+float uvScale();
 Tyra::Texture* texture(Id id);
 
 // VRAM the five textures take once uploaded: texels (page rounded) + CLUTs.

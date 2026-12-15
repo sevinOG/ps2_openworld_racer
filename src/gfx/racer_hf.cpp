@@ -10,6 +10,8 @@
 #include "debug/debug.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_gfx.hpp"
+#include "racer_terrain_tex.hpp"
+#include <draw_types.h>
 
 // Same objects the assembler emits for .name RacerHfVU1 / VU1DrawFinish.
 extern u32 RacerHfVU1_CodeStart __attribute__((section(".vudata")));
@@ -230,6 +232,17 @@ int updateChain(Mesh& m) {
   return 1;
 }
 
+bool gTexOn = false;
+
+void addPrimTex(packet2_t* packet, u32 addr, u32 hi) {
+  packet2_utils_vu_open_unpack(packet, addr, false);
+  packet2_add_u32(packet, 0x8000);      // nloop 0, EOP
+  packet2_add_u32(packet, hi);          // PRE, PRIM|TME, nreg 3
+  packet2_add_u32(packet, 0x512);       // ST, RGBAQ, XYZ2
+  packet2_add_u32(packet, 0);
+  packet2_utils_vu_close_unpack(packet);
+}
+
 void addPrim(packet2_t* packet, u32 addr, u32 hi) {
   packet2_utils_vu_open_unpack(packet, addr, false);
   packet2_add_u32(packet, 0x8000);      // nloop 0, EOP
@@ -262,8 +275,23 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
 
   // PRIM_TRIANGLE_STRIP = 4, PRIM_TRIANGLE_FAN = 5, IIP gouraud. EOP set.
   // The VU adds the vertex count into the low word.
-  addPrim(frame, kPrimStrip, 0x20064000);
-  addPrim(frame, kPrimFan, 0x2006C000);
+  // V2: textured (TME, bit 4 of PRIM: +0x80000) with 3 registers
+  // ST, RGBAQ, XYZ2 (NREG 3 in the top nibble, regs 0x512).
+  if (gTexOn) {
+    addPrimTex(frame, kPrimStrip, 0x300E4000);
+    addPrimTex(frame, kPrimFan, 0x300EC000);
+  } else {
+    addPrim(frame, kPrimStrip, 0x20064000);
+    addPrim(frame, kPrimFan, 0x2006C000);
+  }
+
+  // V2: UV scale (1/tile, 0, 1/tile, 0) at qword 7.
+  packet2_utils_vu_open_unpack(frame, 7, false);
+  packet2_add_float(frame, TerrainTex::uvScale());
+  packet2_add_float(frame, 0.0F);
+  packet2_add_float(frame, TerrainTex::uvScale());
+  packet2_add_float(frame, 0.0F);
+  packet2_utils_vu_close_unpack(frame);
 
   const float planes[7][4] = {
       {0, 0, 0, 1}, {-1, 0, 0, kGuardIn}, {1, 0, 0, kGuardIn}, {0, -1, 0, kGuardIn}, {0, 1, 0, kGuardIn}, {0, 0, -1, 1}, {0, 0, 1, 1},
@@ -322,7 +350,46 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
   TYRA_PROF_RENDER_FLUSH();
 }
 
+// V2: bind the terrain texture on the GS through PATH3 before the VU1
+// kick. PATH3 and PATH1 are ordered by the GIF only per transfer, so wait
+// for PATH3 to finish.
+void bindTexture() {
+  gTexOn = false;
+#ifndef RACER_V2_NOTEX
+  Tyra::RendererCoreTextureBuffers b = TerrainTex::groundBuffers();
+  if (b.id == 0 || !b.core || !b.clut) return;
+  static packet2_t* pkt = nullptr;
+  if (!pkt) pkt = packet2_create(8, P2_TYPE_NORMAL, P2_MODE_NORMAL, true);
+  packet2_reset(pkt, false);
+  packet2_add_u64(pkt, GIF_SET_TAG(4, 1, 0, 0, GIF_FLG_PACKED, 1));
+  packet2_add_u64(pkt, GIF_REG_AD);
+  clutbuffer_t cb;
+  cb.address = b.clut->address;
+  cb.psm = b.clut->psm;
+  cb.storage_mode = CLUT_STORAGE_MODE1;
+  cb.start = 0;
+  cb.load_method = CLUT_LOAD;
+  packet2_utils_gs_add_texbuff_clut(pkt, b.core, &cb);
+  lod_t lod;
+  lod.calculation = LOD_USE_K;
+  lod.max_level = 0;
+  lod.mag_filter = LOD_MAG_LINEAR;
+  lod.min_filter = LOD_MIN_LINEAR;
+  lod.mipmap_select = LOD_MIPMAP_REGISTER;
+  lod.l = 0;
+  lod.k = 0.0F;
+  packet2_utils_gs_add_lod(pkt, &lod);
+  packet2_add_2x_s64(pkt, GS_SET_CLAMP(0, 0, 0, 0, 0, 0), GS_REG_CLAMP);
+  packet2_add_2x_s64(pkt, GS_SET_TEXA(0x80, 0, 0x80), GS_REG_TEXA);
+  dma_channel_wait(DMA_CHANNEL_GIF, 0);
+  dma_channel_send_packet2(pkt, DMA_CHANNEL_GIF, true);
+  dma_channel_wait(DMA_CHANNEL_GIF, 0);
+  gTexOn = true;
+#endif
+}
+
 int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
+  bindTexture();
   if (nMeshes < 0 || nMeshes > 64) trap("meshes", static_cast<unsigned>(nMeshes), 64);
   uploadProgram();
   void* list[64];

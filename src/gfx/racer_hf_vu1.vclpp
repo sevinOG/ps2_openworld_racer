@@ -16,9 +16,11 @@
 ;   32     positions. Grid: 289, overwritten with clip space.
 ;          Quads: `count` world verts.
 ;   colors Grid: 321 (32+289). Quads: 32+count.
-;   610    GS output buffer 0 (giftag + 34 verts * 2 = 69)
-;   680    GS output buffer 1. The next xgkick stalls until the
-;          previous PATH1 transfer finishes, so the buffers alternate.
+;   610    GS output buffer 0 (giftag + 34 verts * 3 = 103): V2 textured
+;          vertices are ST, RGBAQ, XYZ2. One buffer: the next xgkick waits
+;          for the previous PATH1 transfer.
+;   915/927 clip polygon UV A / B (V2)
+;   7      V2 UV scale (1/tile, 0, 1/tile, 0): u = x/tile, v = z/tile
 ;   760    16x16 mask, 256 words. 0 draws, nonzero skips (span detail).
 ;   830/842 clip polygon A, 12 verts
 ;   854/866 clip polygon B
@@ -49,6 +51,15 @@ in_hw_clip CLIP
     madd           vert,       m3,      vert[w]
 #endmacro
 
+#macro MakeUV: dst, w
+    mul            uvtmp,      w,       uvscale
+    mr32           uvtmp2,     uvtmp
+    mr32           uvtmp2,     uvtmp2
+    sub            dst,        vf00,    vf00
+    add.x          dst,        uvtmp,   vf00[x]
+    add.y          dst,        uvtmp2,  vf00[y]
+#endmacro
+
 #macro ShadeStore: dest
     div            q,          vf00[w], vert[w]
     mul.xyz        vert,       vert,    q
@@ -59,10 +70,14 @@ in_hw_clip CLIP
     mini.xyz       rgba,       rgba,    i
     max.xyz        rgba,       rgba,    vf00[x]
     ftoi0          rgba,       rgba
-    sq             rgba,       0(dest)
-    sq.xyz         vert,       1(dest)
+    sq             rgba,       1(dest)
+    sq.xyz         vert,       2(dest)
     iaddiu         adc,        vi00,    0x7FFF
-    isw.w          adc,        1(dest)
+    isw.w          adc,        2(dest)
+    ; STQ: q = 1/w from the divide above (perspective-correct ST).
+    mul.z          stv,        stv,     vf00[x]
+    add.z          stv,        vf00,    q
+    sq             stv,        0(dest)
 #endmacro
 
 #macro Dot: dst, v, pln
@@ -77,10 +92,13 @@ in_hw_clip CLIP
     div            q,          di[x],   denom[x]
     sub            opos,       jpos,    ipos
     sub            ocol,       jcol,    icol
+    sub            ouv,        juv,     iuv
     mul            opos,       opos,    q
     mul            ocol,       ocol,    q
+    mul            ouv,        ouv,     q
     add            opos,       ipos,    opos
     add            ocol,       icol,    ocol
+    add            ouv,        iuv,     ouv
 #endmacro
 
 #macro StoreIf: skip
@@ -90,6 +108,8 @@ in_hw_clip CLIP
     sq             opos,       0(adr)
     iadd           adr,        dc,      outn
     sq             ocol,       0(adr)
+    iadd           adr,        du,      outn
+    sq             ouv,        0(adr)
     iaddiu         outn,       outn,    1
 #endmacro
 
@@ -139,6 +159,7 @@ in_hw_clip CLIP
     lq             m3,         3(vi00)
     lq             scale,      4(vi00)
     lq             guardv,     29(vi00)
+    lq             uvscale,    7(vi00)
     iadd           bufsel,     vi00,    vi00
     iaddiu         one,        vi00,    1
     iaddiu         three,      vi00,    3
@@ -158,15 +179,8 @@ grid_plain:
 grid_clip:
     iadd           plain,      vi00,    vi00
 grid_xform:
-    iaddiu         np,         vi00,    32
-    iaddiu         left,       vi00,    289
-xform:
-    lq             vert,       0(np)
-    Xform{ }
-    sq             vert,       0(np)
-    iaddiu         np,         np,      1
-    iaddi          left,       left,    -1
-    ibne           left,       vi00,    xform
+    ; V2: grid positions stay in world space; they are transformed
+    ; where they are used, so UVs can be made from them.
     iadd           row,        vi00,    vi00
     iaddiu         rowBase,    vi00,    32
 row_loop:
@@ -206,6 +220,18 @@ mask_got:
     lq             cv1,        1(adr)
     lq             cv2,        17(adr)
     lq             cv3,        18(adr)
+    add            vert,       cv0,     vf00[x]
+    Xform{ }
+    add            cv0,        vert,    vf00[x]
+    add            vert,       cv1,     vf00[x]
+    Xform{ }
+    add            cv1,        vert,    vf00[x]
+    add            vert,       cv2,     vf00[x]
+    Xform{ }
+    add            cv2,        vert,    vf00[x]
+    add            vert,       cv3,     vf00[x]
+    Xform{ }
+    add            cv3,        vert,    vf00[x]
     sub            wt0,        vf00,    vf00
     sub            wt1,        vf00,    vf00
     sub            wt2,        vf00,    vf00
@@ -303,6 +329,9 @@ quad_set:
 quad_loop:
     iblez          count,      prog_end
     lq             vert,       0(src)
+    MakeUV{ qv0, vert }
+    iaddiu         adr,        vi00,    915
+    sq             qv0,       0(adr)
     Xform{ }
     iaddiu         adr,        vi00,    830
     sq             vert,       0(adr)
@@ -310,6 +339,9 @@ quad_loop:
     iaddiu         adr,        vi00,    842
     sq             rgba,       0(adr)
     lq             vert,       1(src)
+    MakeUV{ qv1, vert }
+    iaddiu         adr,        vi00,    916
+    sq             qv1,       0(adr)
     Xform{ }
     iaddiu         adr,        vi00,    831
     sq             vert,       0(adr)
@@ -317,6 +349,9 @@ quad_loop:
     iaddiu         adr,        vi00,    843
     sq             rgba,       0(adr)
     lq             vert,       2(src)
+    MakeUV{ qv2, vert }
+    iaddiu         adr,        vi00,    917
+    sq             qv2,       0(adr)
     Xform{ }
     iaddiu         adr,        vi00,    832
     sq             vert,       0(adr)
@@ -325,6 +360,9 @@ quad_loop:
     sq             rgba,       0(adr)
     iadd           adr,        src,     off3
     lq             vert,       0(adr)
+    MakeUV{ qv3, vert }
+    iaddiu         adr,        vi00,    918
+    sq             qv3,        0(adr)
     Xform{ }
     iaddiu         adr,        vi00,    833
     sq             vert,       0(adr)
@@ -386,6 +424,7 @@ quad_loop:
     ibne           chk,       vi00,    do_clip
     iaddiu         fPos,       vi00,    830
     iaddiu         fCol,       vi00,    842
+    iaddiu         fUV,        vi00,    915
     iaddiu         fN,         vi00,    4
     b              emit_fan
 
@@ -395,8 +434,6 @@ emit_strip:
     iaddiu         span,       span,    1
     iadd           nvert,      span,    span
     iaddiu         kick,       vi00,    610
-    ibeq           bufsel,     vi00,    strip_fill
-    iaddiu         kick,       vi00,    680
 strip_fill:
     lq             gt,         5(vi00)
     sq             gt,         0(kick)
@@ -408,28 +445,27 @@ strip_fill:
 strip_v:
     iadd           adr,        sBase,   slot
     lq             vert,       0(adr)
+    MakeUV{ stv, vert }
+    Xform{ }
     iaddiu         adr,        adr,     289
     lq             rgba,       0(adr)
     ShadeStore{ dst }
-    iaddiu         dst,        dst,     2
+    iaddiu         dst,        dst,     3
     iadd           adr,        sBase,   slot
     iaddiu         adr,        adr,     17
     lq             vert,       0(adr)
+    MakeUV{ stv, vert }
+    Xform{ }
     iaddiu         adr,        adr,     289
     lq             rgba,       0(adr)
     ShadeStore{ dst }
-    iaddiu         dst,        dst,     2
+    iaddiu         dst,        dst,     3
     ibeq           slot,       sLast,   strip_kick
     iaddiu         slot,       slot,    1
     b              strip_v
 strip_kick:
     xgkick         kick
 --barrier
-    ibeq           bufsel,     vi00,    strip_set1
-    iadd           bufsel,     vi00,    vi00
-    b              emit_return
-strip_set1:
-    iaddiu         bufsel,     vi00,    1
     b              emit_return
 
 ; ---- emit a fan. fPos, fCol, fN set by the caller. ----
@@ -437,8 +473,6 @@ emit_fan:
     iaddi          tmp,        fN,      -3
     ibltz          tmp,        emit_return
     iaddiu         kick,       vi00,    610
-    ibeq           bufsel,     vi00,    fan_fill
-    iaddiu         kick,       vi00,    680
 fan_fill:
     lq             gt,         6(vi00)
     sq             gt,         0(kick)
@@ -452,17 +486,14 @@ fan_v:
     lq             vert,       0(adr)
     iadd           adr,        fCol,    slot
     lq             rgba,       0(adr)
+    iadd           adr,        fUV,     slot
+    lq             stv,        0(adr)
     ShadeStore{ dst }
-    iaddiu         dst,        dst,     2
+    iaddiu         dst,        dst,     3
     iaddiu         slot,       slot,    1
     ibne           slot,       fN,      fan_v
     xgkick         kick
 --barrier
-    ibeq           bufsel,     vi00,    fan_set1
-    iadd           bufsel,     vi00,    vi00
-    b              emit_return
-fan_set1:
-    iaddiu         bufsel,     vi00,    1
 
 emit_return:
     ilw.x          retid,      909(vi00)
@@ -482,6 +513,10 @@ grid_clip_then:
     LoadGrid{ }
     iadd           adr,        rowBase, col
     lq             vert,       0(adr)
+    MakeUV{ stv, vert }
+    iaddiu         dp,         vi00,    915
+    sq             stv,        0(dp)
+    Xform{ }
     iaddiu         dp,         vi00,    830
     sq             vert,       0(dp)
     iaddiu         adr,        adr,     289
@@ -491,6 +526,10 @@ grid_clip_then:
     iadd           adr,        rowBase, col
     iaddiu         adr,        adr,     1
     lq             vert,       0(adr)
+    MakeUV{ stv, vert }
+    iaddiu         dp,         vi00,    916
+    sq             stv,        0(dp)
+    Xform{ }
     iaddiu         dp,         vi00,    831
     sq             vert,       0(dp)
     iaddiu         adr,        adr,     289
@@ -500,6 +539,10 @@ grid_clip_then:
     iadd           adr,        rowBase, col
     iaddiu         adr,        adr,     18
     lq             vert,       0(adr)
+    MakeUV{ stv, vert }
+    iaddiu         dp,         vi00,    917
+    sq             stv,        0(dp)
+    Xform{ }
     iaddiu         dp,         vi00,    832
     sq             vert,       0(dp)
     iaddiu         adr,        adr,     289
@@ -509,6 +552,10 @@ grid_clip_then:
     iadd           adr,        rowBase, col
     iaddiu         adr,        adr,     17
     lq             vert,       0(adr)
+    MakeUV{ stv, vert }
+    iaddiu         dp,         vi00,    918
+    sq             stv,        0(dp)
+    Xform{ }
     iaddiu         dp,         vi00,    833
     sq             vert,       0(dp)
     iaddiu         adr,        adr,     289
@@ -531,6 +578,7 @@ quad_advance:
 do_clip:
     iaddiu         sp,         vi00,    830
     iaddiu         sc,         vi00,    842
+    iaddiu         su,         vi00,    915
     iaddiu         dp,         vi00,    854
     iaddiu         dc,         vi00,    866
     iaddiu         nv,         vi00,    4
@@ -543,6 +591,14 @@ plane_loop:
     iaddiu         adr,        vi00,    20
     iadd           adr,        adr,     pl
     lq             pln,        0(adr)
+    ; du is the other UV buffer: 915 <-> 927 (saves an integer register).
+    iaddiu         tmp,        vi00,    915
+    ibeq           su,         tmp,     du_is_b
+    iaddiu         du,         vi00,    915
+    b              du_done
+du_is_b:
+    iaddiu         du,         vi00,    927
+du_done:
     iadd           outn,       vi00,    vi00
     iadd           edge,       vi00,    vi00
 edge_loop:
@@ -550,6 +606,8 @@ edge_loop:
     lq             ipos,       0(adr)
     iadd           adr,        sc,      edge
     lq             icol,       0(adr)
+    iadd           adr,        su,      edge
+    lq             iuv,        0(adr)
     iaddiu         jdx,        edge,    1
     ibne           jdx,        nv,      j_ready
     iadd           jdx,        vi00,    vi00
@@ -558,6 +616,8 @@ j_ready:
     lq             jpos,       0(adr)
     iadd           adr,        sc,      jdx
     lq             jcol,       0(adr)
+    iadd           adr,        su,      jdx
+    lq             juv,        0(adr)
     ; An integer load keeps only the low 16 bits of a float, which drops
     ; the sign. Read the sign through the clip flags instead: with w = 0,
     ; clipw sets the -x bit (0x2) exactly when the dot is negative.
@@ -579,12 +639,14 @@ j_ready:
     iadd           sI,         VI01,    vi00
 --barrier
     fcand          VI01,       0x000002
-    iadd           sJ,         VI01,    vi00
+    isw.x          VI01,       900(vi00)
 --barrier
-    ibne           sJ,         vi00,    j_out
+    ilw.x          tmp,        900(vi00)
+    ibne           tmp,        vi00,    j_out
     ibne           sI,         vi00,    cross_in
     add            opos,       jpos,    vf00[x]
     add            ocol,       jcol,    vf00[x]
+    add            ouv,        juv,     vf00[x]
     StoreIf{ edge_next }
     b              edge_next
 cross_in:
@@ -592,6 +654,7 @@ cross_in:
     StoreIf{ edge_next }
     add            opos,       jpos,    vf00[x]
     add            ocol,       jcol,    vf00[x]
+    add            ouv,        juv,     vf00[x]
     StoreIf{ edge_next }
     b              edge_next
 j_out:
@@ -608,6 +671,8 @@ edge_next:
     iadd           tmp,        sc,      vi00
     iadd           sc,         dc,      vi00
     iadd           dc,         tmp,     vi00
+    iaddiu         tmp,        vi00,    1842
+    isub           su,         tmp,     su
     iadd           nv,         outn,    vi00
     iaddiu         pl,         pl,      1
     b              plane_loop
@@ -616,6 +681,7 @@ planes_done:
     ibltz          tmp,        emit_return
     iadd           fPos,       sp,      vi00
     iadd           fCol,       sc,      vi00
+    iadd           fUV,        su,      vi00
     iadd           fN,         nv,      vi00
     b              emit_fan
 

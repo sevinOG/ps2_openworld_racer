@@ -17,6 +17,11 @@ using Tyra::Color;
 
 Tyra::Texture* gTex[Count] = {nullptr, nullptr, nullptr, nullptr, nullptr};
 bool gInit = false;
+Tyra::RendererCore* gCore = nullptr;
+// Snow CLUT rescaled to mean ~128 per channel (CSM1 order kept).
+alignas(128) unsigned char gSnowModClut[1024];
+Tyra::Texture* gSnowMod = nullptr;
+
 
 Tyra::Texture* makeTex(const unsigned char* idx, const unsigned char* clut, int size) {
   Tyra::TextureBuilderData d;
@@ -49,8 +54,37 @@ inline float smooth(float e0, float e1, float x) {
 
 }  // namespace
 
+void bindCore(Tyra::RendererCore* core) { gCore = core; }
+
+float uvScale() { return 1.0F / kTileUnits; }
+
+namespace {
+void unswizzle(unsigned char* t4) {
+  for (int i = 0; i < 256; i++)
+    if ((i & 0x18) == 8)
+      for (int k = 0; k < 4; k++) {
+        unsigned char t = t4[i * 4 + k];
+        t4[i * 4 + k] = t4[(i + 8) * 4 + k];
+        t4[(i + 8) * 4 + k] = t;
+      }
+}
+}  // namespace
+
 void init() {
   if (gInit) return;
+  {
+    unsigned char tmp[1024];
+    for (int i = 0; i < 1024; i++) tmp[i] = kTTSnowClut[i];
+    unswizzle(tmp);
+    for (int i = 0; i < 256; i++)
+      for (int k = 0; k < 3; k++) {
+        float v = 128.0F + (tmp[i * 4 + k] * 128.0F / kMean[Snow][k] - 128.0F) * 2.5F;
+        tmp[i * 4 + k] = static_cast<unsigned char>(v > 255.0F ? 255.0F : v + 0.5F);
+      }
+    unswizzle(tmp);
+    for (int i = 0; i < 1024; i++) gSnowModClut[i] = tmp[i];
+    gSnowMod = makeTex(kTTSnowIdx, gSnowModClut, 128);
+  }
   gTex[Snow] = makeTex(kTTSnowIdx, kTTSnowClut, 128);
   gTex[DugSnow] = makeTex(kTTDugSnowIdx, kTTDugSnowClut, 128);
   gTex[Dirt] = makeTex(kTTDirtIdx, kTTDirtClut, 128);
@@ -153,8 +187,19 @@ float detailFade(float d) {
   return 1.0F - smooth(12.0F, 40.0F, d);
 }
 
+Tyra::RendererCoreTextureBuffers groundBuffers() {
+  Tyra::RendererCoreTextureBuffers none;
+  none.id = 0;
+  none.core = nullptr;
+  none.clut = nullptr;
+  if (!gCore) return none;
+  init();
+  return gCore->texture.useTexture(gSnowMod);
+}
+
 #ifdef RACER_V2_TEXDEMO
 namespace {
+
 
 constexpr int kDemoVerts = 5 * 6;
 Vec4* gDV = nullptr;
