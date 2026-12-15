@@ -135,9 +135,10 @@ void RacerGame::updateAdtCamera(float dt) {
     // C1: driver's eye in the cab (cab shell is skipped in this view), looking
     // forward over the hood. cabPoint takes cab-frame units (frame scale 1).
     (void)dt;
-    Vec4 eye = T.cabPoint(1.10F, 1.12F, -0.25F);
+    // High and to the left, back in the cab, looking over the hood.
+    Vec4 eye = T.cabPoint(-0.20F, 1.35F, -0.18F);
     Vec4 fwd = T.cF, up = T.cU;
-    const float pitch = -0.21F;  // horizon around the upper third
+    const float pitch = -0.10F;  // horizon around the upper-middle third on level ground
     float cp = cosf(pitch), sp = sinf(pitch);
     camPos = eye;
     camLook = Vec4(eye.x + (fwd.x * cp + up.x * sp) * 4.0F, eye.y + (fwd.y * cp + up.y * sp) * 4.0F,
@@ -215,7 +216,7 @@ void RacerGame::drawAdtSolid() {
       cbox(C, 1.46F, 1.56F, 0.50F, 0.64F, -0.62F, 0.62F, 0.02F, cabDark);
       for (int s = -1; s <= 1; s += 2) {
         float r = 0.58F * static_cast<float>(s);
-        beam(C.p(1.52F, 0.60F, r), C.p(1.46F, 1.25F, r), 0.035F, 1.0F, yellowD);
+        beam(C.p(1.52F, 0.60F, r), C.p(1.46F, 1.25F, r), 0.05F, 1.0F, yellowD);
       }
     }
     // Dump body: a tub (floor, two sides, head board), tail open.
