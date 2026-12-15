@@ -120,10 +120,10 @@ inline Color splitColor(const Color& c00, const Color& c10, const Color& c01, co
                splitLerp(c00.b, c10.b, c01.b, c11.b, u, v), 128.0F);
 }
 // Fine-patch geomorph band (fine quads) next to a coarse-facing edge.
-constexpr int kMorphBand = 6;
+constexpr int kMorphBand = 4;
 // Ring-to-outer geomorph: ring corners this many chunks from the focus
 // start blending toward the outer LOD surface, fully on it at kRing.
-constexpr int kOuterMorph0 = 10;
+constexpr int kOuterMorph0 = 11;
 
 inline unsigned int cyc() {
   unsigned int c;
@@ -575,6 +575,10 @@ void GroundRenderer::refreshEditedCorners() {
   changedAll = false;
   int cxs[64], czs[64];
   int n = Terrain::storedChunks(cxs, czs, 64);
+  // V1/P1: resample at most one changed coarse chunk every 4 frames (slump
+  // keeps bumping versions). A chunk whose fine patch just left is done at
+  // once, so its edits never vanish for a frame.
+  int throttleLeft = (frame & 3) == 0 ? 1 : 0;
   SeenChunk next[kSeenChunks];
   int nextN = 0;
   for (int q = 0; q < n; q++) {
@@ -613,6 +617,31 @@ void GroundRenderer::refreshEditedCorners() {
         }
       }
       nextN++;
+    }
+    if (changed && !defer) {
+      bool justLeft = false;
+      for (int f = 0; f < kFineSlots; f++) {
+        if (fine[f].valid && fine[f].cx == cxs[q] && fine[f].cz == czs[q] && fine[f].used + 8 >= frame) {
+          justLeft = true;
+          break;
+        }
+      }
+      if (!justLeft && findEditChunk(cxs[q], czs[q])) {
+        if (throttleLeft > 0) {
+          throttleLeft--;
+        } else {
+          defer = true;  // keep the old version: still reads as changed
+          if (nextN > 0 && next[nextN - 1].cx == cxs[q] && next[nextN - 1].cz == czs[q]) {
+            next[nextN - 1].ver = v + 1;
+            for (int k = 0; k < seenN; k++) {
+              if (seenChunks[k].cx == cxs[q] && seenChunks[k].cz == czs[q]) {
+                next[nextN - 1].ver = seenChunks[k].ver;
+                break;
+              }
+            }
+          }
+        }
+      }
     }
     if (!changed || defer) continue;
     refreshEditChunk(cxs[q], czs[q]);
@@ -1788,7 +1817,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   }
   // V1: geomorph band refresh, at most kBandBudget boxes a frame.
   {
-    constexpr int kBandBudget = 2;
+    constexpr int kBandBudget = 1;
     const int lo = -kApron, hi = 31 + kApron, bandC = 2 * kMorphBand + 1;
     int left = kBandBudget;
     for (int k = 0; k < sel && left > 0; k++) {
@@ -1902,7 +1931,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       }
     }
 #ifndef RACER_NO_OUTER_LOD
-    outerPending = true;
+    outerLag = true;  // V1/P1: edited heights only; rebuilt later, coalesced
 #endif
   }
   // 3. Coarse ring, minus the fine chunks. The ring lives in a toroidal
@@ -1924,9 +1953,19 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     ringFcz = fcz;
     // V1: the ring-to-outer geomorph depends on the focus; the live quads
     // in that band are rewritten a few a frame (below), not all at once.
+    // Next frame (not with this frame's outer rebuild), and only once the
+    // focus is 2 chunks from the one the morph used (half the rewrites).
+    {
+      int mdx = fcx - morphFx, mdz = fcz - morphFz;
+      if (morphFx == 0x7fffffff || mdx > 1 || mdx < -1 || mdz > 1 || mdz < -1) morphCursor = -2;
+    }
+  } else if (morphCursor == -2) {
     morphCursor = 0;
   }
   if (morphCursor >= 0) {
+    const int ofx = morphFx, ofz = morphFz;
+    morphFx = fcx;
+    morphFz = fcz;
     // All band quads in one frame (a split rewrite would leave corners
     // shared by quads morphed for different focuses: cracks). One cache
     // writeback for the whole ring instead of one per quad.
@@ -1939,7 +1978,9 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       if (ringQMode[j][i] != 1) continue;
       int dx = ringQX[j][i] - fcx, dz = ringQZ[j][i] - fcz;
       int a = dx < 0 ? -dx : dx + 1, b = dz < 0 ? -dz : dz + 1;
-      if ((a > b ? a : b) <= kOuterMorph0) continue;
+      int ox = ringQX[j][i] - ofx, oz = ringQZ[j][i] - ofz;
+      int a2 = ox < 0 ? -ox : ox + 1, b2 = oz < 0 ? -oz : oz + 1;
+      if ((a > b ? a : b) <= kOuterMorph0 && (a2 > b2 ? a2 : b2) <= kOuterMorph0) continue;
       if (!ringCached(ringQX[j][i], ringQZ[j][i]) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i]) ||
           !ringCached(ringQX[j][i], ringQZ[j][i] + 1) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i] + 1)) continue;
       writeRingQuad(i, j, ringQX[j][i], ringQZ[j][i], true);
@@ -1997,6 +2038,13 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // rebuild the edited-chunk mesh in the same frame, or an edited chunk
   // whose fine patch just left is drawn by neither for a frame.
   const bool ringChangedBefore = ringPackDirty;
+#ifndef RACER_NO_OUTER_LOD
+  // V1/P1: a lagged outer rebuild runs at most every 8 frames and never in
+  // a frame that repacks the ring or rebuilt the outer already.
+  if (outerLag && !ringPackDirty && outerFx == fcx && outerFz == fcz && frame - outerBuiltFrame >= 8) {
+    buildOuter(fcx, fcz);
+  }
+#endif
   packRing(fcx, fcz);
   if (editSetChanged) {
     // A chunk started or stopped being drawn from its grid: repack the
@@ -2539,6 +2587,8 @@ void GroundRenderer::buildOuter(int fcx, int fcz) {
   outerFx = fcx;
   outerFz = fcz;
   outerPending = false;
+  outerLag = false;
+  outerBuiltFrame = frame;
   int budget = kOuterBudget;
   int n = 0;
   Vec4* v = &ringTriV[kRingSlots * kRingSlots * 6];
@@ -2720,7 +2770,8 @@ char GroundRenderer::debugChunk(int cx, int cz) const {
 void GroundRenderer::morphCorner(int cx, int cz, float* h, Color* c) {
 #ifndef RACER_NO_OUTER_LOD
   if (!(cx & 1) && !(cz & 1)) return;
-  int rx = cx - ringFcx, rz = cz - ringFcz;
+  if (morphFx == 0x7fffffff) return;
+  int rx = cx - morphFx, rz = cz - morphFz;
   int a = rx < 0 ? -rx : rx, b = rz < 0 ? -rz : rz;
   int m = a > b ? a : b;
   if (m <= kOuterMorph0) return;
