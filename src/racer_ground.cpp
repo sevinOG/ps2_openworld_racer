@@ -133,7 +133,15 @@ inline unsigned int cyc() {
 // V1 test timers (cycles this frame): 0 refresh, 1 select, 2 mesh+band+fine draw,
 // 3 morph band, 4 ring writes, 5 outer, 6 pack, 7 edit mesh, 8 near.
 unsigned int gV1T[9];
+#ifdef RACER_V1_TIMERS
 #define V1T(k, expr) do { unsigned int v1t0_ = cyc(); expr; gV1T[k] += cyc() - v1t0_; } while (0)
+#define V1MARK() cyc()
+#define V1ADD(k, t0) (gV1T[k] += cyc() - (t0))
+#else
+#define V1T(k, expr) do { expr; } while (0)
+#define V1MARK() 0u
+#define V1ADD(k, t0) ((void)(t0))
+#endif
 inline int floorDiv2(int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); }
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -241,6 +249,7 @@ EditChunk editChunks[kEditChunkSlots];
 int editChunkN = 0;
 bool editChunksReady = false;
 bool editSetChanged = false;  // a chunk became edited or stopped being edited
+bool editSetOuter = false;    // V1: ...and it is near or in the outer LOD
 int editChunksDrawn = 0;
 // Grid vertices of the edited-chunk mesh, kept per chunk so a rebuild
 // (focus moved, a patch came or went) recomputes only chunks whose inputs
@@ -660,6 +669,19 @@ void GroundRenderer::refreshEditedCorners() {
   seenN = nextN;
 }
 
+// V1: an edit-set change inside the ring (e.g. tracks left behind as the
+// machine drives off) only needs a ring repack; the outer LOD skips the
+// whole inner area, so it is rebuilt only for chunks near or past its edge.
+void GroundRenderer::noteEditSetOuter(int cx, int cz) {
+  if (editFcx == 0x7fffffff) {
+    editSetOuter = true;
+    return;
+  }
+  int dx = cx - editFcx, dz = cz - editFcz;
+  const int lim = kRing - 3;
+  if (dx < -lim || dx > lim || dz < -lim || dz > lim) editSetOuter = true;
+}
+
 // Resample edited chunk (cx, cz) from its live columns (chunk stored).
 void GroundRenderer::refreshEditChunk(int cx, int cz) {
   if (!chunkStored(cx, cz)) return;
@@ -682,13 +704,17 @@ void GroundRenderer::refreshEditChunk(int cx, int cz) {
     if (old) {
       dropEditChunk(cx, cz);
       editSetChanged = true;
+      noteEditSetOuter(cx, cz);
       noteInv(cx, cz);
     }
     return;
   }
   EditChunk* e = old ? old : putEditChunk(cx, cz);
   if (!e) return;
-  if (!old) editSetChanged = true;
+  if (!old) {
+    editSetChanged = true;
+    noteEditSetOuter(cx, cz);
+  }
   for (int j = 1; j < kGrid; j++) {
     for (int i = 1; i < kGrid; i++) {
       e->h[j - 1][i - 1] = sm[j][i].h;
@@ -951,6 +977,19 @@ void GroundRenderer::emitEditChunk(int cx, int cz, int lod) {
 
 // Rebuild the edited-chunk mesh: edited chunks drawn coarse in the ring,
 // and the outer quads that hold an edited chunk.
+bool GroundRenderer::editNearOuter(int fcx, int fcz) const {
+  if (editChunkN == 0) return false;
+  if (fcx == 0x7fffffff) return true;
+  const int lim = kRing - 3;
+  for (int s = 0; s < kEditChunkSlots; s++) {
+    const EditChunk& e = editChunks[s];
+    if (e.cx == 0x7fffffff) continue;
+    int dx = e.cx - fcx, dz = e.cz - fcz;
+    if (dx < -lim || dx > lim || dz < -lim || dz > lim) return true;
+  }
+  return false;
+}
+
 void GroundRenderer::buildEditDetail(int fcx, int fcz) {
   editFcx = fcx;
   editFcz = fcz;
@@ -1672,7 +1711,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // buffer the DMAC is still reading. An idle channel returns immediately.
   tyra_prof_wait_vif1();
 #endif
-#ifdef RACER_TERRAIN_AWAY
+#ifdef RACER_V1_TIMERS
   {
     unsigned int sum = 0;
     for (int k = 0; k < 9; k++) sum += gV1T[k];
@@ -1686,6 +1725,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 #endif
   for (int k = 0; k < 9; k++) gV1T[k] = 0;
   frame++;
+  morphEpoch++;
   gDetailDropped = 0;
   tris = 0;
   culled = 0;
@@ -1697,7 +1737,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   for (int i = 0; i < 5; i++) phase[i] = 0;
   int fcx = static_cast<int>(floorf(focusX / kChunkSize));
   int fcz = static_cast<int>(floorf(focusZ / kChunkSize));
-  unsigned int v1sel0 = cyc();
+  unsigned int v1sel0 = V1MARK();
   V1T(0, refreshEditedCorners());
 
   // 1. Pick the fine chunks: stored, within reach, nearest first. Chunks that
@@ -1793,8 +1833,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     sel++;
   }
 
-  gV1T[1] += cyc() - v1sel0;
-  unsigned int v1mesh0 = cyc();
+  V1ADD(1, v1sel0);
+  unsigned int v1mesh0 = V1MARK();
   // 2. Mesh (full, seam change, or just the dirty box) and draw.
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
@@ -1935,7 +1975,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   }
 
   finePatches = sel;
-  gV1T[2] += cyc() - v1mesh0;
+  V1ADD(2, v1mesh0);
   // Edited corners changed: rewrite the live coarse ring quads that use
   // them, and rebuild the outer LOD (its corners are even ring corners).
   if (changedN > 0 || changedAll) {
@@ -1975,21 +2015,22 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     // V1: the ring-to-outer geomorph depends on the focus; the live quads
     // in that band are rewritten a few a frame (below), not all at once.
     // Next frame (not with this frame's outer rebuild), and only once the
-    // focus is 3 chunks from the one the morph used (a third of the rewrites).
+    // focus is 2 chunks from the one the morph used.
     {
       int mdx = fcx - morphFx, mdz = fcz - morphFz;
-      if (morphFx == 0x7fffffff || mdx > 2 || mdx < -2 || mdz > 2 || mdz < -2) morphCursor = -3;
+      if (morphFx == 0x7fffffff || mdx > 1 || mdx < -1 || mdz > 1 || mdz < -1) morphCursor = -3;
     }
   } else if (morphCursor == -3) {
     morphCursor = -2;
   } else if (morphCursor == -2) {
     morphCursor = 0;
   }
-  unsigned int v1m0 = cyc();
+  unsigned int v1m0 = V1MARK();
   if (morphCursor >= 0) {
     const int ofx = morphFx, ofz = morphFz;
     morphFx = fcx;
     morphFz = fcz;
+    morphEpoch++;
     // All band quads in one frame (a split rewrite would leave corners
     // shared by quads morphed for different focuses: cracks). One cache
     // writeback for the whole ring instead of one per quad.
@@ -2015,8 +2056,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     Gfx::syncRange(ringTriC, static_cast<unsigned>(total * 6) * sizeof(Color));
     if (morphCursor >= total) morphCursor = -1;
   }
-  gV1T[3] += cyc() - v1m0;
-  unsigned int v1r0 = cyc();
+  V1ADD(3, v1m0);
+  unsigned int v1r0 = V1MARK();
   int budget = kRingBudget;
   for (int j = 0; j < n2; j++) {
     for (int i = 0; i < n2; i++) {
@@ -2054,7 +2095,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       writeRingQuad(si, sj, cx, cz, true);
     }
   }
-  gV1T[4] += cyc() - v1r0;
+  V1ADD(4, v1r0);
   const int base = kRingSlots * kRingSlots * 6;
   editFcx = fcx;
   editFcz = fcz;
@@ -2090,8 +2131,9 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     // A chunk started or stopped being drawn from its grid: repack the
     // ring and rebuild the outer LOD so the flat quads are left out.
     ringPackDirty = true;
-    outerPending = true;
+    if (editSetOuter) outerPending = true;
     editSetChanged = false;
+    editSetOuter = false;
   }
 #ifndef RACER_NO_OUTER_LOD
   if (outerPending) V1T(5, buildOuter(fcx, fcz));
@@ -2103,8 +2145,11 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // (a ring repack alone is usually an unedited quad).
   (void)ringRepacked;
   const unsigned sig = editDrawSig(fcx, fcz);
-  if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || fcx != editBuiltFx ||
-      fcz != editBuiltFz) {
+  // V1: a focus step alone only matters for edited chunks near the ring
+  // edge or in the outer LOD (the draw signature covers the rest).
+  bool focusMatters = (fcx != editBuiltFx || fcz != editBuiltFz) &&
+                      (editNearOuter(fcx, fcz) || editNearOuter(editBuiltFx, editBuiltFz));
+  if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || focusMatters) {
     V1T(7, buildEditDetail(fcx, fcz));
     editBuiltSig = sig;
   }
@@ -2810,6 +2855,19 @@ char GroundRenderer::debugChunk(int cx, int cz) const {
 void GroundRenderer::morphCorner(int cx, int cz, float* h, Color* c) {
 #ifndef RACER_NO_OUTER_LOD
   if (!(cx & 1) && !(cz & 1)) return;
+  // A corner is shared by 4 quads: memoise the morphed value for this frame
+  // (same morph focus, same ring corners within a frame).
+  const int mi = cx & (kRingCache - 1), mj = cz & (kRingCache - 1);
+  if (morphMemoF[mj][mi] == morphEpoch && morphMemoX[mj][mi] == cx && morphMemoZ[mj][mi] == cz) {
+    *h = morphMemoH[mj][mi];
+    *c = morphMemoC[mj][mi];
+    return;
+  }
+  morphMemoF[mj][mi] = morphEpoch;
+  morphMemoX[mj][mi] = cx;
+  morphMemoZ[mj][mi] = cz;
+  morphMemoH[mj][mi] = *h;
+  morphMemoC[mj][mi] = *c;
   if (morphFx == 0x7fffffff) return;
   int rx = cx - morphFx, rz = cz - morphFz;
   int a = rx < 0 ? -rx : rx, b = rz < 0 ? -rz : rz;
@@ -2838,6 +2896,8 @@ void GroundRenderer::morphCorner(int cx, int cz, float* h, Color* c) {
   float ht = splitLerp(e00, e10, e01, e11, u, v);
   *h += (ht - *h) * t;
   *c = lerpColor(*c, splitColor(k00, k10, k01, k11, u, v), t);
+  morphMemoH[mj][mi] = *h;
+  morphMemoC[mj][mi] = *c;
 #else
   (void)cx; (void)cz; (void)h; (void)c;
 #endif
