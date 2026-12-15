@@ -497,26 +497,51 @@ void SkidSteer::floorCut(float armH0, float curl0) {
     fs[k] = pf + prof[k][0] * cc - prof[k][1] * sn;
     us[k] = armH + prof[k][0] * sn + prof[k][1] * cc;
   }
+  // perf: visit each terrain cell under the floor once, at its centre,
+  // instead of sampling the footprint on a grid (samples near cell borders
+  // hit the same cell several times, and each visit reads the column and,
+  // when it cuts, marks chunks dirty). The floor height is taken at the
+  // cell centre's position along the bucket.
   const float w = kBucketWM - 0.1F;
-  const float st = Terrain::kCellM;
-  const int na = static_cast<int>((fs[2] - fs[0]) / st) + 1;
-  const int nb = static_cast<int>(w / st) + 1;
-  for (int a = 0; a <= na; a++) {
-    float f = fs[0] + (fs[2] - fs[0]) * static_cast<float>(a) / static_cast<float>(na);
-    float u;
-    if (f < fs[1]) {
-      u = us[0] + (us[1] - us[0]) * (f - fs[0]) / (fs[1] - fs[0]);
-    } else {
-      u = us[1] + (us[2] - us[1]) * (f - fs[1]) / (fs[2] - fs[1]);
+  // world (metres, relative to origin) -> frame: f along tF, lat along tR
+  const float ox = origin.x / kU, oz = origin.z / kU;
+  float bx0 = 1e9F, bx1 = -1e9F, bz0 = 1e9F, bz1 = -1e9F;
+  for (int k = 0; k < 3; k++) {
+    for (int s = -1; s <= 1; s += 2) {
+      const float lat = 0.5F * w * static_cast<float>(s);
+      const Vec4 p = trackPoint(fs[k], us[k], lat);
+      const float px = p.x / kU, pz = p.z / kU;
+      if (px < bx0) bx0 = px;
+      if (px > bx1) bx1 = px;
+      if (pz < bz0) bz0 = pz;
+      if (pz > bz1) bz1 = pz;
     }
-    for (int b = 0; b < nb; b++) {
-      float lat = -0.5F * w + w * (static_cast<float>(b) + 0.5F) / static_cast<float>(nb);
-      Vec4 p = trackPoint(f, u, lat);
-      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+  }
+  const int ix0 = Terrain::cellOf(bx0 * kU), ix1 = Terrain::cellOf(bx1 * kU);
+  const int iz0 = Terrain::cellOf(bz0 * kU), iz1 = Terrain::cellOf(bz1 * kU);
+  for (int ix = ix0; ix <= ix1; ix++) {
+    for (int iz = iz0; iz <= iz1; iz++) {
+      const float px = Terrain::cellCentre(ix) / kU - ox, pz = Terrain::cellCentre(iz) / kU - oz;
+      // horizontal frame axes: forward (sin yaw, cos yaw), right (cos yaw, -sin yaw)
+      const float f = px * sinf(yaw) + pz * cosf(yaw);
+      const float lat = px * cosf(yaw) - pz * sinf(yaw);
+      if (f < fs[0] || f > fs[2] || fabsf(lat) > 0.5F * w) continue;
+      float u;
+      if (f < fs[1]) {
+        u = us[0] + (us[1] - us[0]) * (f - fs[0]) / (fs[1] - fs[0]);
+      } else {
+        u = us[1] + (us[2] - us[1]) * (f - fs[1]) / (fs[2] - fs[1]);
+      }
+      const float py = trackPoint(f, u, lat).y;
+      // perf: never make an edit fill a whole chunk on the spot (that was a
+      // 12.6 ms frame the first time the floor reached a new chunk). A cell
+      // whose chunk is not there yet is left for a later frame; the chunks
+      // around the bucket are prefetched in the background.
+      if (!Terrain::chunkEdited(ix, iz)) continue;
       for (int k = 0; k < 3; k++) {
         Terrain::Column col;
         Terrain::columnAt(ix, iz, &col);
-        if (col.n == 0 || Terrain::columnTop(col) <= p.y) break;
+        if (col.n == 0 || Terrain::columnTop(col) <= py) break;
         int m = matSlot(col.s[col.n - 1].mat);
         if (m < 0) break;
         float rem = kBucketCapM3 - loadM3;
@@ -524,7 +549,7 @@ void SkidSteer::floorCut(float armH0, float curl0) {
         int maxG = static_cast<int>(rem * loadDens[m] * 1000.0F);
         if (maxG < 1) return;
         float vol = 0.0F;
-        int g = Terrain::carveAbove(ix, iz, p.y, kSlotMat[m], maxG, &vol);
+        int g = Terrain::carveAbove(ix, iz, py, kSlotMat[m], maxG, &vol);
         if (g <= 0) break;
         loadG[m] += g;
         loadM3 += static_cast<float>(g) / (loadDens[m] * 1000.0F);
