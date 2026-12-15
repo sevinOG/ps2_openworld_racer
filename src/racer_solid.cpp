@@ -702,6 +702,20 @@ void skyDisc(B& b, const SkyCam& c, float cx, float cy, float rx, float ry, cons
   }
 }
 
+// Opaque cloud puff: fan of triangles, flat-ish bottom, white top fading to
+// a light blue-grey underside. Small triangles, all on the sky plane.
+void skyPuff(B& b, const SkyCam& c, float cx, float cy, float rx, float ry, const SC& top, const SC& bot, float d) {
+  const int n = 14;
+  for (int i = 0; i < n; i++) {
+    float a0 = 6.2831853F * i / n, a1 = 6.2831853F * (i + 1) / n;
+    float s0 = sinf(a0), s1 = sinf(a1);
+    float y0 = cy + s0 * ry * (s0 < 0 ? 0.45F : 1.0F);
+    float y1 = cy + s1 * ry * (s1 < 0 ? 0.45F : 1.0F);
+    SC c0 = s0 < 0 ? bot : top, c1 = s1 < 0 ? bot : top;
+    skyTri(b, skyPt(c, d, cx, cy), skyPt(c, d, cx + cosf(a0) * rx, y0), skyPt(c, d, cx + cosf(a1) * rx, y1), top, c0, c1);
+  }
+}
+
 int gSkyS[2] = {0, 0}, gSkyE[2] = {0, 0};
 
 void buildSky() {
@@ -766,21 +780,24 @@ void buildSky() {
       skyDisc(sb, c, sx, sy, d * 0.035F, d * 0.035F, core, core, d * 0.999F, 16);
     }
   }
-  // clouds
+  // clouds: opaque flat-bottomed puffs in the Body batch (after the
+  // mountains would cover them, so drawn as part of the far range layer:
+  // placed slightly nearer than the gradient, farther than the mountains).
+  // Blended discs in the Shadow batch rendered as pale vertical bars.
   {
     static const float caz[5] = {0.4F, 1.9F, 3.3F, 4.6F, 5.6F};
     static const float cel[5] = {0.42F, 0.30F, 0.55F, 0.36F, 0.48F};
     static const float cs[5] = {1.0F, 0.7F, 1.2F, 0.8F, 0.9F};
+    SC cc = {250.0F, 251.0F, 255.0F, 128.0F};
+    SC cb = {226.0F, 232.0F, 246.0F, 128.0F};
     for (int i = 0; i < 5; i++) {
       float dx = sinf(caz[i]) * cosf(cel[i]), dy = sinf(cel[i]), dz = cosf(caz[i]) * cosf(cel[i]);
       float x, y;
       if (!skyOffset(c, dx, dy, dz, d, x, y)) continue;
-      SC cc = {255.0F, 255.0F, 255.0F, 62.0F};
-      SC ce = {255.0F, 255.0F, 255.0F, 0.0F};
       float s = cs[i] * d;
-      skyDisc(sb, c, x, y, 0.13F * s, 0.028F * s, cc, ce, d * 0.999F, 12);
-      skyDisc(sb, c, x + 0.05F * s, y + 0.012F * s, 0.07F * s, 0.026F * s, cc, ce, d * 0.999F, 12);
-      skyDisc(sb, c, x - 0.06F * s, y - 0.004F * s, 0.06F * s, 0.02F * s, cc, ce, d * 0.999F, 12);
+      skyPuff(bb, c, x, y, 0.13F * s, 0.030F * s, cc, cb, d * 0.999F);
+      skyPuff(bb, c, x + 0.06F * s, y + 0.010F * s, 0.07F * s, 0.026F * s, cc, cb, d * 0.999F);
+      skyPuff(bb, c, x - 0.07F * s, y + 0.004F * s, 0.06F * s, 0.020F * s, cc, cb, d * 0.999F);
     }
   }
   // mountains
