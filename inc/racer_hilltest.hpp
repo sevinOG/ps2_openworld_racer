@@ -5,8 +5,8 @@
 // driven full forward through the same set of slopes. The log is one
 // line per slope and a pass/fail table at the end.
 //
-// The skid steer's seat and slide still live in src/racer_skid.cpp, which
-// this sweep does not change. Its rows are what that code actually does.
+// The skid steer plants and slides the same way as the dozer (slopeTracks,
+// slopeNy, slopeSlideTick). Its rows are that code, not the old low-pass.
 #include <math.h>
 #include <stdio.h>
 
