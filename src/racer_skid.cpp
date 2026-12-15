@@ -328,6 +328,12 @@ void SkidSteer::drive(float dt, const SkidInput& in) {
     for (int m = 0; m < 3; m++) fLoadN += static_cast<float>(loadG[m]) * 0.001F * kG * kLoadMu[m];
   }
   fCutN = faceResistance();
+  // skid-dig: a full bucket takes nothing more, so a face ahead is a wall:
+  // it stalls the tracks instead of riding up and shoving snow (same rule
+  // as the loader, Dig::fullBucketResistN).
+  if (attach == Bucket && Dig::kEnabled && kBucketCapM3 - loadM3 <= 0.002F) {
+    fCutN = Dig::fullBucketResistN(fCutN, -edgeGapM);
+  }
   float mu = 0.0F, rollK = 0.0F;
   for (int s = 0; s < 2; s++) {
     Vec4 p = trackPoint(0.0F, 0.0F, (s == 0 ? -0.5F : 0.5F) * kGaugeM);
@@ -477,7 +483,11 @@ void SkidSteer::floorCut(float armH0, float curl0) {
   {
     // Only a bucket pressed into the ground: its lip below the surface there.
     Vec4 e = edgePoint(0.0F);
-    if (e.y >= Terrain::heightAt(e.x, e.z) - 0.01F * kU) return;
+    // ...unless the arms are pressed below the track-bottom level: standing
+    // still, the lip can sit within 1 cm of the surface while the heel is
+    // held by the clamp, and the floor must keep clearing it down to -0.30.
+    // The swap lowers the arms only to 0, so it never reaches this.
+    if (e.y >= Terrain::heightAt(e.x, e.z) - 0.01F * kU && armH > -0.05F) return;
   }
   const float prof[3][2] = {{-0.05F, 0.10F}, {0.12F, -0.03F}, {0.85F, 0.0F}};
   const float pf = edgeF() - kLipReachM * cosf(curl);
