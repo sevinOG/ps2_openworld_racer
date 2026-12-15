@@ -459,6 +459,72 @@ void SkidSteer::depositStrip(int m, int g, float f0, float f1, float lat0, float
   }
 }
 
+// skiddig: lowering the bucket while standing still cuts nothing at the lip
+// (cut() only takes the lip cells), so the floor's heel, 3 cm under the lip
+// line, ends up inside uncut snow and clampEdge refused to lower past ~0.17 m.
+// Before cb9ee17 the heel sat over snow the bucket had packed (and that stayed
+// packed); with the pivot 0.28 m further ahead the packed spot slumps back.
+// So the bucket floor itself takes what lies above it inside the shell, from
+// the back corner to the lip, up to the room left: the bucket only sits in
+// ground it took, and lowering digs a bite under the floor.
+void SkidSteer::floorCut(float armH0, float curl0) {
+  // Only while the bucket is being pressed down (arms lowering, or curl
+  // tipping the lip down): resting or driving, the lip cut does the work.
+  const float lipNow = armH + kLipReachM * sinf(curl), lipWas = armH0 + kLipReachM * sinf(curl0);
+  if (armH >= armH0 - 1e-4F && lipNow >= lipWas - 1e-4F) return;
+  if (!Dig::kEnabled || attach != Bucket || curl < -0.20F) return;
+  if (kBucketCapM3 - loadM3 <= 1e-4F) return;
+  {
+    // Only a bucket pressed into the ground: its lip below the surface there.
+    Vec4 e = edgePoint(0.0F);
+    if (e.y >= Terrain::heightAt(e.x, e.z) - 0.01F * kU) return;
+  }
+  const float prof[3][2] = {{-0.05F, 0.10F}, {0.12F, -0.03F}, {0.85F, 0.0F}};
+  const float pf = edgeF() - kLipReachM * cosf(curl);
+  const float cc = cosf(curl), sn = sinf(curl);
+  float fs[3], us[3];
+  for (int k = 0; k < 3; k++) {
+    fs[k] = pf + prof[k][0] * cc - prof[k][1] * sn;
+    us[k] = armH + prof[k][0] * sn + prof[k][1] * cc;
+  }
+  const float w = kBucketWM - 0.1F;
+  const float st = Terrain::kCellM;
+  const int na = static_cast<int>((fs[2] - fs[0]) / st) + 1;
+  const int nb = static_cast<int>(w / st) + 1;
+  for (int a = 0; a <= na; a++) {
+    float f = fs[0] + (fs[2] - fs[0]) * static_cast<float>(a) / static_cast<float>(na);
+    float u;
+    if (f < fs[1]) {
+      u = us[0] + (us[1] - us[0]) * (f - fs[0]) / (fs[1] - fs[0]);
+    } else {
+      u = us[1] + (us[2] - us[1]) * (f - fs[1]) / (fs[2] - fs[1]);
+    }
+    for (int b = 0; b < nb; b++) {
+      float lat = -0.5F * w + w * (static_cast<float>(b) + 0.5F) / static_cast<float>(nb);
+      Vec4 p = trackPoint(f, u, lat);
+      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+      for (int k = 0; k < 3; k++) {
+        Terrain::Column col;
+        Terrain::columnAt(ix, iz, &col);
+        if (col.n == 0 || Terrain::columnTop(col) <= p.y) break;
+        int m = matSlot(col.s[col.n - 1].mat);
+        if (m < 0) break;
+        float rem = kBucketCapM3 - loadM3;
+        if (rem <= 1e-5F) return;
+        int maxG = static_cast<int>(rem * loadDens[m] * 1000.0F);
+        if (maxG < 1) return;
+        float vol = 0.0F;
+        int g = Terrain::carveAbove(ix, iz, p.y, kSlotMat[m], maxG, &vol);
+        if (g <= 0) break;
+        loadG[m] += g;
+        loadM3 += static_cast<float>(g) / (loadDens[m] * 1000.0F);
+        cutG[m] += g;
+        cutThisFrameG += g;
+      }
+    }
+  }
+}
+
 // digdepth: deepest the lip, the floor's heel and the back corner (three
 // across the width; the blade: its edge) lie inside material in mask, metres.
 float SkidSteer::edgeDepthM(float ah, float cu, unsigned mask, bool pack) {
@@ -803,6 +869,7 @@ void SkidSteer::update(float dt, const SkidInput& in) {
   t0 = cyc();
   float moved = groundV > 0.0F ? groundV * dt : 0.0F;
   cut();
+  floorCut(armH0, curl0);
   clampEdge(armH0, curl0);
   dump(dt);
   castAndSpill(moved);
