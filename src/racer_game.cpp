@@ -1,4 +1,7 @@
 #include "racer_solid.hpp"
+#ifdef RACER_V2_TEXDEMO
+#include "racer_terrain_tex.hpp"
+#endif
 #include "racer_solidkit.hpp"
 #include "racer_game.hpp"
 #ifdef RACER_TEST_HILL
@@ -5341,6 +5344,9 @@ void RacerGame::loop() {
   // M16: solid machines (built during the draws above) go to VU1 after the
   // ground chain and before the line batch, over StaPip's own programs.
   Solid::drawAll(&stapip);
+#endif
+#ifdef RACER_V2_TEXDEMO
+  TerrainTex::drawDemo(&stapip, camPos, camLook);
 #endif
 #ifndef RACER_TYRA_DRAW
   // Ground kicks one VIF1 chain and returns while the VU is still
