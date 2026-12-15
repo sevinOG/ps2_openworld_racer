@@ -237,6 +237,8 @@ private:
   static constexpr int kNearVertsMax = 5 * 5 * 6 * 6 * 6 + kSkirtVertsMax;
   int buildSkirts(Tyra::Vec4* v, Tyra::Color* c, int cap);
   void morphCorner(int cx, int cz, float* h, Tyra::Color* c);
+  int morphCursor = -1;  // V1: band rewrite pending (ring slot index)
+  bool ringBatchSync = false;  // V1: writeRingQuad skips its per-quad writeback
   int skirtSelN = 0;
   const FineSlot* skirtSel[kFineSlots] = {};
   // LOD past the ring (55 units): quads of 2x2 chunks (7.8 units) out to

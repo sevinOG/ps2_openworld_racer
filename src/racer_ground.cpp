@@ -1922,19 +1922,33 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     }
     ringFcx = fcx;
     ringFcz = fcz;
-    // V1: the ring-to-outer geomorph depends on the focus; rewrite the live
-    // quads in that band (corners are cached, so this is copies only).
-    for (int j = 0; j < kRingSlots; j++) {
-      for (int i = 0; i < kRingSlots; i++) {
-        if (ringQMode[j][i] != 1) continue;
-        int dx = ringQX[j][i] - fcx, dz = ringQZ[j][i] - fcz;
-        int a = dx < 0 ? -dx : dx + 1, b = dz < 0 ? -dz : dz + 1;
-        if ((a > b ? a : b) <= kOuterMorph0) continue;
-        if (!ringCached(ringQX[j][i], ringQZ[j][i]) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i]) ||
-            !ringCached(ringQX[j][i], ringQZ[j][i] + 1) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i] + 1)) continue;
-        writeRingQuad(i, j, ringQX[j][i], ringQZ[j][i], true);
-      }
+    // V1: the ring-to-outer geomorph depends on the focus; the live quads
+    // in that band are rewritten a few a frame (below), not all at once.
+    morphCursor = 0;
+  }
+  if (morphCursor >= 0) {
+    // All band quads in one frame (a split rewrite would leave corners
+    // shared by quads morphed for different focuses: cracks). One cache
+    // writeback for the whole ring instead of one per quad.
+    int left = 1 << 30;
+    ringBatchSync = true;
+    const int total = kRingSlots * kRingSlots;
+    while (morphCursor < total && left > 0) {
+      int i = morphCursor % kRingSlots, j = morphCursor / kRingSlots;
+      morphCursor++;
+      if (ringQMode[j][i] != 1) continue;
+      int dx = ringQX[j][i] - fcx, dz = ringQZ[j][i] - fcz;
+      int a = dx < 0 ? -dx : dx + 1, b = dz < 0 ? -dz : dz + 1;
+      if ((a > b ? a : b) <= kOuterMorph0) continue;
+      if (!ringCached(ringQX[j][i], ringQZ[j][i]) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i]) ||
+          !ringCached(ringQX[j][i], ringQZ[j][i] + 1) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i] + 1)) continue;
+      writeRingQuad(i, j, ringQX[j][i], ringQZ[j][i], true);
+      left--;
     }
+    ringBatchSync = false;
+    Gfx::syncRange(ringTriV, static_cast<unsigned>(total * 6) * sizeof(Vec4));
+    Gfx::syncRange(ringTriC, static_cast<unsigned>(total * 6) * sizeof(Color));
+    if (morphCursor >= total) morphCursor = -1;
   }
   int budget = kRingBudget;
   for (int j = 0; j < n2; j++) {
@@ -2813,8 +2827,10 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringTriV[k] = p00; ringTriC[k++] = a00;
   ringTriV[k] = p11; ringTriC[k++] = a11;
   ringTriV[k] = p01; ringTriC[k++] = a01;
-  Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
-  Gfx::syncRange(&ringTriC[k0], 6 * sizeof(Color));
+  if (!ringBatchSync) {
+    Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
+    Gfx::syncRange(&ringTriC[k0], 6 * sizeof(Color));
+  }
   ringChainDirty = true;
 }
 
