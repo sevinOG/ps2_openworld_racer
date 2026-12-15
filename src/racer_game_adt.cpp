@@ -131,6 +131,20 @@ void RacerGame::updateAdtCamera(float dt) {
     return;
   }
 #endif
+  if (firstPerson) {
+    // C1: driver's eye in the cab (cab shell is skipped in this view), looking
+    // forward over the hood. cabPoint takes cab-frame units (frame scale 1).
+    (void)dt;
+    Vec4 eye = T.cabPoint(1.10F, 1.12F, -0.25F);
+    Vec4 fwd = T.cF, up = T.cU;
+    const float pitch = 0.10F;  // look slightly up: the parked truck faces a rising slope
+    float cp = cosf(pitch), sp = sinf(pitch);
+    camPos = eye;
+    camLook = Vec4(eye.x + (fwd.x * cp + up.x * sp) * 4.0F, eye.y + (fwd.y * cp + up.y * sp) * 4.0F,
+                   eye.z + (fwd.z * cp + up.z * sp) * 4.0F);
+    camYaw = T.yawC;
+    return;
+  }
   (void)dt;
   float facing = T.yawC + 0.3F * T.artic;
   camYaw = facing;
