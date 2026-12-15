@@ -11,6 +11,7 @@
 #include "racer_cooling.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
+#include "racer_audio.hpp"
 #ifdef RACER_TEST_STREAM
 #include "racer_memcard.hpp"
 #endif
@@ -301,6 +302,7 @@ void RacerGame::init() {
   if (!MemCard::available() && MemCard::unformatted()) MemCard::formatCard();
 #endif
   Terrain::init();
+  Audio::init();  // burn/A1: silent if audio init fails
   ground.init();
   ground.bindCore(&engine->renderer.core);
   for (int iz = -kGridHalf; iz <= kGridHalf; iz++) {
@@ -5185,6 +5187,7 @@ void RacerGame::loop() {
   Terrain::gSimRelax = true;
   if (simSteps == 0) serviceTerrain();
   challengeUpdate(dt);
+  Audio::update(*this, dt);  // burn/A1
   PROF_LAP(ProfUpdate);
   PROF_LAP(ProfPhysics);
   updateCamera(dt);
