@@ -50,7 +50,7 @@ bool gTried = false;
 // ---------------------------------------------------------------- samples
 enum SampleId {
   SDieselBig, SDieselMid, SDieselSmall, SPetrol, SHydro, STrack, SRoll,
-  SScrape, SWind, SStep, SDump, SClunk, SBlip, SCount
+  SScrape, SWind, SStep, SDump, SClunk, SBlip, SBeep, SStart, SStop, SCount
 };
 struct Sample {
   const short* data;
@@ -65,9 +65,13 @@ constexpr int kStepLen = 3000;
 constexpr int kDumpLen = 9000;
 constexpr int kClunkLen = 3600;
 constexpr int kBlipLen = 1300;
+constexpr int kBeepLen = 9922;   // 0.45 s, half on / half off
+constexpr int kStartLen = 33075; // 1.5 s
+constexpr int kStopLen = 24255;  // 1.1 s
 short bDieselBig[kLoopLen], bDieselMid[kLoopLen], bDieselSmall[kLoopLen], bPetrol[kLoopLen];
 short bHydro[kLoopLen], bTrack[kTrackLen], bRoll[kLoopLen], bScrape[kLoopLen], bWind[kLoopLen];
 short bStep[kStepLen], bDump[kDumpLen], bClunk[kClunkLen], bBlip[kBlipLen];
+short bBeep[kBeepLen], bStart[kStartLen], bStop[kStopLen];
 
 unsigned int gRng = 0x2545F491u;
 inline float noise() {  // -1..1
@@ -100,12 +104,19 @@ void synthEngine(short* out, int len, float fireHz, float bright, float turboHz,
     // Pulse: sharp attack, exponential decay within each firing.
     float pulse = expf(-frac * 5.0F) * (0.6F + 0.4F * sinf(2.0F * kPi * frac * 3.0F));
     float knock = expf(-frac * 18.0F) * sinf(2.0F * kPi * frac * 9.0F);
-    float rumble = 0.35F * sinf(2.0F * kPi * f0 * t) + 0.18F * sinf(2.0F * kPi * 2.0F * f0 * t + 0.7F);
-    float turbo = bright * 0.10F * sinf(2.0F * kPi * turboHz * t) * (0.7F + 0.3F * sinf(2.0F * kPi * fireHz * t));
+    float rumble = 0.35F * sinf(2.0F * kPi * f0 * t) + 0.18F * sinf(2.0F * kPi * 2.0F * f0 * t + 0.7F) +
+                   0.10F * sinf(2.0F * kPi * 3.0F * f0 * t + 1.3F) + 0.06F * sinf(2.0F * kPi * 6.0F * f0 * t);
+    // Combustion knock: a short burst of a few hundred Hz to ~1 kHz after each firing.
+    const float kn = expf(-frac * 12.0F);
+    knock += kn * (0.5F * sinf(2.0F * kPi * frac * 17.0F) + 0.3F * sinf(2.0F * kPi * frac * 29.0F + 0.5F));
+    // Valve train / injector tick on each firing.
+    const float tick = expf(-frac * 60.0F) * sinf(2.0F * kPi * frac * 71.0F) * 0.25F;
+    float turbo = bright * 0.16F * (sinf(2.0F * kPi * turboHz * t) + 0.35F * sinf(2.0F * kPi * 2.0F * turboHz * t)) *
+                  (0.7F + 0.3F * sinf(2.0F * kPi * fireHz * t));
     // Low-passed mechanical noise.
     lp += 0.25F * (noise() - lp);
     lp2 += 0.08F * (lp - lp2);
-    float v = pulse * 0.9F + knock * 0.35F * bright + rumble + turbo + lp2 * noiseAmt * 3.0F;
+    float v = pulse * 0.9F + knock * 0.35F * bright + rumble + turbo + tick * bright + lp2 * noiseAmt * 3.0F;
     tmp[i] = v;
     if (absf(v) > peak) peak = absf(v);
   }
@@ -290,6 +301,78 @@ void synthBlip(short* out, int len) {
   }
 }
 
+
+// Reverse beeper: 1 kHz tone, 0.225 s on, 0.225 s off.
+void synthBeep(short* out, int len) {
+  const int half = len / 2;
+  for (int i = 0; i < len; i++) {
+    const float t = static_cast<float>(i) / kRate;
+    float v = 0.0F;
+    if (i < half) {
+      const float ph = 1000.0F * t;
+      v = sinf(2.0F * kPi * ph) + 0.33F * sinf(2.0F * kPi * 3.0F * ph) + 0.2F * sinf(2.0F * kPi * 5.0F * ph);
+      const float inOn = static_cast<float>(i) / kRate, toEnd = static_cast<float>(half - i) / kRate;
+      v *= clampf(inOn / 0.004F, 0.0F, 1.0F) * clampf(toEnd / 0.004F, 0.0F, 1.0F);
+    }
+    out[i] = static_cast<short>(v * 9000.0F);
+  }
+}
+
+// Engine start: starter motor whir (rising whine + cranking), catches,
+// settles to idle. Engine stop: firings slow down and die, then a shudder.
+void synthStart(short* out, int len) {
+  static float tmp[kStartLen];
+  float ph = 0.0F, firePh = 0.0F, lp = 0.0F;
+  float peak = 1e-6F;
+  for (int i = 0; i < len; i++) {
+    const float t = static_cast<float>(i) / kRate;
+    float v = 0.0F;
+    if (t < 0.75F) {
+      firePh += 9.0F / kRate;
+      const float fr = firePh - floorf(firePh);
+      ph += (650.0F + 500.0F * t) / kRate;
+      lp += 0.4F * (noise() - lp);
+      const float env = clampf(t / 0.05F, 0.0F, 1.0F);
+      v = env * (0.55F * sinf(2.0F * kPi * ph) + 0.25F * sinf(2.0F * kPi * 2.0F * ph) +
+                 0.35F * expf(-fr * 6.0F) * lp * 3.0F + 0.15F * lp);
+    } else {
+      const float u = t - 0.75F;
+      const float fireHz = 34.0F + 22.0F * expf(-u * 6.0F);
+      firePh += fireHz / kRate;
+      const float fr = firePh - floorf(firePh);
+      lp += 0.2F * (noise() - lp);
+      const float env = clampf(u / 0.03F, 0.0F, 1.0F);
+      v = env * (expf(-fr * 5.0F) * 0.9F + 0.3F * sinf(2.0F * kPi * fireHz * 0.5F * t) +
+                 expf(-fr * 14.0F) * 0.3F * sinf(2.0F * kPi * fr * 11.0F) + lp * 0.4F);
+      if (u < 0.08F) v += (1.0F - u / 0.08F) * 0.5F * noise();
+    }
+    tmp[i] = v;
+    if (absf(v) > peak) peak = absf(v);
+  }
+  const int fade = 2000;
+  for (int i = 0; i < fade; i++) tmp[len - fade + i] *= 1.0F - static_cast<float>(i) / fade;
+  for (int i = 0; i < len; i++) out[i] = static_cast<short>(tmp[i] * 22000.0F / peak);
+}
+
+void synthStop(short* out, int len) {
+  static float tmp[kStopLen];
+  float firePh = 0.0F, lp = 0.0F;
+  float peak = 1e-6F;
+  for (int i = 0; i < len; i++) {
+    const float t = static_cast<float>(i) / kRate;
+    const float fireHz = 30.0F * (1.0F - 0.75F * clampf(t / 0.8F, 0.0F, 1.0F));
+    firePh += fireHz / kRate;
+    const float fr = firePh - floorf(firePh);
+    lp += 0.2F * (noise() - lp);
+    float env = t < 0.8F ? 1.0F - 0.5F * t / 0.8F : 0.5F * expf(-(t - 0.8F) * 14.0F);
+    float v = env * (expf(-fr * 5.0F) * 0.9F + 0.3F * sinf(2.0F * kPi * fireHz * 0.5F * t) + lp * 0.4F);
+    if (t > 0.85F) v += 0.25F * expf(-(t - 0.85F) * 25.0F) * sinf(2.0F * kPi * 90.0F * (t - 0.85F));
+    tmp[i] = v;
+    if (absf(v) > peak) peak = absf(v);
+  }
+  for (int i = 0; i < len; i++) out[i] = static_cast<short>(tmp[i] * 22000.0F / peak);
+}
+
 void buildSamples() {
   // Base firing rates: big slow diesel (dozer, excavator), mid (loader,
   // grader, crane, ADT), small (skid), petrol ute.
@@ -306,6 +389,9 @@ void buildSamples() {
   synthDump(bDump, kDumpLen);
   synthClunk(bClunk, kClunkLen);
   synthBlip(bBlip, kBlipLen);
+  synthBeep(bBeep, kBeepLen);
+  synthStart(bStart, kStartLen);
+  synthStop(bStop, kStopLen);
   gSmp[SDieselBig] = {bDieselBig, kLoopLen, true};
   gSmp[SDieselMid] = {bDieselMid, kLoopLen, true};
   gSmp[SDieselSmall] = {bDieselSmall, kLoopLen, true};
@@ -319,6 +405,9 @@ void buildSamples() {
   gSmp[SDump] = {bDump, kDumpLen, false};
   gSmp[SClunk] = {bClunk, kClunkLen, false};
   gSmp[SBlip] = {bBlip, kBlipLen, false};
+  gSmp[SBeep] = {bBeep, kBeepLen, true};
+  gSmp[SStart] = {bStart, kStartLen, false};
+  gSmp[SStop] = {bStop, kStopLen, false};
 }
 
 // ---------------------------------------------------------------- voices
@@ -331,8 +420,8 @@ struct Voice {
   float gain = 1.0F;     // fixed voice gain
   bool on = false;
 };
-enum LoopVoice { VEngine, VHydro, VTrack, VRoll, VScrape, VWind, VLoopCount };
-enum OneVoice { OStep, ODump, OClunk, OBlip, OCount };
+enum LoopVoice { VEngine, VHydro, VTrack, VRoll, VScrape, VWind, VBeep, VLoopCount };
+enum OneVoice { OStep, ODump, OEngine, OClunk, OBlip, OCount };
 Voice gLoop[VLoopCount];
 Voice gOne[OCount];
 
@@ -417,6 +506,9 @@ int gUnderruns = 0;
 int gLastQueued = 0;
 float gSentFrames = 0.0F;
 bool gKicked = false;
+int gSteps = 0, gDumpFrames = 0, gDumpSounds = 0;
+float gStartT = 0.0F;
+float gStride = 0.5F;
 
 }  // namespace
 
@@ -424,6 +516,12 @@ void init() {
   if (gTried) return;
   gTried = true;
   int ret = 0;
+#ifdef RACER_AUDIO_FAIL
+  // Test only: pretend the audio modules failed to load.
+  printf("AUDIO test: forcing init failure\n");
+  printf("AUDIO audsrv load failed (-1); running silent\n");
+  return;
+#endif
   int id = SifExecModuleBuffer(libsd_irx, size_libsd_irx, 0, nullptr, &ret);
   if (id < 0) {
     printf("AUDIO libsd load failed (%d); running silent\n", id);
@@ -456,6 +554,7 @@ void init() {
   setLoop(VRoll, SRoll, 0.22F);
   setLoop(VScrape, SScrape, 0.45F);
   setLoop(VWind, SWind, 0.16F);
+  setLoop(VBeep, SBeep, 0.35F);
   gReady = true;
   printf("AUDIO ready: audsrv stream %d Hz 16-bit stereo, master %d, ring %d bytes free\n", kRate,
          kMasterVolume, audsrv_available());
@@ -464,7 +563,14 @@ void init() {
 bool ready() { return gReady; }
 
 void update(const RacerGame& g, float dt) {
-  if (!gReady) return;
+  if (!gReady) {
+    static bool said = false;
+    if (!said) {
+      said = true;
+      printf("AUDIO off: update skipped, game continues\n");
+    }
+    return;
+  }
   if (dt <= 0.0F) dt = 1.0F / 60.0F;
   const int seat = g.inCar ? 1 : g.inLoader ? 2 : g.inExcav ? 3 : g.inDozer ? 4
                  : g.inSkid ? 5 : g.inGrader ? 6 : g.inCrane ? 7 : g.inAdt ? 8 : 0;
@@ -474,6 +580,7 @@ void update(const RacerGame& g, float dt) {
   // ---- engine
   int engSmp = SDieselMid;
   float speed = 0.0F;       // ground speed, m/s
+  float signedSpeed = 0.0F; // negative = reversing
   float throttle = 0.0F;    // 0..1
   float load = 0.0F;        // 0..1 extra load (digging / pushing)
   float hyd = 0.0F;         // 0..1 implement motion
@@ -492,6 +599,7 @@ void update(const RacerGame& g, float dt) {
     case 2:
       engSmp = SDieselMid;
       speed = absf(g.loader.speed);
+      signedSpeed = g.loader.speed;
       throttle = clampf(speed / 6.0F, 0.0F, 1.0F);
       load = clampf(static_cast<float>(g.loader.cutThisFrameG) / 3000.0F, 0.0F, 1.0F);
       cutG = static_cast<float>(g.loader.cutThisFrameG);
@@ -512,6 +620,7 @@ void update(const RacerGame& g, float dt) {
     case 4:
       engSmp = SDieselBig;
       speed = absf(g.dozer.groundV);
+      signedSpeed = g.dozer.groundV;
       throttle = clampf(speed / 3.0F, 0.0F, 1.0F);
       tracked = true;
       trackSpeed = 0.5F * (absf(g.dozer.trackV[0]) + absf(g.dozer.trackV[1]));
@@ -552,6 +661,7 @@ void update(const RacerGame& g, float dt) {
     case 8:
       engSmp = SDieselMid;
       speed = absf(g.adt.speed);
+      signedSpeed = g.adt.speed;
       throttle = clampf(speed / 8.0F, 0.0F, 1.0F);
       dumpG = static_cast<float>(g.adt.dumpedThisFrameG);
       impl[0] = g.adt.hoist;
@@ -585,6 +695,7 @@ void update(const RacerGame& g, float dt) {
   }
   if (seated || gRpm > 0.02F) {
     eng.target = seated ? 0.35F + 0.45F * gRpm + 0.1F * load : 0.0F;
+    if (gStartT > 0.0F) eng.target *= 0.25F;
     float pitch = 0.75F + 0.85F * gRpm;
     if (seat == 1) pitch = 0.7F + 1.3F * gRpm;
     eng.rate = pitch;
@@ -620,25 +731,63 @@ void update(const RacerGame& g, float dt) {
   gLoop[VScrape].target = gScrape;
   gLoop[VScrape].rate = 0.8F + 0.4F * clampf(speed / 3.0F, 0.0F, 1.0F);
 
-  // Dump.
-  if (seated && sameSeat && dumpG > 1500.0F) {
-    if (!gOne[ODump].on) trigger(ODump, SDump, clampf(0.45F + dumpG / 20000.0F, 0.45F, 0.9F), 0.9F + 0.2F * noise());
+  // Dump: accumulate dumped mass over a short window so a slow pour counts.
+  static float dumpAcc = 0.0F, dumpWin = 0.0F, dumpCool = 0.0F;
+  if (!sameSeat) { dumpAcc = 0.0F; dumpWin = 0.0F; }
+  dumpCool -= dt;
+  if (seated && sameSeat && dumpG > 0.0F) {
+    dumpAcc += dumpG;
+    dumpWin = 0.25F;
+    gDumpFrames++;
+  }
+  dumpWin -= dt;
+  if (dumpWin <= 0.0F) dumpAcc = 0.0F;
+  if (dumpAcc > 400.0F && dumpCool <= 0.0F) {
+    trigger(ODump, SDump, clampf(0.45F + dumpAcc / 20000.0F, 0.45F, 0.9F), 0.9F + 0.2F * noise());
+    printf("AUDIO dump sound: %.0f g in window, seat %d\n", dumpAcc, seat);
+    gDumpSounds++;
+    dumpAcc = 0.0F;
+    dumpCool = 0.6F;
   }
 
-  // Footsteps: one per half walk cycle of the robot's own walk phase.
+  // Footsteps: one per stride of distance walked. (The robot's walk phase
+  // only advances when the robot is drawn, which first person skips.)
   if (!seated && gPrev.valid && !g.atBench) {
-    const float ph = g.robotWalkPhase;
-    const float a = floorf(gPrev.walkPhase / kPi), b = floorf(ph / kPi);
     const float dx = g.playerPos.x - gPrev.px, dz = g.playerPos.z - gPrev.pz;
     const float d = sqrtf(dx * dx + dz * dz);
-    if (b != a && d > 0.002F && d < 1.5F && g.robotSpeed > 0.3F) {
-      gPrev.stepSide ^= 1;
-      trigger(OStep, SStep, 0.55F, (gPrev.stepSide ? 1.06F : 0.95F) + 0.05F * noise());
+    if (d > 0.002F && d < 1.5F) {
+      gStride += d;
+      if (gStride >= 1.04F) {
+        gStride = 0.0F;
+        gPrev.stepSide ^= 1;
+        trigger(OStep, SStep, 0.55F, (gPrev.stepSide ? 1.06F : 0.95F) + 0.05F * noise());
+        gSteps++;
+        if (gSteps <= 3 || gSteps % 10 == 0) printf("AUDIO footstep %d\n", gSteps);
+      }
+    } else if (d <= 0.002F) {
+      gStride = 0.5F;  // next move starts a step soon
     }
   }
 
-  // Seat change clunk.
-  if (gPrev.valid && gPrev.seat != seat) trigger(OClunk, SClunk, 0.6F, 1.0F);
+  // Seat change: clunk, plus engine start (got in a machine) or stop (got out).
+  if (gPrev.valid && gPrev.seat != seat) {
+    trigger(OClunk, SClunk, 0.6F, 1.0F);
+    if (gPrev.seat == 0 && seated) {
+      trigger(OEngine, SStart, 0.7F, 1.0F);
+      gStartT = 1.3F;
+      printf("AUDIO engine start, seat %d\n", seat);
+    } else if (gPrev.seat != 0 && !seated) {
+      trigger(OEngine, SStop, 0.65F, 1.0F);
+      printf("AUDIO engine stop, from seat %d\n", gPrev.seat);
+    }
+  }
+  gStartT -= dt;
+  if (gStartT < 0.0F) gStartT = 0.0F;
+
+  // Reverse beeper: dozer, loader, dump truck, while moving backwards.
+  const bool revMachine = seat == 2 || seat == 4 || seat == 8;
+  gLoop[VBeep].target = (revMachine && signedSpeed < -0.15F) ? 1.0F : 0.0F;
+  gLoop[VBeep].rate = 1.0F;
 
   // Wind: always, a little quieter in a cab.
   gLoop[VWind].target = seated ? 0.45F : 1.0F;
