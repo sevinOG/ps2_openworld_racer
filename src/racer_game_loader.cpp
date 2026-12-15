@@ -118,16 +118,29 @@ void RacerGame::updateInLoader(float dt) {
   if (scOn) in = scLd;
 #endif
 #ifdef RACER_TEST_HILL
-  in.drive = 1.0F;
   {
-    char hs[160];
-    snprintf(hs, sizeof(hs), "trac=%.1f dig=%.1f roll=%.1f p=%.0fbar disp=%.2f%s lift=%.2f kN", loader.hyd.state().tractionN * 1e-3F,
-             loader.digResistN * 1e-3F, loader.rollResistN * 1e-3F, loader.hyd.state().driveP * 1e-5F,
-             loader.hyd.state().motorDisp, loader.hyd.state().wheelSpin ? " SPIN" : "", loader.lift);
-    hillLog("LOADER", loader.joint.x, loader.joint.y, loader.joint.z, loader.pitch, loader.hyd.state().speedMs, hs, dt);
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      loader.lift = 0.25F;
+      loader.tilt = 0.35F;
+      loader.place(hx, hz, hyaw * 0.017453292F, loader.tireR > 0.05F ? loader.tireR : corners[2].tire.radius);
+      loader.hyd.setOilC(40.0F);
+    }
   }
+  in.drive = 1.0F;
 #endif
   loader.update(dt, in);
+#ifdef RACER_TEST_HILL
+  {
+    float worst = 1.0e9F;
+    const float kU = Terrain::kUnitsPerMetre;
+    for (int w = 0; w < 4; w++) {
+      float c = (loader.wheel[w].y - loader.tireR - Terrain::heightAt(loader.wheel[w].x, loader.wheel[w].z)) / kU;
+      if (c < worst) worst = c;
+    }
+    hillRecord("LOADER", loader.joint.x, loader.joint.y, loader.joint.z, loader.hyd.state().speedMs, worst, dt);
+  }
+#endif
   if (loader.relaxHeavy) ground.holdDetail();
   // M9: tell the operator what the hoses and the pump are doing.
   if (loader.dmg.stageChanged >= 0) {

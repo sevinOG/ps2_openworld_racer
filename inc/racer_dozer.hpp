@@ -60,7 +60,8 @@ class Dozer {
   float x = 0.0F, z = 0.0F, yaw = 0.0F;
   float trackV[2] = {0.0F, 0.0F};  // commanded track speeds after the drive (m/s)
   float groundV = 0.0F;            // the frame's speed over the ground (m/s)
-  float slideV = 0.0F;  // sliding down the fall line (m/s, + forward): steeper than the grip holds
+  float slideV = 0.0F;   // fall-line slide along the heading (m/s, + forward)
+  float slideLat = 0.0F;  // fall-line slide to the right (m/s)
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
   float bladeH = 0.6F;  // edge height above the track bottom (m)

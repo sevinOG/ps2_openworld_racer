@@ -52,6 +52,7 @@ class DumpTruck {
   float yawC = 0.0F;
   float artic = 0.0F;          // body yaw = yawC + artic
   float speed = 0.0F;
+  float slideLat = 0.0F;       // side-slope slide, m/s to the right
   float swash = 0.0F;
   float hoist = 0.0F;          // rad, 0 = down
   float wheelSpin = 0.0F;

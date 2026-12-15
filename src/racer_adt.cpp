@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "racer_slope.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
 
@@ -43,6 +44,7 @@ void DumpTruck::place(float x, float z, float yaw, float tireRadius) {
   yawC = yaw;
   artic = 0.0F;
   speed = 0.0F;
+  slideLat = 0.0F;
   swash = 0.0F;
   hoist = 0.0F;
   wheelSpin = 0.0F;
@@ -105,10 +107,14 @@ void DumpTruck::plant() {
   roll = atanf(((h[1] + h[3]) - (h[0] + h[2])) * 0.5F / (2.0F * kHalfTrack));
   // Pin height: interpolate along the wheelbase (cab is kLc in front of the pin).
   bodyY = (cabH * kLb + bodyH * kLc) / wheelbase;
-  if (pitch > 0.35F) pitch = 0.35F;
-  if (pitch < -0.35F) pitch = -0.35F;
-  if (roll > 0.25F) roll = 0.25F;
-  if (roll < -0.25F) roll = -0.25F;
+  // A 20 degree clamp put the downhill wheels through a 26 degree face.
+  // Past about 50 degrees the model is no longer a truck sitting on its
+  // tires; short of that, the axles follow the snow and grip decides
+  // whether it climbs.
+  if (pitch > 0.95F) pitch = 0.95F;
+  if (pitch < -0.95F) pitch = -0.95F;
+  if (roll > 0.95F) roll = 0.95F;
+  if (roll < -0.95F) roll = -0.95F;
 }
 
 Vec4 DumpTruck::bedPoint(float z, float y, float x) const {
@@ -253,9 +259,14 @@ void DumpTruck::update(float dt, const AdtInput& in) {
   hi.massKg = massKg;
   hi.resistN = rollResistN;
   if (fabsf(swash) < 0.01F && fabsf(hyd.state().speedMs) < 0.3F) hi.resistN += 30000.0F;
-  hi.gradeN = -massKg * kG * cF.y;
-  // Driven winter tires on snow (as the loader).
-  hi.tractionMaxN = 0.62F * massKg * kG * sqrtf(clampf(1.0F - cF.y * cF.y, 0.0F, 1.0F));
+  float ny = slopeNy(pitch, roll);
+  hi.gradeN = -massKg * kG * sinf(pitch);
+  // Driven winter tires on snow. n.y, not just the heading's cosine, so a
+  // side-slope takes grip away from the climb.
+  hi.tractionMaxN = 0.62F * massKg * kG * ny;
+  float slideIgnore = 0.0F;
+  slopeSlideTick(dt, massKg, hi.tractionMaxN, massKg * kG * sinf(pitch), massKg * kG * sinf(roll), 4.0F, slideIgnore,
+                 slideLat);
   hyd.step(dt, hi);
   speed = hyd.state().speedMs * kUnitsPerM;
 
@@ -263,8 +274,8 @@ void DumpTruck::update(float dt, const AdtInput& in) {
   float denom = kLc * cosf(artic) + kLb;
   if (fabsf(denom) < 0.05F) denom = denom < 0.0F ? -0.05F : 0.05F;
   yawC += -speed * sinf(artic) / denom * dt;
-  cx += sinf(yawC) * speed * dt;
-  cz += cosf(yawC) * speed * dt;
+  cx += sinf(yawC) * speed * dt + cosf(yawC) * slideLat * kUnitsPerM * dt;
+  cz += cosf(yawC) * speed * dt - sinf(yawC) * slideLat * kUnitsPerM * dt;
   wheelSpin += speed / tireR * dt;
 
   hoist += hyd.state().liftVelMs / kHoistLeverM * dt;

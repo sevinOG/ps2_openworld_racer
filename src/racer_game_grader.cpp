@@ -93,11 +93,22 @@ void RacerGame::updateInGrader(float dt) {
   if (engine->pad.getClicked().L3) challengeKey(grader.x, grader.z, grader.yaw);
 #endif
 #ifdef RACER_TEST_HILL
+  {
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      grader.place(hx, hz, hyaw * 0.017453292F);
+      grader.bladeH = Grader::kBladeMaxM;
+    }
+  }
   in.drive = 1.0F;
-  hillLog("GRADER", grader.x, grader.baseY, grader.z, grader.pitch, grader.v,
-          grader.stalled ? "STALL" : (grader.slipping ? "SLIP" : "-"), dt);
 #endif
   grader.update(dt, in);
+#ifdef RACER_TEST_HILL
+  hillRecord("GRADER", grader.x, grader.baseY, grader.z, grader.v,
+             hillPlaneClear(grader.x, grader.baseY, grader.z, grader.yaw, grader.pitch, grader.roll,
+                            4.0F * Terrain::kUnitsPerMetre, 0.5F * Grader::kTrackM * Terrain::kUnitsPerMetre),
+             dt);
+#endif
   if (grader.relaxHeavy) ground.holdDetail();
 #ifdef RACER_LOADER_TEST
   for (int i = 0; i < 4; i++) {

@@ -113,6 +113,8 @@ class RacerGame : public Tyra::Game {
   float wheelSpin = 0.0F;
   float steerAngle = 0.0F;
   float carSpeed;
+  float carSlideFwd = 0.0F;  // fall-line slide along the heading, world units/s
+  float carSlideLat = 0.0F;  // side-slope slide, world units/s to the right
   float camYaw;
   float camPitch;
   float playerVelY = 0.0F;

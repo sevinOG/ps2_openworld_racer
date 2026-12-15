@@ -63,6 +63,7 @@ class CraneTruck {
   // State.
   float x = 0.0F, z = 0.0F, yaw = 0.0F;  // origin (mid-wheelbase), world
   float v = 0.0F, steerA = 0.0F, yawRate = 0.0F, wheelPhase = 0.0F;
+  float slideV = 0.0F, slideLat = 0.0F;  // fall-line slide, m/s (+ forward, + right)
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
   float beam = 0.0F, jack = 0.0F;  // 0 stowed .. 1 set
   float slew = 0.0F;               // boom azimuth from forward (rad, + right); stowed forward over the bed

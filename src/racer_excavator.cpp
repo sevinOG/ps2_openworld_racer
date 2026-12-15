@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "racer_hydraulics.hpp"
+#include "racer_slope.hpp"
 #include "racer_terrain.hpp"
 
 namespace Racer {
@@ -105,6 +106,7 @@ void Excavator::place(float px, float pz, float pyaw) {
   swingWob = swingWobV = 0.0F;
   for (int j = 0; j < 3; j++) spoolCur[j] = qRate[j] = 0.0F;
   trackV[0] = trackV[1] = 0.0F;
+  slideV = slideLat = 0.0F;
   tipPrevValid = false;
   float a = 0.0F;
   for (int i = 0; i < kProfileN; i++) {
@@ -216,25 +218,12 @@ void Excavator::buildPose() {
   tipW = planePoint(tipRm, tipYm, 0.0F);
 }
 
-// The undercarriage is rigid: it rests on the snow top under its four
-// track ends (packed by its own weight), pitch and roll following the
-// ground (low-passed: a track bridges small bumps).
+// The undercarriage is rigid: it rests on the plane through its four track
+// ends. Planted on that plane (a low-pass sank it into a rise and floated
+// it over a crest). The load still tips it by under a degree.
 void Excavator::seatOnGround(float dt) {
-  float hc = 0.5F * kContactM * kU;
-  float hg = 0.5F * kGaugeM * kU;
-  Vec4 ff(sinf(yaw), 0.0F, cosf(yaw));
-  Vec4 rf(cosf(yaw), 0.0F, -sinf(yaw));
-  float h[4];  // FL, FR, RL, RR
-  for (int i = 0; i < 4; i++) {
-    float a = i < 2 ? hc : -hc;
-    float b = (i & 1) ? hg : -hg;
-    float px = x + ff.x * a + rf.x * b;
-    float pz = z + ff.z * a + rf.z * b;
-    h[i] = Terrain::heightAt(px, pz);
-  }
-  float wantY = 0.25F * (h[0] + h[1] + h[2] + h[3]);
-  float wantP = atanf(((h[0] + h[1]) - (h[2] + h[3])) * 0.5F / (kContactM * kU));
-  float wantR = atanf(((h[0] + h[2]) - (h[1] + h[3])) * 0.5F / (kGaugeM * kU));
+  (void)dt;
+  SlopeFrame s = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
   {
     // M15: a loaded, reached-out front tips the machine toward it on its
     // track springs and pads (under a degree), the counterweight back when
@@ -246,19 +235,12 @@ void Excavator::seatOnGround(float dt) {
     float m = kBoomKg * 0.5F * (kFootR + r1) + kStickKg * 0.5F * (r1 + r2) +
               (kBucketKg + static_cast<float>(loadG) * 0.001F) * kr;
     loadTilt = clampf((m - 2500.0F) / 250000.0F, -0.004F, 0.02F);
-    wantP -= loadTilt * cosf(swing);
-    wantR += loadTilt * sinf(swing);
+    s.pitch -= loadTilt * cosf(swing);
+    s.roll += loadTilt * sinf(swing);
   }
-  if (dt < 0.0F) {
-    baseY = wantY;
-    pitch = wantP;
-    roll = wantR;
-    return;
-  }
-  float k = 1.0F - expf(-8.0F * dt);
-  baseY += (wantY - baseY) * k;
-  pitch += (wantP - pitch) * k;
-  roll += (wantR - roll) * k;
+  baseY = s.y;
+  pitch = s.pitch;
+  roll = s.roll;
 }
 
 // Each track's contact (2.2 x 0.45 m) packs the snow to carry the machine's
@@ -334,8 +316,27 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
   }
   float v = 0.5F * (trackV[0] + trackV[1]);
   yaw += (trackV[0] - trackV[1]) / kGaugeM * kTurnEff * dt;
-  x += sinf(yaw) * v * kU * dt;
-  z += cosf(yaw) * v * kU * dt;
+  {
+    // Tracks on snow: about 35 degrees before the grousers let go, less
+    // when the machine is also rolled onto a side-slope.
+    SlopeFrame s = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
+    float mass = kMassKg + static_cast<float>(loadG) * 0.001F;
+    float muN = 0.70F * mass * kG * s.ny;
+    float gradeN = mass * kG * sinf(s.pitch);
+    float rollN = 0.06F * mass * kG * s.ny;
+    float latN = mass * kG * sinf(s.roll);
+    bool fwd = v > 0.02F, rev = v < -0.02F;
+    float res = fwd ? rollN + gradeN : (rev ? rollN - gradeN : 0.0F);
+    if (res < 0.0F) res = 0.0F;
+    if ((fwd || rev) && res >= muN) v = 0.0F;
+    else if ((fwd || rev) && muN > 1.0F) {
+      float scale = (muN - res) / muN;
+      if (scale < 0.20F) scale = 0.20F;
+      v *= scale;
+    }
+    slopeSlideTick(dt, mass, muN, gradeN, latN, 3.5F, slideV, slideLat);
+    slopeMove(yaw, v + slideV, slideLat, dt, x, z);
+  }
   const float pr[3] = {kFootR, r1, r2};
   const float py[3] = {kFootY, y1, y2};
   float a2 = q1 + q2;

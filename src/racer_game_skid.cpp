@@ -109,16 +109,20 @@ void RacerGame::updateInSkid(float dt) {
   if (scOn) in = scSk;
 #endif
 #ifdef RACER_TEST_HILL
-  in.trackL = in.trackR = 1.0F;
   {
-    char hs[160];
-    snprintf(hs, sizeof(hs), "%s cut=%.1f grade=%.1f roll=%.1f res=%.1f grip=%.1f arm=%.2f gap=%.2f kN/m",
-             skid.stalled ? "STALL" : (skid.slipping ? (skid.slideV < -0.01F ? "SLIP SLIDE" : "SLIP") : "-"), skid.fCutN * 1e-3F, skid.fGradeN * 1e-3F,
-             skid.fRollN * 1e-3F, skid.fResN * 1e-3F, skid.fTracN * 1e-3F, skid.armH, skid.edgeGapM);
-    hillLog("SKID", skid.x, skid.baseY, skid.z, skid.pitch, skid.groundV, hs, dt);
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) skid.place(hx, hz, hyaw * 0.017453292F);
   }
+  in.trackL = in.trackR = 1.0F;
 #endif
   skid.update(dt, in);
+#ifdef RACER_TEST_HILL
+  hillRecord("SKID", skid.x, skid.baseY, skid.z, skid.groundV,
+             hillPlaneClear(skid.x, skid.baseY, skid.z, skid.yaw, skid.pitch, skid.roll,
+                            0.5F * SkidSteer::kContactM * Terrain::kUnitsPerMetre,
+                            0.5F * SkidSteer::kGaugeM * Terrain::kUnitsPerMetre),
+             dt);
+#endif
   if (skid.relaxHeavy) ground.holdDetail();
 #ifdef RACER_LOADER_TEST
   for (int i = 0; i < 4; i++) {

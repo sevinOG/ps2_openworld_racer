@@ -7,6 +7,9 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_rigs.hpp"
 #include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
@@ -146,7 +149,22 @@ void RacerGame::updateInCrane(float dt) {
   }
   crane.hookLoadKg = gCrate.state == 1 ? kCrateKg : 0.0F;
   crane.hookLoadKg += craneTestLoadKg;
+#ifdef RACER_TEST_HILL
+  {
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) crane.place(hx, hz, hyaw * 0.017453292F);
+  }
+  in.drive = 1.0F;
+  in.outrig = 0.0F;
+#endif
   crane.update(dt, in);
+#ifdef RACER_TEST_HILL
+  hillRecord("CRANE", crane.x, crane.baseY, crane.z, crane.v + crane.slideV,
+             hillPlaneClear(crane.x, crane.baseY, crane.z, crane.yaw, crane.pitch, crane.roll,
+                            CraneTruck::kFrontF * Terrain::kUnitsPerMetre,
+                            0.5F * CraneTruck::kTrackM * Terrain::kUnitsPerMetre),
+             dt);
+#endif
   if (gCrate.state == 2) {
     // Stays where it was set down, on the ground.
     gCrate.pos.y = Terrain::heightAt(gCrate.pos.x, gCrate.pos.z) + kCrateHM * 0.5F * kCU;

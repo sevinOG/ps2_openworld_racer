@@ -60,6 +60,7 @@ class WheelLoader {
   float yawR = 0.0F;
   float artic = 0.0F;          // front yaw = yawR + artic
   float speed = 0.0F;          // units/s along the rear frame
+  float slideLat = 0.0F;       // side-slope slide, m/s to the right
   float swash = 0.0F;          // hydrostatic pump stroke, -1..1
   float vMaxPerSwash = 0.0F;   // units/s at full stroke, from the ute tables
   float lift = -0.35F;         // arm angle (rad) from front-frame forward

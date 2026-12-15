@@ -4,6 +4,7 @@
 
 #include <math.h>
 
+#include "racer_slope.hpp"
 #include "racer_terrain.hpp"
 
 namespace Racer {
@@ -48,6 +49,7 @@ void CraneTruck::place(float px, float pz, float pyaw) {
   z = pz;
   yaw = pyaw;
   v = 0.0F;
+  slideV = slideLat = 0.0F;
   steerA = 0.0F;
   yawRate = 0.0F;
   buildPose();
@@ -159,51 +161,60 @@ void CraneTruck::buildPose() {
   origin = v3(x, baseY, z);
 }
 
-// Four wheels (the tandem as one axle) fix the pose; set outriggers level the
-// truck and lift its wheels clear.
+// Four wheels fix the pose. The old pitch formula halved the slope twice,
+// so the frame could not follow a grade and the uphill tires sank; and the
+// low-pass floated the truck over a crest. Set outriggers level it and
+// lift the wheels clear.
 void CraneTruck::seatOnGround(float dt) {
-  Vec4 ff(sinf(yaw), 0.0F, cosf(yaw));
-  Vec4 rf(cosf(yaw), 0.0F, -sinf(yaw));
-  const float hg = 0.5F * kTrackM;
-  float h[4];
-  for (int i = 0; i < 4; i++) {
-    float a = i < 2 ? kFrontF : kRearF;
-    float b = (i & 1) ? hg : -hg;
-    h[i] = Terrain::heightAt(x + (ff.x * a + rf.x * b) * kU, z + (ff.z * a + rf.z * b) * kU);
-  }
-  float wantY = 0.25F * (h[0] + h[1] + h[2] + h[3]);
-  float wantP = atanf(((h[0] + h[1]) - (h[2] + h[3])) * 0.5F / (kWheelbaseM * 0.5F * kU) * 0.5F);
-  float wantR = atanf(((h[0] + h[2]) - (h[1] + h[3])) * 0.5F / (kTrackM * kU));
-  wantP *= 1.0F - jack;
-  wantR *= 1.0F - jack;
-  wantY += jack * 0.14F * kU;
-  if (dt < 0.0F) {
-    baseY = wantY;
-    pitch = wantP;
-    roll = wantR;
-    return;
-  }
-  float k = 1.0F - expf(-6.0F * dt);
-  baseY += (wantY - baseY) * k;
-  pitch += (wantP - pitch) * k;
-  roll += (wantR - roll) * k;
+  (void)dt;
+  SlopeFrame s = slopeTracks(x, z, yaw, kFrontF * kU, 0.5F * kTrackM * kU);
+  float level = 1.0F - jack;
+  if (level < 0.0F) level = 0.0F;
+  s.pitch *= level;
+  s.roll *= level;
+  s.y += jack * 0.14F * kU;
+  baseY = s.y;
+  pitch = s.pitch;
+  roll = s.roll;
 }
 
 void CraneTruck::drive(float dt, const CraneInput& in) {
   steerA = approach(steerA, clampf(in.steer, -1.0F, 1.0F) * 0.55F, 1.0F * dt);
   float cmd = clampf(in.drive, -1.0F, 1.0F);
   if (beam > 0.01F || jack > 0.01F) cmd = 0.0F;  // outriggers out: no driving
-  float up = pitch > 0.0F ? pitch : 0.0F;
   float vmax = cmd >= 0.0F ? kFwdMax : kRevMax;
-  float want = cmd * vmax * (1.0F - clampf(up / 0.45F, 0.0F, 0.9F));
-  v = approach(v, want, (fabsf(want) < fabsf(v) ? kDec : kAcc) * dt);
-  yawRate = v * tanf(steerA) / kWheelbaseM;
+  float want = cmd * vmax;
+  SlopeFrame s = slopeTracks(x, z, yaw, kFrontF * kU, 0.5F * kTrackM * kU);
+  float mass = kMassKg + kCraneKg;
+  float muN = 0.58F * mass * kG * s.ny;
+  float gradeN = mass * kG * sinf(s.pitch);
+  float rollN = 0.045F * mass * kG * s.ny;
+  float latN = mass * kG * sinf(s.roll);
+  if (jack > 0.20F) {
+    v = 0.0F;
+    slideV = slideLat = 0.0F;
+  } else {
+    bool fwd = cmd > 0.02F, rev = cmd < -0.02F;
+    float res = fwd ? rollN + gradeN : (rev ? rollN - gradeN : 0.0F);
+    if (res < 0.0F) res = 0.0F;
+    if ((fwd || rev) && res >= muN) want = 0.0F;
+    else if ((fwd || rev) && muN > 1.0F) {
+      float scale = (muN - res) / muN;
+      if (scale < 0.15F) scale = 0.15F;
+      want *= scale;
+    }
+    v = approach(v, want, (fabsf(want) < fabsf(v) ? kDec : kAcc) * dt);
+    if ((fwd || rev) && res >= muN) v = 0.0F;
+    slopeSlideTick(dt, mass, muN, gradeN, latN, kDec, slideV, slideLat);
+  }
+  float gv = v + slideV;
+  yawRate = gv * tanf(steerA) / kWheelbaseM;
   Vec4 dirOld(sinf(yaw), 0.0F, cosf(yaw));
   float rx = x + dirOld.x * kRearF * kU, rz = z + dirOld.z * kRearF * kU;
   yaw += yawRate * dt;
   Vec4 dirNew(sinf(yaw), 0.0F, cosf(yaw));
-  rx += dirNew.x * v * kU * dt;
-  rz += dirNew.z * v * kU * dt;
+  rx += dirNew.x * gv * kU * dt + cosf(yaw) * slideLat * kU * dt;
+  rz += dirNew.z * gv * kU * dt - sinf(yaw) * slideLat * kU * dt;
   x = rx - dirNew.x * kRearF * kU;
   z = rz - dirNew.z * kRearF * kU;
   wheelPhase += v * dt;

@@ -100,11 +100,23 @@ void RacerGame::updateInDozer(float dt) {
   if (scOn) in = scDz;
 #endif
 #ifdef RACER_TEST_HILL
+  {
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      dozer.place(hx, hz, hyaw * 0.017453292F);
+      dozer.bladeH = Dozer::kLiftMaxM;
+    }
+  }
   in.trackL = in.trackR = 1.0F;
-  hillLog("DOZER", dozer.x, dozer.baseY, dozer.z, dozer.pitch, dozer.groundV,
-          dozer.stalled ? "STALL" : (dozer.slipping ? (dozer.slideV < -0.01F ? "SLIP SLIDE" : "SLIP") : "-"), dt);
 #endif
   dozer.update(dt, in);
+#ifdef RACER_TEST_HILL
+  hillRecord("DOZER", dozer.x, dozer.baseY, dozer.z, dozer.groundV,
+             hillPlaneClear(dozer.x, dozer.baseY, dozer.z, dozer.yaw, dozer.pitch, dozer.roll,
+                            0.5F * Dozer::kContactM * Terrain::kUnitsPerMetre,
+                            0.5F * Dozer::kGaugeM * Terrain::kUnitsPerMetre),
+             dt);
+#endif
   if (dozer.relaxHeavy) ground.holdDetail();
 #ifdef RACER_LOADER_TEST
   for (int i = 0; i < 4; i++) {

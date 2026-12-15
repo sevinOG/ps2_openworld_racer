@@ -9,6 +9,7 @@
 #include "racer_profile.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_cooling.hpp"
+#include "racer_slope.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_TEST_STREAM
@@ -388,25 +389,24 @@ void RacerGame::init() {
   loader.hyd.setOilC(40.0F);
   testWax0 = wax;
 #elif defined(RACER_TEST_HILL)
-  // Test-only build: at the foot of the yard's north-east slope, full
-  // forward (racer_hilltest.hpp).
+  // Test-only build: the first frame of each case moves the machine onto
+  // that slope (racer_hilltest.hpp). This only picks who is driving.
 #if RACER_TEST_HILL == 1
-  skid.place(kHillX, kHillZ, kHillYaw);
   enterSkid();
 #elif RACER_TEST_HILL == 2
-  loader.place(kHillX, kHillZ, kHillYaw, corners[2].tire.radius);
   enterLoader();
-  loader.hyd.setOilC(40.0F);
 #elif RACER_TEST_HILL == 3
-  dozer.place(kHillX, kHillZ, kHillYaw);
   enterDozer();
 #elif RACER_TEST_HILL == 4
-  grader.place(kHillX, kHillZ, kHillYaw);
   enterGrader();
+#elif RACER_TEST_HILL == 6
+  inCar = true;
+#elif RACER_TEST_HILL == 7
+  enterCrane();
+#elif RACER_TEST_HILL == 8
+  enterExcav();
 #else
-  adt.place(kHillX, kHillZ, kHillYaw, corners[2].tire.radius);
   enterAdt();
-  adt.hyd.setOilC(40.0F);
 #endif
   helpHold = 0.0F;
 #elif defined(RACER_TEST_SKID)
@@ -1123,6 +1123,22 @@ void RacerGame::updateInCar(float dt) {
     brake = false;
   }
 #endif
+#ifdef RACER_TEST_HILL
+  {
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      carPos = Vec4(hx, Terrain::heightAt(hx, hz), hz);
+      carYaw = hyaw * 0.017453292F;
+      carSpeed = 0.0F;
+      carSlideFwd = 0.0F;
+      carSlideLat = 0.0F;
+      yawRate = 0.0F;
+    }
+    gas = true;
+    brake = false;
+    lx = 0.0F;
+  }
+#endif
 
   float frontG =
       0.5F * (tireGrip(corners[2].tire) + tireGrip(corners[3].tire));
@@ -1223,6 +1239,58 @@ void RacerGame::updateInCar(float dt) {
   carVelY = 0.0F;
   pitchVel = 0.0F;
   rollVel = 0.0F;
+
+  // Winter tires on snow. The drive force is a fixed acceleration, so
+  // without this the ute climbs a face the loader's tires would spin on.
+  // The cap is in world units per second squared, matching carSpeed.
+  {
+    float ny = slopeNy(carPitch, carRoll);
+    const float kU = Terrain::kUnitsPerMetre;
+    float muN = 0.62F * 9.81F * ny * kU;
+    float rollN = 0.05F * 9.81F * ny * kU;
+    float grade = 9.81F * sinf(carPitch) * kU;
+    float lat = 9.81F * sinf(carRoll) * kU;
+    bool gas = fabsf(carSpeed) > 0.05F;
+    float res = gas ? rollN + (carSpeed > 0.0F ? grade : -grade) : 0.0F;
+    if (res < 0.0F) res = 0.0F;
+    if (gas && res >= muN) {
+      float step = (res - muN) * dt;
+      if (carSpeed > step) carSpeed -= step;
+      else if (carSpeed < -step) carSpeed += step;
+      else carSpeed = 0.0F;
+    }
+    slopeSlideTick(dt, 1.0F, muN, grade, lat, 6.0F * kU, carSlideFwd, carSlideLat);
+    float cs = sinf(carYaw), cc = cosf(carYaw);
+    carPos.x += cs * carSlideFwd * dt + cc * carSlideLat * dt;
+    carPos.z += cc * carSlideFwd * dt - cs * carSlideLat * dt;
+    // A wheel that the plant left buried (a dip deeper than the strut
+    // travel) gets the chassis lifted onto it. An airborne chassis is
+    // dropped back onto the highest tire.
+    float worst = -1.0e9F, least = 1.0e9F;
+    for (int i = 0; i < 4; i++) {
+      float bury = groundY[i] + corners[i].tire.radius - (carPos.y + sp * wz[i] - sr * wx[i] - kStrut);
+      if (bury > worst) worst = bury;
+      if (bury < least) least = bury;
+    }
+    if (worst > sag + 0.04F) carPos.y += worst - sag;
+    else if (least < -0.08F) carPos.y += least + 0.03F;
+    float belly = carPos.y - 0.18F;
+    float mid = Terrain::heightAt(carPos.x, carPos.z);
+    if (belly < mid) carPos.y += mid - belly;
+#ifdef RACER_TEST_HILL
+    {
+      const float kSag = 0.06F;
+      float worst = 1.0e9F;
+      for (int i = 0; i < 4; i++) {
+        float bury = groundY[i] + corners[i].tire.radius - (carPos.y + sp * wz[i] - sr * wx[i] - kStrut);
+        float clear = kSag - bury;
+        if (clear < worst) worst = clear;
+      }
+      float along = (carSpeed + carSlideFwd) / kU;
+      hillRecord("UTE", carPos.x, carPos.y, carPos.z, along, worst, dt);
+    }
+#endif
+  }
 }
 
 // M14: seated chase cameras sit 14-15 units behind the machine. Backed into a
