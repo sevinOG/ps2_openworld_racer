@@ -116,7 +116,8 @@ void RacerGame::updateInExcav(float dt) {
 void RacerGame::updateExcavCamera(float dt) {
   const Excavator& E = excav;
   if (firstPerson) {
-    Vec4 eye = E.housePoint(0.55F, 2.35F, -0.65F);
+    // C1: eye a little further left and back so the boom crowds the view less.
+    Vec4 eye = E.housePoint(0.35F, 2.40F, -0.85F);
     float yaw = E.yaw + E.swing;
     float pitch = -0.30F;
     float cp = cosf(pitch);

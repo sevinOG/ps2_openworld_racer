@@ -133,8 +133,10 @@ void RacerGame::updateSkidCamera(float dt) {
   if (firstPerson) {
     // C1: eye at the cab roof line, looking less steeply down, so the bucket
     // back sits low in the view and the lip and ground ahead are visible.
-    Vec4 eye = D.trackPoint(-0.2F, 2.05F, 0.0F);
-    float pitch = -0.24F;
+    // C1b: eye back a little and pitched down a touch so the bucket lip
+    // reaches the bottom edge while the horizon stays in view.
+    Vec4 eye = D.trackPoint(-0.5F, 2.05F, 0.0F);
+    float pitch = -0.28F;
     float cp = cosf(pitch);
     camPos = eye;
     camLook = Vec4(eye.x + sinf(D.yaw) * cp * 4.0F, eye.y + sinf(pitch) * 4.0F, eye.z + cosf(D.yaw) * cp * 4.0F);

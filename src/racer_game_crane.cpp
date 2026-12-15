@@ -162,12 +162,16 @@ void RacerGame::updateInCrane(float dt) {
 void RacerGame::updateCraneCamera(float dt) {
   const CraneTruck& D = crane;
   if (firstPerson) {
-    Vec4 eye = D.trackPoint(1.6F, 2.9F, -0.45F);
-    float pitch = -0.25F;
+    // C1: the slew axis is 2.6 m behind the origin and the stowed boom rises
+    // steeply (elev 1.25 rad), so it stands behind the carrier cab. The seat
+    // view looks back and up along the boom (slewed with it) to frame it.
+    Vec4 eye = D.trackPoint(0.9F, 2.7F, 0.0F);
+    float yaw = D.yaw + 3.14159265F + D.slew;
+    float pitch = 0.62F;
     float cp = cosf(pitch);
     camPos = eye;
-    camLook = Vec4(eye.x + sinf(D.yaw) * cp * 4.0F, eye.y + sinf(pitch) * 4.0F, eye.z + cosf(D.yaw) * cp * 4.0F);
-    camYaw = D.yaw;
+    camLook = Vec4(eye.x + sinf(yaw) * cp * 4.0F, eye.y + sinf(pitch) * 4.0F, eye.z + cosf(yaw) * cp * 4.0F);
+    camYaw = yaw;
     return;
   }
 #ifdef RACER_TEST_CRANE

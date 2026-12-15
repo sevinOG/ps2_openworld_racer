@@ -137,7 +137,7 @@ void RacerGame::updateAdtCamera(float dt) {
     (void)dt;
     Vec4 eye = T.cabPoint(1.10F, 1.12F, -0.25F);
     Vec4 fwd = T.cF, up = T.cU;
-    const float pitch = 0.10F;  // look slightly up: the parked truck faces a rising slope
+    const float pitch = -0.04F;  // near level: slope ahead and sky both in view
     float cp = cosf(pitch), sp = sinf(pitch);
     camPos = eye;
     camLook = Vec4(eye.x + (fwd.x * cp + up.x * sp) * 4.0F, eye.y + (fwd.y * cp + up.y * sp) * 4.0F,
