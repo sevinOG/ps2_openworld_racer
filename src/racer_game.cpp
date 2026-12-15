@@ -357,7 +357,13 @@ void RacerGame::init() {
 #ifdef RACER_TEST_FPCAR
   toggleView();
 #endif
-#ifdef RACER_TEST_EXCAV
+#ifdef RACER_TEST_SPILL
+  // Test-only build: seated, oil warm; testSpillInput() fills the bucket
+  // and keeps digging so the overflow has to shed off the lip.
+  enterExcav();
+  helpHold = 0.0F;
+  excav.oilC = 40.0F;
+#elif defined(RACER_TEST_EXCAV)
   // Test-only build: seated in the excavator 6.1 units behind where the
   // trench starts; testExcavInput() runs the dig. Oil warmed up.
 #ifndef RACER_EXCAV_FIRST

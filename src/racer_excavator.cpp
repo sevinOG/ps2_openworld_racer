@@ -552,19 +552,25 @@ float Excavator::holdCapacityM3() const {
 }
 
 // Whatever solid lies inside the bucket's side profile, across its width,
-// goes into the bucket while the teeth or the mouth lead: in each column the
-// band between the profile's bottom and top there is cut (Terrain
-// carveBand), so material above the bucket stays as a roof.
+// goes into the bucket while the teeth or the mouth lead, up to a heaped
+// load. Past that, the same band is overflow: it is taken out of the shell
+// and shed beside the lip (placeSpill), not left wrapped around the bucket.
+// In each column the band between the profile's bottom and top is cut
+// (Terrain carveBand), so material above the bucket stays as a roof.
 void Excavator::cut() {
   cutThisFrameG = 0;
+  spilledThisFrameG = 0;
   if (!tipPrevValid) return;
   float dr = tipRm - tipPrevRm, dy = tipYm - tipPrevYm;
   float a3 = q1 + q2 + q3;
   float er = cosf(a3), ey = sinf(a3);
   float mr = sinf(a3), my = -cosf(a3);
   if (dr * (er + mr) + dy * (ey + my) <= 0.0005F) return;
+  // Room left in the heap. At zero the bucket still sweeps: the snow it
+  // cannot hold is overflow and is shed after the loop, not left inside
+  // the shell.
   float roomM3 = heapedCapacityM3() - loadM3;
-  if (roomM3 <= 0.0F) return;
+  if (roomM3 < 0.0F) roomM3 = 0.0F;
   float r1, y1, r2, y2, rt, yt;
   jointsRY(q1, q2, q3, &r1, &y1, &r2, &y2, &rt, &yt);
   float c = er, s = ey;
@@ -581,7 +587,9 @@ void Excavator::cut() {
   int nx = static_cast<int>(2.0F * kBucketHalfWM / step) + 1;
   int cutSoilG = 0;
   float cutM3 = 0.0F, cutSoilM3 = 0.0F;
-  for (int a = 0; a <= nr && roomM3 > 0.0F; a++) {
+  int ovG[2] = {0, 0};
+  float ovV[2] = {0.0F, 0.0F};
+  for (int a = 0; a <= nr; a++) {
     float rs = rmin + (rmax - rmin) * (static_cast<float>(a) + 0.5F) / static_cast<float>(nr + 1);
     // Vertical extent of the profile at rs.
     float lo = 1e9F, hi = -1e9F;
@@ -595,24 +603,39 @@ void Excavator::cut() {
       if (yy > hi) hi = yy;
     }
     if (hi <= lo) continue;
-    for (int b = 0; b < nx && roomM3 > 0.0F; b++) {
+    for (int b = 0; b < nx; b++) {
       float lat = -kBucketHalfWM + 2.0F * kBucketHalfWM * (static_cast<float>(b) + 0.5F) / nx;
       Vec4 pl = planePoint(rs, lo, lat);
       Vec4 ph = planePoint(rs, hi, lat);
       int ix = Terrain::cellOf(0.5F * (pl.x + ph.x));
       int iz = Terrain::cellOf(0.5F * (pl.z + ph.z));
-      for (int m = 0; m < 2 && roomM3 > 0.0F; m++) {
+      for (int m = 0; m < 2; m++) {
         unsigned char mat = m == 0 ? Terrain::MatSnow : Terrain::MatSoil;
-        float vol = 0.0F;
-        int maxG = static_cast<int>(roomM3 * 1000.0F * (m == 0 ? 450.0F : 1800.0F)) + 1;
-        int g = Terrain::carveBand(ix, iz, pl.y, ph.y, mat, maxG, &vol);
-        if (g <= 0) continue;
-        cutThisFrameG += g;
-        cutM3 += vol;
-        roomM3 -= vol;
-        if (m == 1) {
-          cutSoilG += g;
-          cutSoilM3 += vol;
+        if (roomM3 > 0.0F) {
+          float vol = 0.0F;
+          int maxG = static_cast<int>(roomM3 * 1000.0F * (m == 0 ? 450.0F : 1800.0F)) + 1;
+          int g = Terrain::carveBand(ix, iz, pl.y, ph.y, mat, maxG, &vol);
+          if (g > 0) {
+            cutThisFrameG += g;
+            cutM3 += vol;
+            roomM3 -= vol;
+            if (roomM3 < 0.0F) roomM3 = 0.0F;
+            if (m == 1) {
+              cutSoilG += g;
+              cutSoilM3 += vol;
+            }
+          }
+        }
+        // Full. The rest of this band is overflow: take it out of the shell
+        // and shed it after the sweep. Leaving it here is the bucket buried
+        // in the snow it should have spilled over the lip.
+        if (roomM3 <= 0.0F) {
+          float vol = 0.0F;
+          int g = Terrain::carveBand(ix, iz, pl.y, ph.y, mat, 1 << 28, &vol);
+          if (g > 0) {
+            ovG[m] += g;
+            ovV[m] += vol;
+          }
         }
       }
     }
@@ -624,6 +647,30 @@ void Excavator::cut() {
     loadSoilM3 += cutSoilM3;
     cutTotalG += cutThisFrameG;
     cutSoilTotalG += cutSoilG;
+  }
+  for (int m = 0; m < 2; m++) {
+    if (ovG[m] <= 0) continue;
+    unsigned char mat = m == 0 ? Terrain::MatSnow : Terrain::MatSoil;
+    unsigned short dens = ovV[m] > 1e-8F
+                              ? static_cast<unsigned short>(static_cast<float>(ovG[m]) / (ovV[m] * 1000.0F) + 0.5F)
+                              : static_cast<unsigned short>(m == 0 ? kSnowDens : kSoilDens);
+    if (dens < 1) dens = 1;
+    int put = placeSpill(mat, ovG[m], dens);
+    spilledThisFrameG += put;
+    spilledTotalG += put;
+    int rest = ovG[m] - put;
+    if (rest > 0) {
+      // Every cell beside and in front is already 0.30 m above its lowest
+      // neighbour. Keep the rest in the bucket: putting it back on a shell
+      // cell buries the bucket, and dropping it loses the mass.
+      float restV = static_cast<float>(rest) / (static_cast<float>(dens) * 1000.0F);
+      loadG += rest;
+      loadM3 += restV;
+      if (m == 1) {
+        loadSoilG += rest;
+        loadSoilM3 += restV;
+      }
+    }
   }
 }
 
@@ -700,33 +747,40 @@ void Excavator::clampBucket(float q1o, float q2o, float q3o) {
 
 // Mouth turned down past level: the load pours out of it onto the ground
 // below, snow and dirt in proportion, each at its own mean density.
+// A mouth that still faces up only sheds what it cannot hold, and that
+// overflow goes beside the lip (spillOver), not onto the shell.
 void Excavator::dump(float dt) {
   dumpedThisFrameG = 0;
+  // cut() may already have shed ground the full bucket pushed over the lip.
+  const int groundSpill = spilledThisFrameG;
   spilledThisFrameG = 0;
-  if (cutThisFrameG > 0) cutHoldT = 0.30F;
+  if (cutThisFrameG > 0 || groundSpill > 0) cutHoldT = 0.30F;
   else if (cutHoldT > 0.0F) cutHoldT -= dt;
   float a3 = q1 + q2 + q3;
   float my = -cosf(a3);
-  if (loadG <= 0) return;
-  if (my > -0.15F) {
+  if (loadG > 0 && my > -0.15F) {
     // M15: tipped past what it holds (heaped curled in, about a third of
     // that with the mouth vertical), the top of the load spills off the lip.
     // Not while cutting: the face packs the load in.
-    if (cutHoldT > 0.0F || loadM3 <= 0.0F) return;
-    float excess = loadM3 - holdCapacityM3();
-    if (excess <= 0.002F) return;
-    float k = 4.0F * dt;
-    if (k > 1.0F) k = 1.0F;
-    int want = static_cast<int>(static_cast<float>(loadG) * (excess / loadM3) * k) + 300;
+    if (!(cutHoldT > 0.0F || loadM3 <= 0.0F)) {
+      float excess = loadM3 - holdCapacityM3();
+      if (excess > 0.002F) {
+        float k = 4.0F * dt;
+        if (k > 1.0F) k = 1.0F;
+        int want = static_cast<int>(static_cast<float>(loadG) * (excess / loadM3) * k) + 300;
+        if (want > loadG) want = loadG;
+        int out = spillOver(want);
+        spilledThisFrameG += out;
+        spilledTotalG += out;
+      }
+    }
+  } else if (loadG > 0) {
+    float rate = (-0.15F - my) * 2.5F;
+    int want = static_cast<int>(static_cast<float>(loadG) * rate * dt) + 1500;
     if (want > loadG) want = loadG;
-    spilledThisFrameG = pour(want, 1.0F, 0.10F);
-    spilledTotalG += spilledThisFrameG;
-    return;
+    pour(want, 0.55F, 0.05F);
   }
-  float rate = (-0.15F - my) * 2.5F;
-  int want = static_cast<int>(static_cast<float>(loadG) * rate * dt) + 1500;
-  if (want > loadG) want = loadG;
-  pour(want, 0.55F, 0.05F);
+  spilledThisFrameG += groundSpill;
 }
 
 // Pours want grams of the load (snow and dirt in proportion, each at its
@@ -771,6 +825,118 @@ int Excavator::pour(int want, float u, float v) {
   return dumpedThisFrameG;
 }
 
+// Grams of one material that will not stay in the bucket. depositPile keeps
+// each cell within 0.30 m of its lowest neighbour; cells the shell occupies
+// are skipped, so the pile cannot climb back up through the bucket. Unplaced
+// grams stay with the caller (still in the bucket, or accounted there).
+int Excavator::placeSpill(unsigned char mat, int massG, unsigned short dens) {
+  if (massG <= 0 || dens == 0) return 0;
+  constexpr int kShellCap = 256;
+  constexpr int kTriedCap = 220;
+  static int shellX[kShellCap], shellZ[kShellCap];
+  static int triedX[kTriedCap], triedZ[kTriedCap];
+  int shellN = 0;
+  int triedN = 0;
+  auto noteShell = [&](float u, float v, float lat) {
+    if (shellN >= kShellCap) return;
+    Vec4 p = bucketPoint(u, v, lat);
+    int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+    for (int i = 0; i < shellN; i++) {
+      if (shellX[i] == ix && shellZ[i] == iz) return;
+    }
+    shellX[shellN] = ix;
+    shellZ[shellN] = iz;
+    shellN++;
+  };
+  // The whole shell, not just the outline: a cell under the middle of the
+  // mouth is as much "the bucket" as the teeth, and spill must not land there.
+  auto inside = [](float u, float v) {
+    bool in = false;
+    for (int e = 0; e < kProfileN; e++) {
+      int f = (e + 1) % kProfileN;
+      float x0 = kProfile[e][0], y0 = kProfile[e][1];
+      float x1 = kProfile[f][0], y1 = kProfile[f][1];
+      if ((y0 > v) == (y1 > v)) continue;
+      float x = x0 + (v - y0) / (y1 - y0) * (x1 - x0);
+      if (u < x) in = !in;
+    }
+    return in;
+  };
+  for (int iu = 0; iu <= 16; iu++) {
+    float u = -0.02F + 1.08F * static_cast<float>(iu) / 16.0F;
+    for (int iv = 0; iv <= 8; iv++) {
+      float v = -0.02F + 0.56F * static_cast<float>(iv) / 8.0F;
+      if (!inside(u, v) && !(iv == 0 && u >= 0.0F && u <= 1.0F)) continue;
+      for (int k = -4; k <= 4; k++) noteShell(u, v, kBucketHalfWM * 0.25F * static_cast<float>(k));
+    }
+  }
+  int left = massG;
+  auto consider = [&](float u, float v, float lat) {
+    if (left <= 0) return;
+    Vec4 p = bucketPoint(u, v, lat);
+    int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+    for (int i = 0; i < shellN; i++) {
+      if (shellX[i] == ix && shellZ[i] == iz) return;
+    }
+    for (int i = 0; i < triedN; i++) {
+      if (triedX[i] == ix && triedZ[i] == iz) return;
+    }
+    if (triedN < kTriedCap) {
+      triedX[triedN] = ix;
+      triedZ[triedN] = iz;
+      triedN++;
+    }
+    int put = Terrain::depositPile(ix, iz, mat, left, dens);
+    if (put > 0) left -= put;
+  };
+  // Cheeks first (the lip sheds sideways), then a strip in front of the teeth.
+  const float hw = kBucketHalfWM;
+  for (int ring = 0; ring < 8 && left > 0; ring++) {
+    float out = 0.16F + 0.18F * static_cast<float>(ring);
+    float ahead = 0.22F + 0.18F * static_cast<float>(ring);
+    for (int s = 0; s < 6 && left > 0; s++) {
+      float u = 0.30F + 0.28F * static_cast<float>(s);
+      consider(u, 0.0F, hw + out);
+      consider(u, 0.0F, -(hw + out));
+    }
+    for (int s = -4; s <= 4 && left > 0; s++) {
+      consider(1.02F + ahead, -0.06F, 0.20F * static_cast<float>(s));
+    }
+  }
+  return massG - left;
+}
+
+// The part of the load the mouth can no longer hold. Same books as pour
+// (only grams that landed leave the bucket) but the landing is placeSpill.
+int Excavator::spillOver(int want) {
+  if (want <= 0 || loadG <= 0) return 0;
+  int snowG = loadG - loadSoilG;
+  float snowM3 = loadM3 - loadSoilM3;
+  int wantSoil = loadSoilG > 0 ? static_cast<int>(static_cast<long long>(want) * loadSoilG / loadG) : 0;
+  if (wantSoil > loadSoilG) wantSoil = loadSoilG;
+  int wantSnow = want - wantSoil;
+  if (wantSnow > snowG) wantSnow = snowG;
+  float snowDens = snowM3 > 1e-6F && snowG > 0 ? static_cast<float>(snowG) / (snowM3 * 1000.0F) : kSnowDens;
+  float soilDens = loadSoilM3 > 1e-6F && loadSoilG > 0
+                       ? static_cast<float>(loadSoilG) / (loadSoilM3 * 1000.0F) : kSoilDens;
+  unsigned short sd = static_cast<unsigned short>(snowDens + 0.5F);
+  unsigned short od = static_cast<unsigned short>(soilDens + 0.5F);
+  if (sd < 1) sd = 1;
+  if (od < 1) od = 1;
+  int outSnow = placeSpill(Terrain::MatSnow, wantSnow, sd);
+  int outSoil = placeSpill(Terrain::MatSoil, wantSoil, od);
+  dumpedThisFrameG = outSnow + outSoil;
+  loadG -= dumpedThisFrameG;
+  loadSoilG -= outSoil;
+  loadM3 -= static_cast<float>(outSnow) / (snowDens * 1000.0F) +
+            static_cast<float>(outSoil) / (soilDens * 1000.0F);
+  loadSoilM3 -= static_cast<float>(outSoil) / (soilDens * 1000.0F);
+  if (loadG <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
+  if (loadSoilG <= 0 || loadSoilM3 < 0.0F) loadSoilM3 = 0.0F;
+  dumpedTotalG += dumpedThisFrameG;
+  return dumpedThisFrameG;
+}
+
 void Excavator::update(float dt, const ExcavatorInput& in) {
   unsigned int t0 = cyc();
   const float q1o = q1, q2o = q2, q3o = q3;
@@ -803,7 +969,7 @@ void Excavator::update(float dt, const ExcavatorInput& in) {
   // Cut walls of snow and the dump pile slump to repose (disturbed
   // material only; undisturbed trench walls stand), and roofs left without
   // support cave in (checked every 8th cutting frame around the bucket).
-  bool active = cutThisFrameG > 0 || dumpedThisFrameG > 0;
+  bool active = cutThisFrameG > 0 || dumpedThisFrameG > 0 || spilledThisFrameG > 0;
   if (active) {
     relaxFrames = 900;
     Vec4 c = cutThisFrameG > 0 ? tipW : bucketPoint(0.55F, 0.05F, 0.0F);

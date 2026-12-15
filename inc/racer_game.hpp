@@ -524,6 +524,9 @@ class RacerGame : public Tyra::Game {
   bool exNextPass();
   void testExcavScript(float dt, ExcavatorInput* in);
 #endif
+#ifdef RACER_TEST_SPILL
+  void testSpillInput(float dt, ExcavatorInput* in);
+#endif
 #ifdef RACER_LOADER_TEST
   int testPhase = -1;
   float scoopClock = 0.0F;

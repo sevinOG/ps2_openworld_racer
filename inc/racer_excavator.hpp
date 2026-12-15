@@ -161,6 +161,11 @@ class Excavator {
   void clampBucket(float q1o, float q2o, float q3o);
   void dump(float dt);
   int pour(int want, float u, float v);
+  // Lip overflow (a full bucket, or more than the mouth can hold). Lands
+  // beside the cheeks and in front of the teeth, never on a cell the shell
+  // occupies, and never more than 0.30 m above the lowest neighbour.
+  int spillOver(int want);
+  int placeSpill(unsigned char mat, int massG, unsigned short dens);
 };
 
 }  // namespace Racer
