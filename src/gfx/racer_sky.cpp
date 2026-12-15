@@ -300,7 +300,9 @@ float fogAmount(float dist) {
 
 namespace {
 Tyra::Vec4 gEye;
+Tyra::Vec4 gLook;
 bool gEyeSet = false;
+unsigned gZMethod = 2;  // ZTEST_METHOD_GREATER_EQUAL
 }  // namespace
 
 void fogTerrain(Tyra::Color& c, float x, float y, float z) {
@@ -315,8 +317,13 @@ void fogTerrain(Tyra::Color& c, float x, float y, float z) {
 
 void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Vec4& look) {
   gEye = eye;
+  gLook = look;
   gEyeSet = true;
   if (!renderer) return;
+  gZMethod = renderer->gs.zBuffer.method;
+#ifndef RACER_SKY_PATH3
+  return;  // PATH3 sky disabled: the sky is drawn through StaPip (Solid::drawAll)
+#endif
   if (!gPkt) gPkt = packet2_create(kPktQw, P2_TYPE_NORMAL, P2_MODE_CHAIN, false);  // GIF PATH3: no TTE
   if (!gPkt) return;
 
@@ -402,6 +409,13 @@ void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Ve
   dma_channel_send_packet2(gPkt, DMA_CHANNEL_GIF, true);
   dma_channel_wait(DMA_CHANNEL_GIF, 0);
 }
+
+bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look) {
+  eye = gEye;
+  look = gLook;
+  return gEyeSet;
+}
+unsigned zMethod() { return gZMethod; }
 
 }  // namespace Sky
 }  // namespace Racer

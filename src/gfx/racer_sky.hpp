@@ -21,6 +21,11 @@ namespace Sky {
 // camera. renderer: for the view-projection and the z-buffer registers.
 void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Vec4& look);
 
+// Last camera given to drawSky (false before the first frame).
+bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look);
+// GS Z test method in use (Tyra zbuffer method), for the sky backdrop pass.
+unsigned zMethod();
+
 // Hook for the terrain (V1 / V2), EE side. Fades a lit terrain vertex colour
 // toward the haze colour by its distance from the camera. Call it on every
 // terrain vertex colour after lighting (pass the vertex position and the
