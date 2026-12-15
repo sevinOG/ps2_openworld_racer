@@ -130,6 +130,10 @@ inline unsigned int cyc() {
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
 }
+// V1 test timers (cycles this frame): 0 refresh, 1 select, 2 mesh+band+fine draw,
+// 3 morph band, 4 ring writes, 5 outer, 6 pack, 7 edit mesh, 8 near.
+unsigned int gV1T[9];
+#define V1T(k, expr) do { unsigned int v1t0_ = cyc(); expr; gV1T[k] += cyc() - v1t0_; } while (0)
 inline int floorDiv2(int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); }
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -1668,6 +1672,19 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // buffer the DMAC is still reading. An idle channel returns immediately.
   tyra_prof_wait_vif1();
 #endif
+#ifdef RACER_TERRAIN_AWAY
+  {
+    unsigned int sum = 0;
+    for (int k = 0; k < 9; k++) sum += gV1T[k];
+    if (sum > 294912u * 3u / 2u) {
+      const float ms = 1.0F / 294912.0F;
+      printf("V1T f=%u sum=%.2f ref=%.2f sel=%.2f mesh=%.2f morph=%.2f ring=%.2f outer=%.2f pack=%.2f edit=%.2f near=%.2f col=%.2f\n",
+             frame, sum * ms, gV1T[0] * ms, gV1T[1] * ms, gV1T[2] * ms, gV1T[3] * ms, gV1T[4] * ms, gV1T[5] * ms,
+             gV1T[6] * ms, gV1T[7] * ms, gV1T[8] * ms, phase[2] * ms);
+    }
+  }
+#endif
+  for (int k = 0; k < 9; k++) gV1T[k] = 0;
   frame++;
   gDetailDropped = 0;
   tris = 0;
@@ -1680,7 +1697,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   for (int i = 0; i < 5; i++) phase[i] = 0;
   int fcx = static_cast<int>(floorf(focusX / kChunkSize));
   int fcz = static_cast<int>(floorf(focusZ / kChunkSize));
-  refreshEditedCorners();
+  unsigned int v1sel0 = cyc();
+  V1T(0, refreshEditedCorners());
 
   // 1. Pick the fine chunks: stored, within reach, nearest first. Chunks that
   //    already have a patch keep it; at most one new patch is built a frame
@@ -1775,6 +1793,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     sel++;
   }
 
+  gV1T[1] += cyc() - v1sel0;
+  unsigned int v1mesh0 = cyc();
   // 2. Mesh (full, seam change, or just the dirty box) and draw.
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
@@ -1915,6 +1935,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   }
 
   finePatches = sel;
+  gV1T[2] += cyc() - v1mesh0;
   // Edited corners changed: rewrite the live coarse ring quads that use
   // them, and rebuild the outer LOD (its corners are even ring corners).
   if (changedN > 0 || changedAll) {
@@ -1954,14 +1975,17 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     // V1: the ring-to-outer geomorph depends on the focus; the live quads
     // in that band are rewritten a few a frame (below), not all at once.
     // Next frame (not with this frame's outer rebuild), and only once the
-    // focus is 2 chunks from the one the morph used (half the rewrites).
+    // focus is 3 chunks from the one the morph used (a third of the rewrites).
     {
       int mdx = fcx - morphFx, mdz = fcz - morphFz;
-      if (morphFx == 0x7fffffff || mdx > 1 || mdx < -1 || mdz > 1 || mdz < -1) morphCursor = -2;
+      if (morphFx == 0x7fffffff || mdx > 2 || mdx < -2 || mdz > 2 || mdz < -2) morphCursor = -3;
     }
+  } else if (morphCursor == -3) {
+    morphCursor = -2;
   } else if (morphCursor == -2) {
     morphCursor = 0;
   }
+  unsigned int v1m0 = cyc();
   if (morphCursor >= 0) {
     const int ofx = morphFx, ofz = morphFz;
     morphFx = fcx;
@@ -1991,6 +2015,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     Gfx::syncRange(ringTriC, static_cast<unsigned>(total * 6) * sizeof(Color));
     if (morphCursor >= total) morphCursor = -1;
   }
+  gV1T[3] += cyc() - v1m0;
+  unsigned int v1r0 = cyc();
   int budget = kRingBudget;
   for (int j = 0; j < n2; j++) {
     for (int i = 0; i < n2; i++) {
@@ -2028,11 +2054,25 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       writeRingQuad(si, sj, cx, cz, true);
     }
   }
+  gV1T[4] += cyc() - v1r0;
   const int base = kRingSlots * kRingSlots * 6;
   editFcx = fcx;
   editFcz = fcz;
 #ifndef RACER_NO_OUTER_LOD
-  if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
+  {
+    // V1: a one-chunk focus step rebuilds the outer LOD the next frame, not
+    // in the frame that writes the new ring row (the outer overlaps the ring
+    // by a chunk, so a one-frame lag leaves no gap). Bigger jumps and edit-
+    // set changes stay immediate.
+    int odx = fcx - outerFx, odz = fcz - outerFz;
+    bool step = (odx != 0 || odz != 0) && odx >= -1 && odx <= 1 && odz >= -1 && odz <= 1;
+    if (step && !outerPending && outerDeferFrame == 0) outerDeferFrame = frame + 1;
+    bool due = outerPending || (!step && (odx != 0 || odz != 0)) || (step && outerDeferFrame != 0 && frame >= outerDeferFrame);
+    if (due) {
+      V1T(5, buildOuter(fcx, fcz));
+      outerDeferFrame = 0;
+    }
+  }
 #endif
   // Ring quads rewritten this frame (a fine patch came or went) must
   // rebuild the edited-chunk mesh in the same frame, or an edited chunk
@@ -2042,10 +2082,10 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // V1/P1: a lagged outer rebuild runs at most every 8 frames and never in
   // a frame that repacks the ring or rebuilt the outer already.
   if (outerLag && !ringPackDirty && outerFx == fcx && outerFz == fcz && frame - outerBuiltFrame >= 8) {
-    buildOuter(fcx, fcz);
+    V1T(5, buildOuter(fcx, fcz));
   }
 #endif
-  packRing(fcx, fcz);
+  V1T(6, packRing(fcx, fcz));
   if (editSetChanged) {
     // A chunk started or stopped being drawn from its grid: repack the
     // ring and rebuild the outer LOD so the flat quads are left out.
@@ -2054,10 +2094,10 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     editSetChanged = false;
   }
 #ifndef RACER_NO_OUTER_LOD
-  if (outerPending) buildOuter(fcx, fcz);
+  if (outerPending) V1T(5, buildOuter(fcx, fcz));
 #endif
   bool ringRepacked = ringPackDirty || ringChangedBefore;
-  if (ringPackDirty) packRing(fcx, fcz);
+  if (ringPackDirty) V1T(6, packRing(fcx, fcz));
   // Rebuild the edited-chunk mesh only when its inputs changed: grid data,
   // ring corners, focus, or how an edited chunk or its neighbours are drawn
   // (a ring repack alone is usually an unedited quad).
@@ -2065,7 +2105,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   const unsigned sig = editDrawSig(fcx, fcz);
   if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || fcx != editBuiltFx ||
       fcz != editBuiltFz) {
-    buildEditDetail(fcx, fcz);
+    V1T(7, buildEditDetail(fcx, fcz));
     editBuiltSig = sig;
   }
 #ifdef RACER_TYRA_DRAW
@@ -2247,7 +2287,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
                   eyePos.z != chainEye.z || eyeLook.x != chainLook.x ||
                   eyeLook.y != chainLook.y || eyeLook.z != chainLook.z;
   if (ringChainDirty || eyeMoved) {
-    nearCount = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
+    V1T(8, nearCount = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]));
     ringChainDirty = true;
     chainEye = eyePos;
     chainLook = eyeLook;
