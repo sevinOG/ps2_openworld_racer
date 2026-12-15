@@ -216,7 +216,7 @@ void drawDemo(Tyra::StaticPipeline* stapip, const Vec4& camPos, const Vec4& camL
   info.shadingType = Tyra::TyraShadingFlat;
   info.textureMappingType = Tyra::TyraLinear;
   info.blendingEnabled = false;
-  info.fullClipChecks = true;
+  info.fullClipChecks = false;
   info.frustumCulling = Tyra::PipelineInfoBagFrustumCulling_None;
   Tyra::StaPipColorBag color;
   color.single = nullptr;
