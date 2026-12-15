@@ -239,6 +239,14 @@ private:
   void morphCorner(int cx, int cz, float* h, Tyra::Color* c);
   int morphCursor = -1;  // V1: band rewrite pending (ring slot index)
   bool ringBatchSync = false;
+  void noteEditSetOuter(int cx, int cz);
+  bool editNearOuter(int fcx, int fcz) const;
+  unsigned int morphEpoch = 1;  // V1: morph memo validity (per frame and morph focus)
+  unsigned int morphMemoF[kRingCache][kRingCache] = {};
+  int morphMemoX[kRingCache][kRingCache] = {};
+  int morphMemoZ[kRingCache][kRingCache] = {};
+  float morphMemoH[kRingCache][kRingCache] = {};
+  Tyra::Color morphMemoC[kRingCache][kRingCache];
   unsigned int outerDeferFrame = 0;  // V1: deferred outer rebuild after a focus step
   unsigned int v1ColMark = 0, v1ColLast = 0;  // V1 test timer: colour phase per frame
   int morphFx = 0x7fffffff, morphFz = 0x7fffffff;  // V1: focus the ring morph uses
