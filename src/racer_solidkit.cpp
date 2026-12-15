@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "racer_terrain.hpp"
+#include "racer_particles.hpp"
 
 namespace Racer {
 namespace Solid {
@@ -482,19 +483,38 @@ bool isFar(const Tyra::Vec4& o, float metres) {
 }
 
 void shadow(const Frame& F, float hf, float hr) {
-  const int G = gLow ? 3 : 5;
-  V3 p[5][5];
-  Color c[5][5];
+  // V4: contact shadow. Same footprint outline, but a 7x7 grid (5x5 far)
+  // with a terrain-normal lift so it hugs slopes and dug cuts without
+  // poking through, a darker core right under the tracks / tyres, and a
+  // soft rim. Alpha is also raised where the ground under the machine was
+  // dug below the generated surface (shadowed cut floors).
+  const int G = gLow ? 5 : 7;
+  Particles::ground(F.p(0.0F, 0.0F, 0.0F), F.f, hf * F.k, hr * F.k);
+  V3 p[7][7];
+  Color c[7][7];
   for (int i = 0; i < G; i++) {
     for (int j = 0; j < G; j++) {
       float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
       float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
       V3 q = F.p(a * hf, 0.0F, b * hr);
-      q.y = Terrain::heightAt(q.x, q.z) + 0.07F;
+      // Slope-aware lift: 0.07 on the flat (as before), more on steep faces.
+      const float e = 0.25F;
+      float hx = Terrain::heightAt(q.x + e, q.z) - Terrain::heightAt(q.x - e, q.z);
+      float hz = Terrain::heightAt(q.x, q.z + e) - Terrain::heightAt(q.x, q.z - e);
+      float gx = hx / (2.0F * e), gz = hz / (2.0F * e);
+      float lift = 0.06F * sqrtf(1.0F + gx * gx + gz * gz);
+      if (lift > 0.16F) lift = 0.16F;
+      q.y = Terrain::heightAt(q.x, q.z) + lift;
       p[i][j] = q;
-      float rr = a * a + b * b;
-      float al = rr >= 1.0F ? 0.0F : 52.0F * (1.0F - rr);
-      if (G == 3 && i == 1 && j == 1) al = 40.0F;
+      float rr = sqrtf(a * a + b * b);
+      float al = 0.0F;
+      if (rr < 1.0F) {
+        float t = 1.0F - rr;
+        al = 70.0F * t * (0.55F + 0.45F * t);  // darker core, soft edge
+        float cut = Terrain::generator(q.x, q.z) - (q.y - lift);
+        if (cut > 0.15F) al += 14.0F * (cut > 1.0F ? 1.0F : cut);
+      }
+      if (G == 5 && i == 2 && j == 2 && al < 44.0F) al = 44.0F;
       c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
     }
   }

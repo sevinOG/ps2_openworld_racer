@@ -1727,6 +1727,7 @@ void RacerGame::drawRobot(const Vec4& feet, const Vec4& fwdIn, const Vec4& right
     H.setRaw(hd, F.fk, F.uk, F.rk);
     cbox(H, -0.05F, 0.05F, -0.08F, 0.02F, -0.05F, 0.05F, 0.02F, joint);
   }
+  if (!seated) shadow(F, 0.42F, 0.36F);  // V4: contact shadow under the robot
   setLowDetail(wasLow);
 }
 #endif
@@ -3300,6 +3301,7 @@ void RacerGame::drawUteBodySolid(const Vec4& origin, const Vec4& right, const Ve
        B(-kBedHalf, kBelt, kTailgate + 0.06F), body);
   cbox(F, kNose, kNose + 0.09F, -0.04F, 0.16F, -1.10F, 1.10F, 0.03F, chrome);
   cbox(F, kTailgate - 0.09F, kTailgate, -0.06F, 0.12F, -1.16F, 1.16F, 0.03F, chrome);
+  shadow(F, 2.6F, 1.15F);  // V4: the ute had no ground shadow
   cacheEnd(kCacheCar);
 }
 #endif

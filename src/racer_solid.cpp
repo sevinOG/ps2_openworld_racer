@@ -11,6 +11,7 @@
 #include "gfx/racer_hf.hpp"
 #include "gfx/racer_linemodel.hpp"
 #include "racer_textures_gen.hpp"
+#include "racer_particles.hpp"
 
 namespace Racer {
 namespace Solid {
@@ -504,6 +505,7 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     gCyc = cyc() - t0;
     return;
   }
+  Particles::updateAndDraw();  // V4: spray goes into the Shadow batch
   gNearCut = 0;
   if (gClipOn && gActValid) {
     for (int i = 0; i < kBatches; i++) {

@@ -8,6 +8,7 @@
 #include "racer_rigs.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
+#include "racer_particles.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
 #endif
@@ -636,6 +637,7 @@ void RacerGame::drawExcavatorSolid() {
   // Blob shadow: a 5x5 grid on the ground under the machine, darkest under
   // the house, fading out at the rim.
   {
+    Particles::ground(TP(0.0F, 0.0F, 0.0F), tF, 2.1F * kExU, 1.75F * kExU);  // V4 spray emitter
     const int G = 5;
     V3 p[G][G];
     Color c[G][G];
@@ -644,10 +646,23 @@ void RacerGame::drawExcavatorSolid() {
         float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
         float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
         V3 q = TP(a * 2.1F, 0.0F, b * 1.75F);
-        q.y = Terrain::heightAt(q.x, q.z) + 0.07F;
+        // V4: slope-aware lift and a darker core (same as Solid::shadow).
+        const float e = 0.25F;
+        float gx = (Terrain::heightAt(q.x + e, q.z) - Terrain::heightAt(q.x - e, q.z)) / (2.0F * e);
+        float gz = (Terrain::heightAt(q.x, q.z + e) - Terrain::heightAt(q.x, q.z - e)) / (2.0F * e);
+        float lift = 0.06F * sqrtf(1.0F + gx * gx + gz * gz);
+        if (lift > 0.16F) lift = 0.16F;
+        float h0 = Terrain::heightAt(q.x, q.z);
+        q.y = h0 + lift;
         p[i][j] = q;
-        float rr = a * a + b * b;
-        float al = rr >= 1.0F ? 0.0F : 52.0F * (1.0F - rr);
+        float rr = sqrtf(a * a + b * b);
+        float al = 0.0F;
+        if (rr < 1.0F) {
+          float t = 1.0F - rr;
+          al = 70.0F * t * (0.55F + 0.45F * t);
+          float cut = Terrain::generator(q.x, q.z) - h0;
+          if (cut > 0.15F) al += 14.0F * (cut > 1.0F ? 1.0F : cut);
+        }
         c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
       }
     }
