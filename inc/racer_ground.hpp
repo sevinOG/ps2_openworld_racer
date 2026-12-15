@@ -238,7 +238,10 @@ private:
   int buildSkirts(Tyra::Vec4* v, Tyra::Color* c, int cap);
   void morphCorner(int cx, int cz, float* h, Tyra::Color* c);
   int morphCursor = -1;  // V1: band rewrite pending (ring slot index)
-  bool ringBatchSync = false;  // V1: writeRingQuad skips its per-quad writeback
+  bool ringBatchSync = false;
+  int morphFx = 0x7fffffff, morphFz = 0x7fffffff;  // V1: focus the ring morph uses
+  bool outerLag = false;            // V1/P1: outer rebuild wanted, may lag
+  unsigned int outerBuiltFrame = 0;  // V1: writeRingQuad skips its per-quad writeback
   int skirtSelN = 0;
   const FineSlot* skirtSel[kFineSlots] = {};
   // LOD past the ring (55 units): quads of 2x2 chunks (7.8 units) out to
