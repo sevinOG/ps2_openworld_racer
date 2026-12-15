@@ -11,6 +11,9 @@
 #include "racer_cooling.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
+#ifdef RACER_BENCH
+#include "racer_bench.hpp"
+#endif
 #ifdef RACER_TEST_STREAM
 #include "racer_memcard.hpp"
 #endif
@@ -5392,6 +5395,10 @@ void RacerGame::loop() {
   // Frame = this loop start to the next (includes the vsync wait);
   // cpu = this loop start to just before endFrame (EE work only).
   if (testPrevFrameCycles != 0) {
+#ifdef RACER_BENCH
+    Bench::note(static_cast<float>(nowCycles - testPrevFrameCycles) / 294912.0F,
+                static_cast<float>(testPrevCpuCycles) / 294912.0F, testCostPrev, testSkipPending);
+#endif
     testScoopNoteFrame(nowCycles - testPrevFrameCycles, testPrevCpuCycles);
   } else {
     // The first loop has no note of its own; a skip flagged in it (test
