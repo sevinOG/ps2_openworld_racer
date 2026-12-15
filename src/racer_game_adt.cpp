@@ -137,7 +137,7 @@ void RacerGame::updateAdtCamera(float dt) {
     (void)dt;
     Vec4 eye = T.cabPoint(1.10F, 1.12F, -0.25F);
     Vec4 fwd = T.cF, up = T.cU;
-    const float pitch = -0.04F;  // near level: slope ahead and sky both in view
+    const float pitch = -0.21F;  // horizon around the upper third
     float cp = cosf(pitch), sp = sinf(pitch);
     camPos = eye;
     camLook = Vec4(eye.x + (fwd.x * cp + up.x * sp) * 4.0F, eye.y + (fwd.y * cp + up.y * sp) * 4.0F,
@@ -209,6 +209,15 @@ void RacerGame::drawAdtSolid() {
       prism(C.p(0.85F, 0.50F, -0.70F), C.p(0.85F, 1.38F, -0.70F), 0.04F, 1.0F, 6, v3(T.cF), black, false, true);
     }
     if (!(inAdt && firstPerson)) cabin(C, 0.70F, 1.55F, 0.55F, 1.25F, -0.62F, 0.62F, yellow, glass, 0.80F);
+    if (inAdt && firstPerson) {
+      // C1: minimal cab frame in the seat view: dash top and two A-pillars.
+      const Color cabDark(52.0F, 50.0F, 58.0F);
+      cbox(C, 1.46F, 1.56F, 0.50F, 0.64F, -0.62F, 0.62F, 0.02F, cabDark);
+      for (int s = -1; s <= 1; s += 2) {
+        float r = 0.58F * static_cast<float>(s);
+        beam(C.p(1.52F, 0.60F, r), C.p(1.46F, 1.25F, r), 0.035F, 1.0F, yellowD);
+      }
+    }
     // Dump body: a tub (floor, two sides, head board), tail open.
     const float t0 = DumpTruck::kTailZ, h0 = DumpTruck::kHeadZ, fy = DumpTruck::kFloorY;
     const float hb = DumpTruck::kBodyH, hw = DumpTruck::kBodyHalfW, w = 0.06F;

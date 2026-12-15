@@ -162,12 +162,33 @@ void RacerGame::updateInCrane(float dt) {
 void RacerGame::updateCraneCamera(float dt) {
   const CraneTruck& D = crane;
   if (firstPerson) {
-    // C1: the slew axis is 2.6 m behind the origin and the stowed boom rises
-    // steeply (elev 1.25 rad), so it stands behind the carrier cab. The seat
-    // view looks back and up along the boom (slewed with it) to frame it.
-    Vec4 eye = D.trackPoint(0.9F, 2.7F, 0.0F);
-    float yaw = D.yaw + 3.14159265F + D.slew;
-    float pitch = 0.62F;
+    // C1: driving (outriggers in): forward truck-cab view. Operating
+    // (outriggers set): look from the cab toward the hook, pitch kept
+    // moderate so the ground and load stay in view. Blend over ~0.4 s.
+    static float craneOp = 0.0F;
+    const float target = D.outriggersSet() ? 1.0F : 0.0F;
+    const float step = dt / 0.4F;
+    if (craneOp < target) craneOp = fminf(target, craneOp + step);
+    if (craneOp > target) craneOp = fmaxf(target, craneOp - step);
+    const float b = craneOp * craneOp * (3.0F - 2.0F * craneOp);
+    Vec4 eye = D.trackPoint(1.6F, 2.9F, -0.45F);
+    float yawD = D.yaw;
+    float pitchD = -0.25F;
+    float yawO = yawD, pitchO = pitchD;
+    if (b > 0.0F) {
+      Vec4 hook = D.hookPoint();
+      float dx = hook.x - eye.x, dy = hook.y - eye.y, dz = hook.z - eye.z;
+      float hd = sqrtf(dx * dx + dz * dz);
+      if (hd > 0.05F) yawO = atan2f(dx, dz);
+      pitchO = atan2f(dy, hd > 0.05F ? hd : 0.05F) - 0.30F;
+      if (pitchO > 0.45F) pitchO = 0.45F;
+      if (pitchO < -0.30F) pitchO = -0.30F;
+    }
+    float dyaw = yawO - yawD;
+    while (dyaw > 3.14159265F) dyaw -= 6.2831853F;
+    while (dyaw < -3.14159265F) dyaw += 6.2831853F;
+    float yaw = yawD + dyaw * b;
+    float pitch = pitchD + (pitchO - pitchD) * b;
     float cp = cosf(pitch);
     camPos = eye;
     camLook = Vec4(eye.x + sinf(yaw) * cp * 4.0F, eye.y + sinf(pitch) * 4.0F, eye.z + cosf(yaw) * cp * 4.0F);
