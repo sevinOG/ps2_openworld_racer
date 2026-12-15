@@ -1,6 +1,7 @@
 #include "racer_particles.hpp"
 
 #include <math.h>
+#include <stdio.h>
 
 #include "racer_terrain.hpp"
 
@@ -41,6 +42,9 @@ int gN = 0;
 E gE[kEmitters];
 int gNE = 0;
 int gFrame = 0;
+#ifdef RACER_V4_DBG
+int gDbgReports = 0, gDbgSpawn = 0, gDbgSkipStamp = 0, gDbgSkipSeen = 0, gDbgTele = 0;
+#endif
 
 inline float frand(unsigned& s) {  // 0..1
   s = s * 1664525u + 1013904223u;
@@ -59,25 +63,30 @@ void spawn(const E& e, unsigned& rng, float mx, float mz, float spd, bool dug) {
   p.z = e.z - mz * back + rz * side;
   float gy = Terrain::heightAt(p.x, p.z);
   p.floorY = gy;
-  p.y = gy + 0.08F;
+  p.y = gy + 0.25F;
   float kick = 0.6F + 0.9F * (spd > 1.0F ? 1.0F : spd);
   p.vx = -mx * kick * (0.6F + 0.6F * frand(rng)) + srnd(rng) * 0.5F + rx * side * 0.4F;
   p.vz = -mz * kick * (0.6F + 0.6F * frand(rng)) + srnd(rng) * 0.5F + rz * side * 0.4F;
-  p.vy = 1.2F + 1.6F * frand(rng) + kick * 0.5F;
+  p.vy = 1.6F + 1.8F * frand(rng) + kick * 0.5F;
   p.age = 0.0F;
-  p.life = 0.45F + 0.45F * frand(rng);
-  p.size = 0.16F + 0.16F * frand(rng);
+  p.life = 0.6F + 0.5F * frand(rng);
+  p.size = 0.26F + 0.18F * frand(rng);
   // Mostly snow; dirt-coloured when working dug ground.
-  if (dug && frand(rng) < 0.55F) {
-    p.r = 128.0F; p.g = 98.0F; p.b = 66.0F;
+  // Powder snow reads as a cool blue-grey against the white snow (white on
+  // white was invisible); clods of dirt when working dug ground.
+  if (dug && frand(rng) < 0.45F) {
+    p.r = 124.0F; p.g = 94.0F; p.b = 64.0F;
   } else {
-    p.r = 246.0F; p.g = 248.0F; p.b = 255.0F;
+    p.r = 176.0F; p.g = 186.0F; p.b = 214.0F;
   }
 }
 
 }  // namespace
 
 void ground(const V3& c, const V3& fwd, float hfW, float hrW) {
+#ifdef RACER_V4_DBG
+  gDbgReports++;
+#endif
   int best = -1;
   float bd = 1e9F;
   for (int i = 0; i < gNE; i++) {
@@ -123,10 +132,20 @@ void updateAndDraw() {
   // Emit.
   for (int i = 0; i < gNE; i++) {
     E& e = gE[i];
-    if (e.stamp != gFrame - 1 || e.seen < 2) continue;  // not built this frame (cached / off screen)
+    if (e.stamp != gFrame - 1 || e.seen < 2) {
+#ifdef RACER_V4_DBG
+      if (e.stamp != gFrame - 1) gDbgSkipStamp++; else gDbgSkipSeen++;
+#endif
+      continue;
+    }  // not built this frame (cached / off screen)
     float dx = e.x - e.px, dz = e.z - e.pz;
     float dist = sqrtf(dx * dx + dz * dz);
-    if (dist > 3.0F) continue;  // teleported (test camera moves, respawn)
+    if (dist > 3.0F) {
+#ifdef RACER_V4_DBG
+      gDbgTele++;
+#endif
+      continue;
+    }  // teleported (test camera moves, respawn)
     float spd = dist / kDt;     // world units / s
     bool dug = Terrain::editedAt(e.x, e.z);
     float rate = 0.0F;
@@ -143,6 +162,9 @@ void updateAndDraw() {
     while (e.carry >= 1.0F) {
       e.carry -= 1.0F;
       spawn(e, e.rng, mx, mz, spd, dug);
+#ifdef RACER_V4_DBG
+      gDbgSpawn++;
+#endif
     }
   }
   // Simulate and draw as camera-facing quads.
@@ -160,7 +182,7 @@ void updateAndDraw() {
     p.z += p.vz * kDt;
     if (p.y < p.floorY - 0.3F) continue;
     float t = p.age / p.life;
-    float a = 120.0F * (1.0F - t) * (t < 0.1F ? t / 0.1F : 1.0F);
+    float a = 112.0F * (1.0F - t) * (t < 0.1F ? t / 0.1F : 1.0F);
     float s = p.size * (1.0F + 1.6F * t);
     // Billboard basis from the view direction.
     float vx = p.x - eye.x, vz = p.z - eye.z;
@@ -183,6 +205,14 @@ void updateAndDraw() {
     w++;
   }
   gN = w;
+#ifdef RACER_V4_DBG
+  if (gFrame % 60 == 0) {
+    printf("V4DBG f=%d reports=%d emitters=%d skipStamp=%d skipSeen=%d tele=%d spawned=%d live=%d |", gFrame, gDbgReports, gNE, gDbgSkipStamp, gDbgSkipSeen, gDbgTele, gDbgSpawn, gN);
+    for (int i = 0; i < gNE; i++) printf(" [%.1f,%.1f st=%d seen=%d]", gE[i].x, gE[i].z, gE[i].stamp, gE[i].seen);
+    printf("\n");
+    gDbgReports = gDbgSpawn = gDbgSkipStamp = gDbgSkipSeen = gDbgTele = 0;
+  }
+#endif
 }
 
 int liveCount() { return gN; }
