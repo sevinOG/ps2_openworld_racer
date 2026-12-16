@@ -188,6 +188,14 @@ float lightFNy(const V3& p0, const V3& p1, const V3& p2, float& nyOut) {
 // a cheap baked-style occlusion: faces turned down (undersides, recesses
 // under the chassis / bucket) lose some sky fill.
 inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
+#ifndef RACER_V3_SHADE
+  // Default: master's plain light term. The V3 warm/cool + underside
+  // shading below cost ~1.2 ms in the dozer away test's slow frames
+  // (machine draw 3.7 -> 4.5 ms); build with -DRACER_V3_SHADE to get it back.
+  (void)ny;
+  fr = fg = fb = l;
+  return;
+#endif
 #if defined(RACER_LIGHT_PROF)
   unsigned lp0 = cyc();
 #endif
@@ -747,6 +755,14 @@ void skyBand(B& b, const SkyCam& c, float y0, float y1, const SC& c0, const SC& 
   skyQuad(b, skyPt(c, d, -X, y0), skyPt(c, d, X, y0), skyPt(c, d, X, y1), skyPt(c, d, -X, y1), c0, c0, c1, c1);
 }
 
+// skyBand clipped to [lo, hi] (screen extent), colours interpolated at the cut.
+void skyBandClip(B& b, const SkyCam& c, float y0, float y1, const SC& c0, const SC& c1, float X, float lo, float hi) {
+  if (y1 <= y0 || y1 <= lo || y0 >= hi) return;
+  float a = y0 < lo ? lo : y0, e = y1 > hi ? hi : y1;
+  SC ca = mixSC(c0, c1, (a - y0) / (y1 - y0)), ce = mixSC(c0, c1, (e - y0) / (y1 - y0));
+  skyBand(b, c, a, e, ca, ce, X);
+}
+
 // Mountain ridge heights by world azimuth, tabulated once (radians of
 // elevation at the ridge, 0..heightAng).
 constexpr int kRidgeN = 512;
@@ -788,7 +804,7 @@ inline float fastAtan(float t) {  // |err| < 0.005 rad
 void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int range, const SC& body, float hazeMix,
                   float d) {
   const int N = 32;
-  const float X = d * c.tanX * 1.3F;
+  const float X = d * c.tanX * 1.06F;
   const float step = 2.0F * X / N;
   const float hmax = range == 0 ? tanf(0.20F) : tanf(0.115F);
   SC top = mixSC(body, kSHaze, hazeMix);
@@ -806,7 +822,11 @@ void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int rang
     float rel = h / hmax;
     pc[i] = rel > 0.6F ? mixSC(top, kSSnow, (rel - 0.6F) * 2.2F * (1.0F - hazeMix)) : top;
   }
-  float yBase = yH - d * c.tanY * 0.6F;
+  // Far range: down to just under the horizon (the near range covers
+  // below). Near range: down to cover the terrain edge, not past the screen.
+  float yBase = range == 0 ? yH - d * 0.03F : yH - d * c.tanY * 0.6F;
+  const float yBot = -d * c.tanY * 1.06F;
+  if (yBase < yBot) yBase = yBot;
   for (int i = 0; i < N; i++) {
     skyQuad(b, skyPt(c, d, px[i], yBase), skyPt(c, d, px[i + 1], yBase), skyPt(c, d, px[i + 1], py[i + 1]),
             skyPt(c, d, px[i], py[i]), foot, foot, pc[i + 1], pc[i]);
@@ -875,8 +895,10 @@ void buildSky() {
   c.tanY = 0.6009F;  // tan(31 deg), fov 62
   c.tanX = c.tanY * (512.0F / 448.0F);
   const float d = kSkyD;
-  const float X = d * c.tanX * 1.6F;
-  const float Y = d * c.tanY * 1.8F;
+  // Only what is on screen: a few percent past each edge (GS fill and
+  // setup were the cost of the old 1.6x / 1.8x oversized planes).
+  const float X = d * c.tanX * 1.06F;
+  const float Y = d * c.tanY * 1.06F;
   // horizon: where the view ray is horizontal. Elevation angle of forward.
   float pitch = asinf(c.f[1] > 1.0F ? 1.0F : (c.f[1] < -1.0F ? -1.0F : c.f[1]));
   float yH = -tanf(pitch) * d;
@@ -886,10 +908,11 @@ void buildSky() {
   B& bb = gB[Body];
   float yMid = yH + tanf(0.30F) * d;
   float yZen = yH + tanf(1.1F) * d;
-  skyBand(bb, c, -Y, yH, kSBelow, kSBelow, X);
-  skyBand(bb, c, yH, yMid, kSHaze, kSMid, X);
-  skyBand(bb, c, yMid, yZen, kSMid, kSZenith, X);
-  skyBand(bb, c, yZen, Y + d, kSZenith, kSZenith, X);
+  // Bands clipped to the screen; nothing below the horizon (the near
+  // mountain strip covers the gap between the horizon and the terrain).
+  skyBandClip(bb, c, yH, yMid, kSHaze, kSMid, X, -Y, Y);
+  skyBandClip(bb, c, yMid, yZen, kSMid, kSZenith, X, -Y, Y);
+  skyBandClip(bb, c, yZen, Y, kSZenith, kSZenith, X, -Y, Y);
   // yaw of the view and horizontal length of forward
   float hl = sqrtf(c.f[0] * c.f[0] + c.f[2] * c.f[2]);
   if (hl < 0.05F) hl = 0.05F;
@@ -998,7 +1021,9 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     if (order[k] == Shadow) bn = gSkyS[1];
 #endif
     if (bn <= 0) continue;
-#ifndef RACER_NO_MACHINE_FOG
+#ifdef RACER_MACHINE_FOG
+    // Off by default (-DRACER_MACHINE_FOG): it was ~2.8 ms of the slow-frame
+    // flush in the dozer away test (35 -> ~250 slow frames on its own).
     // V3 distance fog for machines: fade vertex colours toward the haze by
     // distance from the camera (StaPip writes no GS fog F). Only batches
     // that reach past the fog start pay for it; the batch is rebuilt or
