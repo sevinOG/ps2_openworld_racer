@@ -38,5 +38,17 @@ constexpr unsigned short kBucketPackDens = 380;
 // as far as the snow compresses and no farther.
 float depthIn(float x, float y, float z, unsigned mask, bool packSnow);
 
+// A full bucket driven at a face (burn/dozer, scoop-and-carry): it takes
+// nothing and shoves nothing (shoving the snow above the lip a cell ahead
+// every frame threw a loader's worth of heap around per second). The face
+// is a wall: its cutting resistance tripled plus a fixed 40 kN, more than a
+// 3.5 t machine's tires hold, once it stands over 5 cm above the edge. Any
+// bucket machine (loader, skid steer) should use this with its own face
+// sample, and treat snow as solid to the full shell.
+constexpr float kWallFaceM = 0.05F;
+inline float fullBucketResistN(float cutN, float faceM) {
+  return faceM > kWallFaceM ? 3.0F * cutN + 40000.0F : 3.0F * cutN;
+}
+
 }  // namespace Dig
 }  // namespace Racer

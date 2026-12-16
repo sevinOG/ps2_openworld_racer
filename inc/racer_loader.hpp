@@ -142,7 +142,8 @@ class WheelLoader {
   void groundBucket();
   void scoop();
   void pushSnow(const Tyra::Vec4& move);
-  float bucketDepthM(bool pack);
+  float bucketDepthM(bool pack, float lipBiteM = 0.0F);
+  bool cuttingNow = false;   // this frame's groundBucket: mouth cutting with room
   void clampBucketPost(float lift0, float tilt0);
   void dump(float dt);
   void grade();

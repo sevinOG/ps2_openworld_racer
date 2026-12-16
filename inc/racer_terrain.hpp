@@ -118,7 +118,8 @@ int deposit(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 
 // M14: deposit for material a machine sheds (blade spill, dumps): also no
 // more than 0.30 m above the cell's lowest neighbour, so strips build
 // mounds, not slabs with vertical sides. Returns grams placed.
-int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 0);
+// maxWallM (metres) may only be lower than the 0.30 m default.
+int depositPile(int ix, int iz, unsigned char mat, int massG, unsigned short dens = 0, float maxWallM = 0.30F);
 // Remove material of `mat` lying between y0 and y1 (an excavator bucket's
 // band): the top of a span lowers, the bottom of a span rises (leaving a
 // roof over a gap), or a span is split around the band. At most `maxG`
