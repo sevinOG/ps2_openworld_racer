@@ -699,9 +699,23 @@ void Dozer::settle() {
         if (box[3] > ridgeBox[3]) ridgeBox[3] = box[3];
       }
       ridgeFailed += n;
-      growBox(sBox, &sValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
-      growBox(sPass, &sPassValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
-      relaxFrames = 900;
+#ifndef RACER_DOZER_LEGACY
+      // dozer-perf: once the blade has been idle for 0.5 s, ridge cracks that
+      // lie outside the pass (the track ridges that crack behind the machine
+      // as it drives away) no longer grow or restart the pass-wide slump,
+      // which otherwise ran on every frame for the rest of the drive and kept
+      // the ground meshes rebuilding. Cracks inside the pass box, and any
+      // crack while the blade works or just stopped, feed the slump as before.
+      const bool feedSlump = sIdle < 30 || (sPassValid && box[0] <= sPass[2] && box[2] >= sPass[0] &&
+                                            box[1] <= sPass[3] && box[3] >= sPass[1]);
+#else
+      const bool feedSlump = true;
+#endif
+      if (feedSlump) {
+        growBox(sBox, &sValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
+        growBox(sPass, &sPassValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
+        relaxFrames = 900;
+      }
     }
     ridgeRow = z1 + 1;
   }
