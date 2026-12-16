@@ -79,25 +79,31 @@ def rescale_mean(rgb, target):
 
 
 def snow(n=128):
+    # One tile = 8 world units (~6.6 m). Only low frequencies: fine grain
+    # turns to mush at PS2 resolution without mips. Soft drifts plus wind
+    # ripples at ~1.1-1.7 m, asymmetric so the dark (shadowed) side carries
+    # the pattern and highlights stay small (no blow-out on bright snow).
     rng = np.random.default_rng(101)
-    big = fbm(n, 3, 3, rng)            # soft drifts
-    mid = fbm(n, 8, 3, rng)            # clumps
     y, x = np.mgrid[0:n, 0:n] / n
-    warp = fbm(n, 4, 3, rng) - 0.5
-    warp2 = fbm(n, 6, 2, rng) - 0.5
-    # Wind ripples (sastrugi): two crossing warped bands, crisp crests.
-    rip = 0.5 + 0.5 * np.sin(2 * np.pi * (7 * y + 2 * x + 1.8 * warp))
-    rip2 = 0.5 + 0.5 * np.sin(2 * np.pi * (3 * y - 5 * x + 1.2 * warp2))
-    rip = 0.7 * rip ** 1.3 + 0.3 * rip2
-    grain = fbm(n, 32, 1, rng)
-    fine = rng.random((n, n))
-    lum = (0.50 + 0.14 * (big - 0.5) + 0.12 * (mid - 0.5) + 0.34 * (rip - 0.5)
-           + 0.16 * (grain - 0.5) + 0.06 * (fine - 0.5))
-    # Sparkle: small bright crystal glints with a faint darker rim.
-    spark = rng.random((n, n)) > 0.985
-    lum = np.where(spark, lum + 0.45, lum)
-    rgb = tint(lum, (226, 222, 236), (150, 150, 200), (252, 252, 255))
-    return rescale_mean(rgb, (226, 220, 236))
+    def z(a):
+        a = a - a.mean()
+        return a / (a.std() + 1e-9)
+    drift = z(fbm(n, 2, 2, rng))
+    warp = fbm(n, 2, 2, rng) - 0.5
+    warp2 = fbm(n, 3, 2, rng) - 0.5
+    th = 2 * np.pi * (4 * y + 1 * x + 1.1 * warp)
+    rip = np.sin(th) + 0.35 * np.sin(2 * th)        # steeper lee side
+    th2 = 2 * np.pi * (2 * y - 5 * x + 0.8 * warp2)
+    rip2 = np.sin(th2)
+    p = 0.55 * z(rip) + 0.25 * z(rip2) + 0.6 * drift
+    p = z(p)
+    p = np.where(p > 0, 0.45 * p, p)
+    p = p - p.mean()
+    p = p / np.abs(p).max()                          # ~[-1, 0.5]
+    base = np.array([226.0, 220.0, 236.0])
+    amp = np.array([0.11, 0.11, 0.075])              # shadows lean blue
+    rgb = base[None, None, :] * (1 + p[..., None] * amp[None, None, :])
+    return rescale_mean(np.clip(rgb, 0, 255), (226, 220, 236))
 
 
 def dug_snow(n=128):

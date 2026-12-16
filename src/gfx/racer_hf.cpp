@@ -12,6 +12,7 @@
 #include "debug/tyra_prof.hpp"
 #include "racer_gfx.hpp"
 #include "racer_terrain_tex.hpp"
+#include "racer_terrain.hpp"
 #include <draw_types.h>
 
 // Same objects the assembler emits for .name RacerHfVU1 / VU1DrawFinish.
@@ -148,40 +149,61 @@ void uploadProgram() {
 }
 
 
-// V2 dug-ground tint. Cut floors come in a grey packed-snow colour and steep
-// untouched faces in grey rock; both are recognised from the vertex colour
-// and the geometry (racer_ground is not changed). Grey, darker vertices are
-// pushed toward brown dirt by how dark they are; steep faces go toward
-// grey-brown rock. Snow shadows are lavender (b > r) and stay.
+#ifdef RACER_BENCH
+unsigned gTintCyc = 0, gTintVerts = 0;
+inline unsigned cyc() { unsigned v; asm volatile("mfc0 %0, $9" : "=r"(v)); return v; }
+#endif
+
+#ifdef RACER_V2_DIGTINT
+// V2 ground tint, driven by geometry (racer_ground is not changed):
+//  - dig depth = original surface (Terrain::generator) - mesh height, only
+//    for vertices in edited chunks: shallow scrape -> packed grey-brown,
+//    deep -> darker dirt; fills/piles (depth < 0) keep their colour;
+//  - steep untouched faces -> rock.
+// The vertex light is kept by scaling the target by the vertex luminance.
 inline float cl01(float v) { return v < 0.0F ? 0.0F : (v > 1.0F ? 1.0F : v); }
-inline float cl255(float v) { return v < 0.0F ? 0.0F : (v > 255.0F ? 255.0F : v); }
 
-// Snow (blue-ish, b - r >= 8) is the common case and is copied untouched;
-// only neutral grey cut floors and steep faces pay for the blend.
-inline bool isSnowy(const Tyra::Color& c) { return c.b - c.r >= 8.0F; }
+// generator() per cell, direct-mapped (dig areas are small and stay put).
+struct GenCache { int ix, iz; float h; };
+GenCache gGen[4096];
+float genAt(float x, float z) {
+  int ix = Terrain::cellOf(x), iz = Terrain::cellOf(z);
+  GenCache& e = gGen[(static_cast<unsigned>(ix) * 31u + static_cast<unsigned>(iz) * 17u) & 4095u];
+  if (e.ix != ix || e.iz != iz || e.h != e.h) {
+    e.ix = ix; e.iz = iz;
+    e.h = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+  }
+  return e.h;
+}
+bool gGenInit = false;
 
-void tintOne(Tyra::Color& o, const Tyra::Color& c, float slope2) {
+constexpr float kPackR = 150.0F, kPackG = 134.0F, kPackB = 118.0F;   // packed grey-brown
+constexpr float kDirtR = 104.0F, kDirtG = 78.0F, kDirtB = 56.0F;     // dark dirt
+constexpr float kRockR = 112.0F, kRockG = 108.0F, kRockB = 104.0F;   // rock
+constexpr float kSnowLum = 224.0F;
+
+inline void blendTo(Tyra::Color& o, float tr, float tg, float tb, float k, float shade) {
+  o.r += (tr * shade - o.r) * k;
+  o.g += (tg * shade - o.g) * k;
+  o.b += (tb * shade - o.b) * k;
+}
+
+// depth in world units (u ~ 0.83 m); slope2 = tan^2 of the face.
+inline void tintOne(Tyra::Color& o, const Tyra::Color& c, float depth, float slope2, bool edited) {
   o = c;
-  float lum = 0.30F * c.r + 0.59F * c.g + 0.11F * c.b;
-  float neutral = 1.0F - cl01((c.b - c.r - 2.0F) * (1.0F / 6.0F));
-  float snowy = cl01((c.b - c.g + 2.0F) * 0.25F);
-  float dark = cl01((196.0F - lum) * (1.0F / 60.0F));
-  float dirt = dark * neutral * snowy;
-  float rock = cl01((slope2 - 0.8F) * 0.8F) * neutral;
-  if (dirt > 0.0F) {
-    float tr = lum * 0.98F + 14.0F, tg = lum * 0.76F + 4.0F, tb = lum * 0.56F;
-    o.r = c.r + (tr - c.r) * dirt * 0.85F;
-    o.g = c.g + (tg - c.g) * dirt * 0.85F;
-    o.b = c.b + (tb - c.b) * dirt * 0.85F;
+  float shade = (0.30F * c.r + 0.59F * c.g + 0.11F * c.b) * (1.0F / kSnowLum);
+  if (shade > 1.15F) shade = 1.15F;
+  if (edited && depth > 0.04F) {
+    float pk = cl01((depth - 0.04F) * (1.0F / 0.16F));        // 0.04..0.2 u: scrape
+    float dk = cl01((depth - 0.35F) * (1.0F / 0.65F));        // 0.35..1.0 u: deep
+    blendTo(o, kPackR, kPackG, kPackB, pk * 0.8F, shade);
+    if (dk > 0.0F) blendTo(o, kDirtR, kDirtG, kDirtB, dk * 0.85F, shade);
+    return;
   }
-  if (rock > dirt && rock > 0.0F) {
-    float k = (rock - dirt) * 0.7F;
-    float tr = lum * 0.92F + 10.0F, tg = lum * 0.86F + 8.0F, tb = lum * 0.80F + 6.0F;
-    o.r += (tr - o.r) * k;
-    o.g += (tg - o.g) * k;
-    o.b += (tb - o.b) * k;
+  if (!edited && slope2 > 1.0F) {                               // > 45 deg
+    float rk = cl01((slope2 - 1.0F) * 0.5F) * 0.75F;
+    blendTo(o, kRockR, kRockG, kRockB, rk, shade);
   }
-  o.r = cl255(o.r); o.g = cl255(o.g); o.b = cl255(o.b);
 }
 
 inline float slopeOf(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Vec4& c) {
@@ -191,7 +213,15 @@ inline float slopeOf(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Vec4&
   return (nx * nx + nz * nz) / (ny * ny + 1e-6F);  // tan^2 of the slope
 }
 
+
 Tyra::Color* tintMesh(Chain* ch, Mesh& m) {
+#ifdef RACER_BENCH
+  unsigned t0 = cyc();
+#endif
+  if (!gGenInit) {
+    for (auto& e : gGen) { e.ix = 0x7fffffff; e.iz = 0; e.h = 0.0F; }
+    gGenInit = true;
+  }
   unsigned n = m.count;
   if (!ch->tint || ch->tintCap < n) {
     delete[] ch->tint;
@@ -200,38 +230,53 @@ Tyra::Color* tintMesh(Chain* ch, Mesh& m) {
   }
   Tyra::Color* out = ch->tint;
   const Tyra::Vec4* v = m.verts;
+  bool anyEdit = Terrain::anyEdits();
   if ((m.kind == Grid || m.kind == Flat) && n == kGridN) {
+    // One chunk: edited if any corner's chunk is.
+    bool ed = anyEdit && (Terrain::editedAt(v[0].x, v[0].z) || Terrain::editedAt(v[kGridN - 1].x, v[kGridN - 1].z) ||
+                          Terrain::editedAt(v[16].x, v[16].z) || Terrain::editedAt(v[kGridN - 17].x, v[kGridN - 17].z));
+    // Cheap reject: no edits and no steep step anywhere -> copy.
     for (unsigned j = 0; j < 17; j++)
       for (unsigned i = 0; i < 17; i++) {
-        const Tyra::Color& c = m.colors[j * 17 + i];
-        if (isSnowy(c)) { out[j * 17 + i] = c; continue; }
-        unsigned il = i ? i - 1 : i, ir = i < 16 ? i + 1 : i;
-        unsigned jd = j ? j - 1 : j, ju = j < 16 ? j + 1 : j;
-        float dx = (v[j * 17 + ir].y - v[j * 17 + il].y) / static_cast<float>(ir - il);
-        float dz = (v[ju * 17 + i].y - v[jd * 17 + i].y) / static_cast<float>(ju - jd);
-        tintOne(out[j * 17 + i], c, dx * dx + dz * dz);
+        unsigned k = j * 17 + i;
+        unsigned ir = i < 16 ? i + 1 : i - 1, ju = j < 16 ? j + 1 : j - 1;
+        float dx = v[j * 17 + ir].y - v[k].y, dz = v[ju * 17 + i].y - v[k].y;
+        float gx = v[j * 17 + ir].x - v[k].x, gz = v[ju * 17 + i].z - v[k].z;
+        float g2 = gx * gx + gz * gz + 1e-6F;
+        float s2 = (dx * dx + dz * dz) * 2.0F / g2;
+        float depth = ed ? genAt(v[k].x, v[k].z) - v[k].y : 0.0F;
+        if (!ed && s2 <= 1.0F) { out[k] = m.colors[k]; continue; }
+        tintOne(out[k], m.colors[k], depth, s2, ed);
       }
   } else {
     unsigned stride = m.kind == Quads4 ? 4u : 6u;
     for (unsigned q = 0; q + stride <= n; q += stride) {
-      bool any = false;
-      for (unsigned k = 0; k < stride; k++) any |= !isSnowy(m.colors[q + k]);
-      if (!any) {
-        for (unsigned k = 0; k < stride; k++) out[q + k] = m.colors[q + k];
-        continue;
-      }
+      bool ed = anyEdit && Terrain::editedAt(v[q].x, v[q].z);
       float s = slopeOf(v[q], v[q + 1], v[q + 2]);
       if (stride == 6) {
         float s2 = slopeOf(v[q], v[q + 2], v[q + 5]);
         if (s2 > s) s = s2;
       }
-      for (unsigned k = 0; k < stride; k++) tintOne(out[q + k], m.colors[q + k], s);
+      if (!ed && s <= 1.0F) {
+        for (unsigned k = 0; k < stride; k++) out[q + k] = m.colors[q + k];
+        continue;
+      }
+      for (unsigned k = 0; k < stride; k++) {
+        float depth = ed ? genAt(v[q + k].x, v[q + k].z) - v[q + k].y : 0.0F;
+        tintOne(out[q + k], m.colors[q + k], depth, s, ed);
+      }
     }
     for (unsigned k = n - n % stride; k < n; k++) out[k] = m.colors[k];
   }
   Gfx::syncRange(out, n * sizeof(Tyra::Color));
+#ifdef RACER_BENCH
+  gTintCyc += cyc() - t0;
+  gTintVerts += n;
+#endif
   return out;
 }
+
+#endif  // RACER_V2_DIGTINT
 
 unsigned qwordBudget(Kind kind, unsigned reserve) {
   unsigned pkg = kind == Quads4 ? 128u : (kind == Quads6 ? 120u : reserve);
@@ -316,7 +361,13 @@ int updateChain(Mesh& m) {
   } else {
     packet2_reset(c->pkt, false);
   }
+#ifdef RACER_V2_DIGTINT
+  // Dig-depth / rock tint: ~1.3 us per rebuilt vertex on the EE (2-5 ms on
+  // dig frames), so it is opt-in until it moves off the per-rebuild path.
   fillChain(c->pkt, m, tintMesh(c, m));
+#else
+  fillChain(c->pkt, m, m.colors);
+#endif
   c->built = m.count;
   unsigned used = packet2_get_qw_count(c->pkt);
   if (used > c->capQw) trap("overflow", used, c->capQw);
@@ -370,10 +421,10 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
     addPrimTex(frame, kPrimFan, 0x3006C000);
   }
 
-  // V2: UV scale (1/tile, 0, 1/tile, 0) at qword 7.
+  // V2: UV projection (1/tile, height skew, 1/tile, 0) at qword 7.
   packet2_utils_vu_open_unpack(frame, 7, false);
   packet2_add_float(frame, TerrainTex::uvScale());
-  packet2_add_float(frame, 0.0F);
+  packet2_add_float(frame, 0.6F * TerrainTex::uvScale());
   packet2_add_float(frame, TerrainTex::uvScale());
   packet2_add_float(frame, 0.0F);
   packet2_utils_vu_close_unpack(frame);
@@ -475,7 +526,15 @@ void bindTexture() {
 }
 
 int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
+#ifdef RACER_BENCH
+  unsigned b0 = cyc();
+#endif
   bindTexture();
+#ifdef RACER_BENCH
+  unsigned bindC = cyc() - b0;
+  gTintCyc = 0;
+  gTintVerts = 0;
+#endif
   if (nMeshes < 0 || nMeshes > 64) trap("meshes", static_cast<unsigned>(nMeshes), 64);
   uploadProgram();
   void* list[64];
@@ -493,6 +552,21 @@ int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
     unsigned bytes = 0;
     sendFrame(mvp, zMethod, list, nlist, &bytes);
   }
+#ifdef RACER_BENCH
+  {
+    static unsigned fr = 0, tSum = 0, tMax = 0, bSum = 0, bMax = 0, vSum = 0, rSum = 0, rMax = 0;
+    fr++; tSum += gTintCyc; bSum += bindC; vSum += gTintVerts; rSum += rebuilt;
+    if (gTintCyc > tMax) tMax = gTintCyc;
+    if (bindC > bMax) bMax = bindC;
+    if (static_cast<unsigned>(rebuilt) > rMax) rMax = rebuilt;
+    if (fr == 300) {
+      // cycles at 294.912 MHz: 2949 cyc = 10 us
+      printf("V2T tint avg %u max %u us, verts/frame %u, rebuilt chains avg %u.%02u max %u | bind avg %u max %u us\n",
+             tSum / fr / 295, tMax / 295, vSum / fr, rSum / fr, (rSum * 100 / fr) % 100, rMax, bSum / fr / 295, bMax / 295);
+      fr = tSum = tMax = bSum = bMax = vSum = rSum = rMax = 0;
+    }
+  }
+#endif
   return rebuilt;
 }
 

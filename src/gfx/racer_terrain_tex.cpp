@@ -78,8 +78,9 @@ void init() {
     unswizzle(tmp);
     for (int i = 0; i < 256; i++)
       for (int k = 0; k < 3; k++) {
-        float v = 128.0F + (tmp[i * 4 + k] * 128.0F / kMean[Snow][k] - 128.0F) * 3.0F;
-        tmp[i * 4 + k] = static_cast<unsigned char>(v > 255.0F ? 255.0F : v + 0.5F);
+        float v = 128.0F + (tmp[i * 4 + k] * 128.0F / kMean[Snow][k] - 128.0F) * 2.0F;
+        v = v < 0.0F ? 0.0F : (v > 255.0F ? 255.0F : v);
+        tmp[i * 4 + k] = static_cast<unsigned char>(v + 0.5F);
       }
     unswizzle(tmp);
     for (int i = 0; i < 1024; i++) gSnowModClut[i] = tmp[i];

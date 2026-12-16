@@ -51,13 +51,15 @@ in_hw_clip CLIP
     madd           vert,       m3,      vert[w]
 #endmacro
 
+; V2 MakeUV: world projection with height folded into both axes:
+; u = s*x + k*y and v = s*z + k*y, from 7(vi00) = (s k s 0). Walls still
+; move the UV as y changes so steep faces take texture from the side; only
+; walls whose tangent runs along (1 1) stay degenerate. Replaces the old
+; double mr32 which left v = 0.
 #macro MakeUV: dst, w
     mul            uvtmp,      w,       uvscale
     mr32           uvtmp2,     uvtmp
-    mr32           uvtmp2,     uvtmp2
-    sub            dst,        vf00,    vf00
-    add.x          dst,        uvtmp,   vf00[x]
-    add.y          dst,        uvtmp2,  vf00[y]
+    add            dst,        uvtmp,   uvtmp2
 #endmacro
 
 #macro ShadeStore: dest
@@ -74,7 +76,7 @@ in_hw_clip CLIP
     sq.xyz         vert,       2(dest)
     iaddiu         adc,        vi00,    0x7FFF
     isw.w          adc,        2(dest)
-    ; STQ: q = 1/w from the divide above (perspective-correct ST).
+    mul.xy         stv,        stv,     q
     mul.z          stv,        stv,     vf00[x]
     add.z          stv,        vf00,    q
     sq             stv,        0(dest)
