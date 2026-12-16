@@ -133,6 +133,7 @@ class SkidSteer {
   void cut();
   float edgeDepthM(float ah, float cu, unsigned mask, bool pack);
   void clampEdge(float armH0, float curl0);
+  void floorCut(float armH0, float curl0);
   void dump(float dt);
   void castAndSpill(float movedM);
   void dropBlade(float dt);
