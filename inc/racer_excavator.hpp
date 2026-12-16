@@ -108,6 +108,7 @@ class Excavator {
   float q1 = 0.3F, q2 = -2.2F, q3 = -1.6F;
   float trackV[2] = {0.0F, 0.0F};  // m/s, left / right
   float slideV = 0.0F, slideLat = 0.0F;  // fall-line slide, m/s (+ forward, + right)
+  float groundV = 0.0F;  // hill-sweep: speed over the ground along the heading, m/s
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F;         // bottom of the tracks (world units)
   float pitch = 0.0F, roll = 0.0F;

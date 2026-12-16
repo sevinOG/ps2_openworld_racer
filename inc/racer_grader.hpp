@@ -10,6 +10,7 @@
 // centre on the frame plane); world points in world units (1.22 per metre).
 
 #include <tyra>
+#include "racer_slope.hpp"
 
 namespace Racer {
 
@@ -69,6 +70,7 @@ class Grader {
   float yawRate = 0.0F;
   float wheelPhase = 0.0F;
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
+  SeatFollow seat;  // hill-sweep: smoothed seat height
   float bladeH = 0.0F;   // blade centre edge height above the frame plane (m)
   float tilt = 0.0F;     // cross slope of the blade (rad), + raises the right end
   float circle = 0.0F;   // blade angle (rad), + right end back

@@ -1140,6 +1140,8 @@ void RacerGame::updateInCar(float dt) {
   }
 #endif
 
+  // hill-sweep: speed before this frame's drive, for the grip cap below.
+  const float speedIn = carSpeed;
   float frontG =
       0.5F * (tireGrip(corners[2].tire) + tireGrip(corners[3].tire));
   float rearG =
@@ -1254,6 +1256,9 @@ void RacerGame::updateInCar(float dt) {
     float res = gas ? rollN + (carSpeed > 0.0F ? grade : -grade) : 0.0F;
     if (res < 0.0F) res = 0.0F;
     if (gas && res >= muN) {
+      // The tires cannot put down more than they hold: none of this frame's
+      // drive reaches the snow (it spun), then the deficit slows the climb.
+      if (fabsf(carSpeed) > fabsf(speedIn)) carSpeed = speedIn;
       float step = (res - muN) * dt;
       if (carSpeed > step) carSpeed -= step;
       else if (carSpeed < -step) carSpeed += step;

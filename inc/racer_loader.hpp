@@ -56,6 +56,7 @@ class WheelLoader {
 
   // State (public for drawing and tests).
   float tireR = 0.40F;
+  float rWs[4] = {0.0F, 0.0F, 0.0F, 0.0F};  // hill-sweep: smoothed R / cos(slope) per tire
   float rx = 0.0F, rz = 0.0F;  // rear axle centre (ground plane)
   float yawR = 0.0F;
   float artic = 0.0F;          // front yaw = yawR + artic

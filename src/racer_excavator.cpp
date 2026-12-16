@@ -328,13 +328,18 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
     bool fwd = v > 0.02F, rev = v < -0.02F;
     float res = fwd ? rollN + gradeN : (rev ? rollN - gradeN : 0.0F);
     if (res < 0.0F) res = 0.0F;
+    // Grip decides whether it climbs; the travel motors' power decides how
+    // fast. Scaling the speed by the grip margin crawled at 0.28 m/s up a
+    // 27 degree face an 8 t excavator walks up.
+    constexpr float kTravelW = 30000.0F;
     if ((fwd || rev) && res >= muN) v = 0.0F;
-    else if ((fwd || rev) && muN > 1.0F) {
-      float scale = (muN - res) / muN;
-      if (scale < 0.20F) scale = 0.20F;
-      v *= scale;
+    else if ((fwd || rev) && res > 1.0F) {
+      float vp = kTravelW / res;
+      if (v > vp) v = vp;
+      if (v < -vp) v = -vp;
     }
     slopeSlideTick(dt, mass, muN, gradeN, latN, 3.5F, slideV, slideLat);
+    groundV = v + slideV;
     slopeMove(yaw, v + slideV, slideLat, dt, x, z);
   }
   const float pr[3] = {kFootR, r1, r2};

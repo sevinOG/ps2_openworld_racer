@@ -121,4 +121,36 @@ inline void slopeMove(float yaw, float fwdMs, float latMs, float dt, float& x, f
   z += (cy * fwdMs - sy * latMs) * kU * dt;
 }
 
+
+// hill-sweep: seat a planted machine's height on its ground plane through a
+// critically damped follow (w rad/s) with the plane's own vertical speed
+// fed forward, so it tracks a steady grade with no lag but does not pass on
+// the kinks (a different tire or pad taking the lift, snow packing under
+// it) as vertical shocks. Never more than floorDrop under the plane or
+// 2 x floorDrop over it; a jump of 0.25 m or more (chunk regenerated) snaps.
+struct SeatFollow {
+  float y = 0.0F, vy = 0.0F, want = 0.0F, tv = 0.0F;
+};
+
+inline float seatFollow(SeatFollow& f, float want, float dt, float floorDrop, float snapJump, float w) {
+  if (dt <= 0.0F || fabsf(want - f.want) > snapJump) {
+    f.y = f.want = want;
+    f.vy = f.tv = 0.0F;
+    return want;
+  }
+  float tvNow = (want - f.want) / dt;
+  f.want = want;
+  f.tv += 0.10F * (tvNow - f.tv);
+  float a = w * w * (want - f.y) + 2.0F * w * (f.tv - f.vy);
+  f.vy += a * dt;
+  f.y += f.vy * dt;
+  if (f.y < want - floorDrop) {
+    f.y = want - floorDrop;
+    if (f.vy < f.tv) f.vy = f.tv;
+  } else if (f.y > want + 2.0F * floorDrop) {
+    f.y = want + 2.0F * floorDrop;
+    if (f.vy > f.tv) f.vy = f.tv;
+  }
+  return f.y;
+}
 }  // namespace Racer

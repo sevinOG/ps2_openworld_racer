@@ -115,7 +115,7 @@ void RacerGame::updateInExcav(float dt) {
 #endif
   excav.update(dt, in);
 #ifdef RACER_TEST_HILL
-  hillRecord("EXCAV", excav.x, excav.baseY, excav.z, 0.5F * (excav.trackV[0] + excav.trackV[1]) + excav.slideV,
+  hillRecord("EXCAV", excav.x, excav.baseY, excav.z, excav.groundV,
              hillPlaneClear(excav.x, excav.baseY, excav.z, excav.yaw, excav.pitch, excav.roll,
                             0.5F * Excavator::kContactM * Terrain::kUnitsPerMetre,
                             0.5F * Excavator::kGaugeM * Terrain::kUnitsPerMetre),

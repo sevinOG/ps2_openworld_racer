@@ -141,7 +141,10 @@ void Grader::seatOnGround(float dt) {
       if (h[i] > plane) wantY += h[i] - plane;
     }
   }
-  baseY = wantY;
+  // Follow the six-tire plane instead of snapping to it: the snapped
+  // height kinked every time a different tire set the lift, and that
+  // chatter was 8-20 vertical spikes a run (94 over the crest).
+  baseY = seatFollow(seat, wantY, dt, 0.045F * kU, 0.25F * kU, 9.0F);
   pitch = wantP;
   roll = wantR;
 }

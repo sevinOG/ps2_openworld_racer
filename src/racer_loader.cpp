@@ -232,7 +232,10 @@ Vec4 WheelLoader::centreOfMass() const {
 // about the centre of mass.
 void WheelLoader::stepBody(float dt) {
   constexpr float kTireK = 350000.0F;   // N/m per tire
-  constexpr float kTireC = 12000.0F;    // N s/m per tire
+  // 3.5 t on four 350 kN/m tires: critical damping per tire is about
+  // 2 sqrt(k m/4) = 35 kN s/m. 12 kN s/m (zeta 0.34) rang on every slope
+  // change and threw the loader 15-22 cm off a face; 28 kN s/m is zeta 0.8.
+  constexpr float kTireC = 28000.0F;    // N s/m per tire
   constexpr float kAxleStop = 0.17F;    // rear axle oscillation, rad
   constexpr int kSub = 4;
   constexpr float kBottom = 0.12F;      // m of tire deflection at most
@@ -259,9 +262,24 @@ void WheelLoader::stepBody(float dt) {
     }
     contactHeld = true;
   }
+  // rW: the hub height above the snow, straight up, at which the tire just
+  // touches the slope under it (R / cos slope). Using R on a slope buried
+  // the downhill side of every tire.
+  float rW[4];
   for (int w = 0; w < 4; w++) {
-    gH[w] = contactHeld ? Terrain::heightAt(contactX[w], contactZ[w])
-                        : Terrain::heightAt(wheel[w].x, wheel[w].z);
+    float px = contactHeld ? contactX[w] : wheel[w].x;
+    float pz = contactHeld ? contactZ[w] : wheel[w].z;
+    gH[w] = Terrain::heightAt(px, pz);
+    // Over a tire's width (0.6 m) and low-passed: the gradient of the
+    // triangle mesh steps at every edge, and a stepping R / cos kicked the
+    // spring every frame.
+    const float e = 0.6F * kU;
+    float gx = (Terrain::heightAt(px + e, pz) - Terrain::heightAt(px - e, pz)) / (2.0F * e);
+    float gz = (Terrain::heightAt(px, pz + e) - Terrain::heightAt(px, pz - e)) / (2.0F * e);
+    float want = tireR * sqrtf(1.0F + gx * gx + gz * gz);
+    if (rWs[w] < tireR) rWs[w] = want;
+    rWs[w] += 0.25F * (want - rWs[w]);
+    rW[w] = rWs[w];
   }
   // A jump in the ground under the tires (chunks evicted and regenerated,
   // a test rebuilding the ground) is not a bump to bounce off: re-seat the
@@ -269,11 +287,11 @@ void WheelLoader::stepBody(float dt) {
   {
     float worst = 0.0F;
     for (int w = 0; w < 4; w++) {
-      float pn = fabsf(gH[w] + tireR - wheel[w].y) / kU;
+      float pn = fabsf(gH[w] + rW[w] - wheel[w].y) / kU;
       if (pn > worst) worst = pn;
     }
     if (worst > 0.25F) {
-      bodyY += 0.25F * ((gH[0] + gH[1] + gH[2] + gH[3]) + 4.0F * tireR -
+      bodyY += 0.25F * ((gH[0] + gH[1] + gH[2] + gH[3]) + (rW[0] + rW[1] + rW[2] + rW[3]) -
                         (wheel[0].y + wheel[1].y + wheel[2].y + wheel[3].y));
       bodyVy = pitchRate = rollRate = 0.0F;
       buildPose(0.0F);
@@ -293,7 +311,7 @@ void WheelLoader::stepBody(float dt) {
     Vec4 cg = centreOfMass();
     float pen[4], vw[4], a[4], b[4];
     for (int w = 0; w < 4; w++) {
-      pen[w] = (gH[w] + tireR - wheel[w].y) / kU;
+      pen[w] = (gH[w] + rW[w] - wheel[w].y) / kU;
       Vec4 d = sub(wheel[w], cg);
       a[w] = dot3(d, ffFlat) / kU;
       b[w] = dot3(d, rfFlat) / kU;
@@ -353,6 +371,16 @@ void WheelLoader::stepBody(float dt) {
     bodyY += cgY0 + bodyVy * h * kU - cg1.y;
     buildPose(0.0F);
   }
+  // A tire spring can push the body up only as fast as the snow under it
+  // rises (plus a little rebound); more is the contact solve overshooting
+  // at the fixed tick, and it launched the loader off every slope change.
+  {
+    float pG = atan2f(0.5F * (gH[2] + gH[3] - gH[0] - gH[1]), kLr + kLf);
+    float vUp = fabsf(speed) / kU * fabsf(sinf(pG)) + 0.25F;
+    if (bodyVy > vUp) bodyVy = vUp;
+    pitchRate = clampf(pitchRate, -1.2F, 1.2F);
+    rollRate = clampf(rollRate, -1.2F, 1.2F);
+  }
   axleRoll = -asinf(clampf(diffLast / htM, -1.0F, 1.0F));
   buildPose(axleRoll);
   // The springs carry a rut. They do not throw the loader off a crest or
@@ -361,11 +389,11 @@ void WheelLoader::stepBody(float dt) {
   {
     float maxPen = -1.0e9F;
     for (int w = 0; w < 4; w++) {
-      float pen = (gH[w] + tireR - wheel[w].y) / kU;
+      float pen = (gH[w] + rW[w] - wheel[w].y) / kU;
       if (pen > maxPen) maxPen = pen;
     }
     if (maxPen > 0.10F) {
-      bodyY += (maxPen - 0.05F) * kU;
+      bodyY += (maxPen - 0.09F) * kU;
       if (bodyVy < 0.0F) bodyVy = 0.0F;
       buildPose(axleRoll);
     } else if (maxPen < -0.08F) {
