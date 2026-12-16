@@ -969,9 +969,21 @@ void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int rang
   float yBase = range == 0 ? yH - d * 0.03F : yH - d * c.tanY * 0.6F;
   const float yBot = -d * c.tanY * 1.06F;
   if (yBase < yBot) yBase = yBot;
+  // Snow only above the snow line: a column whose peak reaches it is split
+  // there (body gradient below, white cap above). One gradient from the
+  // foot to a white peak painted the whole column pale, which showed as a
+  // pale vertical pillar in the sky over the higher peaks.
+  const float ySnow = yH + 0.6F * hmax * d;
+  float ys[N + 1];
+  for (int i = 0; i <= N; i++) ys[i] = py[i] < ySnow ? py[i] : ySnow;
   for (int i = 0; i < N; i++) {
-    skyQuad(b, skyPt(c, d, px[i], yBase), skyPt(c, d, px[i + 1], yBase), skyPt(c, d, px[i + 1], py[i + 1]),
-            skyPt(c, d, px[i], py[i]), foot, foot, pc[i + 1], pc[i]);
+    const bool cap = py[i] > ys[i] || py[i + 1] > ys[i + 1];
+    skyQuad(b, skyPt(c, d, px[i], yBase), skyPt(c, d, px[i + 1], yBase), skyPt(c, d, px[i + 1], ys[i + 1]),
+            skyPt(c, d, px[i], ys[i]), foot, foot, cap ? top : pc[i + 1], cap ? top : pc[i]);
+    if (cap) {
+      skyQuad(b, skyPt(c, d, px[i], ys[i]), skyPt(c, d, px[i + 1], ys[i + 1]), skyPt(c, d, px[i + 1], py[i + 1]),
+              skyPt(c, d, px[i], py[i]), top, top, pc[i + 1], pc[i]);
+    }
   }
 }
 
