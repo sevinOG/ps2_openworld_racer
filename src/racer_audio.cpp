@@ -826,11 +826,23 @@ void update(const RacerGame& g, float dt) {
   gLoop[VWind].target = seated ? 0.45F : 1.0F;
 
   // ---- stream
+  // Integration perf pass: stream every other frame while the queue is
+  // healthy (each audsrv call is a synchronous SIF round trip, and each
+  // mixChunk() call has per-voice setup). The skipped frame's time is owed
+  // and mixed on the next call, so the sample count and the mix are the same.
+  static float sOwed = 0.0F;
+  static bool sOdd = false;
+  sOwed += dt;
+  sOdd = !sOdd;
+  const bool streamNow = !gKicked || !sOdd || gLastQueued < kTargetAheadFrames - 800;
+  if (streamNow) {
+  const float owed = sOwed;
+  sOwed = 0.0F;
   const int queuedBytes = audsrv_queued();
   const int queuedFrames = queuedBytes / 4;
   gLastQueued = queuedFrames;
   if (gKicked && queuedFrames < 64) gUnderruns++;
-  int want = static_cast<int>(dt * kRate + 0.5F);
+  int want = static_cast<int>(owed * kRate + 0.5F);
   // Keep the queue near the target: small corrections avoid drift.
   if (gKicked) {
     if (queuedFrames < kTargetAheadFrames - 400) want += 128;
@@ -850,6 +862,7 @@ void update(const RacerGame& g, float dt) {
     gSentFrames += static_cast<float>(sent / 4);
     want -= n;
   }
+  }
 
   gPrev.valid = true;
   gPrev.seat = seat;
@@ -861,7 +874,7 @@ void update(const RacerGame& g, float dt) {
   gFrames++;
   if (gFrames % 120 == 0) {
     printf("AUDIO f=%d seat=%d rpm=%.2f hyd=%.2f scrape=%.2f spd=%.2f queued=%d underruns=%d eng=%.2f trk=%.2f\n",
-           gFrames, seat, gRpm, gHyd, gScrape, speed, queuedFrames, gUnderruns, eng.vol, gLoop[VTrack].vol);
+           gFrames, seat, gRpm, gHyd, gScrape, speed, gLastQueued, gUnderruns, eng.vol, gLoop[VTrack].vol);
   }
 }
 
