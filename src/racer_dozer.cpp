@@ -735,7 +735,7 @@ void Dozer::settle() {
       if (sAccValid) {
         if (!active) {
           sBox[0] = sAcc[0] - 2; sBox[1] = sAcc[1] - 2; sBox[2] = sAcc[2] + 2; sBox[3] = sAcc[3] + 2;
-          if (relaxFrames < 300 && sIdle < 1800) relaxFrames = 300;  // dozer-perf: still moving: keep going (30 s cap, was 60 s)
+          if (relaxFrames < 300 && sIdle < 1500) relaxFrames = 300;  // dozer-perf: still moving: keep going (25 s cap, was 60 s)
         }
         sOnPass = false;
       } else if (!active) {
@@ -743,7 +743,7 @@ void Dozer::settle() {
           // The shrunken box is at rest: check the whole pass once more.
           for (int i = 0; i < 4; i++) sBox[i] = sPass[i];
           sOnPass = true;
-          if (relaxFrames < 300 && sIdle < 1800) relaxFrames = 300;  // dozer-perf: 30 s cap (was 60 s)
+          if (relaxFrames < 300 && sIdle < 1500) relaxFrames = 300;  // dozer-perf: 25 s cap (was 60 s)
         } else {
           sValid = false;
           sPassValid = false;
