@@ -34,6 +34,16 @@ constexpr float kSoilDens = 1500.0F;   // loose dirt, as placed
 // Most the lip rides up onto dirt in one frame (~6 cm); a taller step under
 // the edge is a face it digs into.
 constexpr float kBiteStep = 0.08F;
+#ifndef RACER_LOADER_LEGACY
+// burn/dozer: how far below the ground the lip may sit while cutting with
+// room. The heel rides the surface, so a level floor takes nothing and the
+// bite grows with lip-down tilt up to this (plus Dig::kTolM). Before, the
+// lip rode up onto flat dirt (any sinking under kBiteStep a frame was
+// undone), so it bit only into a face, and then took the whole face.
+constexpr float kLipBiteM = 0.10F;
+#else
+constexpr float kLipBiteM = 0.0F;
+#endif
 // digdepth: heaped to within this (m^3) counts as full: the last sliver of
 // room took ~0 g a frame, so the bucket neither filled nor pushed.
 constexpr float kFullM3 = 0.002F;
@@ -381,10 +391,19 @@ void WheelLoader::groundBucket() {
       Vec4 fl = norm3(v3(fF.x, 0.0F, fF.z));
       adv = dot3(sub(lip, lipPrev), fl) > 0.0005F;
     }
-    snowSolid = !adv;
     // Full, the edge takes nothing: soil it is driven into lifts it.
     cutting = adv && heapedCapacityM3() - loadM3 > kFullM3;
+#ifndef RACER_LOADER_LEGACY
+    // A full bucket does not pass through snow either (it used to, and
+    // pushSnow shoved everything above the lip a cell ahead every frame:
+    // the heap went everywhere). It stands on it, and digResistance stops
+    // the machine against a face.
+    snowSolid = !cutting;
+#else
+    snowSolid = !adv;
+#endif
   }
+  cuttingNow = Dig::kEnabled && cutting;
   for (int pass = 0; pass < 3; pass++) {
     float worst = 0.0F;
     const int idx[2] = {0, 1};
@@ -403,6 +422,7 @@ void WheelLoader::groundBucket() {
         // (scoop cuts it, digResistance pushes back) instead of the bucket
         // jumping onto it. The heel always rides.
         if (k == 0 && cutting && g - p.y > kBiteStep) continue;
+        if (k == 0 && cutting) g -= kLipBiteM * kUnitsPerM;
         if (g - p.y > worst) worst = g - p.y;
         // M9: resting on the ground (within 3 cm) counts as grounded even
         // on frames the arms did not have to be pushed up.
@@ -449,12 +469,13 @@ void WheelLoader::pushSnow(const Vec4& move) {
 }
 
 // digdepth: deepest the lip and heel (three across) lie in any ground, metres.
-float WheelLoader::bucketDepthM(bool pack) {
+float WheelLoader::bucketDepthM(bool pack, float lipBiteM) {
   float worst = 0.0F;
   for (int k = 0; k < 2; k++) {
     for (int side = -1; side <= 1; side++) {
       Vec4 p = bucketPoint(kProfile[k][0], kProfile[k][1], 0.9F * kBucketHalfW * static_cast<float>(side));
       float d = Dig::depthIn(p.x, p.y, p.z, Dig::kMaskAll, pack);
+      if (k == 0) d -= lipBiteM * kUnitsPerM;
       if (d > worst) worst = d;
     }
   }
@@ -467,7 +488,8 @@ float WheelLoader::bucketDepthM(bool pack) {
 void WheelLoader::clampBucketPost(float lift0, float tilt0) {
   if (!Dig::kEnabled) return;
   const float kTolM = Dig::kTolM;
-  float pen = bucketDepthM(true);
+  const float bite = cuttingNow ? kLipBiteM : 0.0F;
+  float pen = bucketDepthM(true, bite);
   float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
   if (!lipPrevValid || pen <= allowed) {
     penAllPrevM = pen;
@@ -482,7 +504,7 @@ void WheelLoader::clampBucketPost(float lift0, float tilt0) {
     lift = cand[i][0];
     tilt = cand[i][1];
     buildPose(axleRoll);
-    d = bucketDepthM(false);
+    d = bucketDepthM(false, bite);
     ok = d <= allowed;
   }
   for (int pass = 0; pass < 3 && d > allowed; pass++) {
@@ -491,7 +513,7 @@ void WheelLoader::clampBucketPost(float lift0, float tilt0) {
     lift += (d - allowed) * kUnitsPerM / (kArmLen * c);
     if (lift > kLiftMax) lift = kLiftMax;
     buildPose(axleRoll);
-    d = bucketDepthM(false);
+    d = bucketDepthM(false, bite);
   }
   penAllPrevM = d;
   blockedFrames++;
@@ -512,7 +534,9 @@ void WheelLoader::scoop() {
   if (adv <= 0.0005F || tilt > 0.35F) return;
   float roomM3 = heapedCapacityM3() - loadM3;
   if (roomM3 <= (Dig::kEnabled ? kFullM3 : 0.0F)) {
+#ifdef RACER_LOADER_LEGACY
     if (Dig::kEnabled) pushSnow(move);
+#endif
     return;
   }
   int roomG = static_cast<int>(roomM3 * kSnowDens * 1000.0F);
@@ -706,6 +730,7 @@ float WheelLoader::digResistance() const {
   const float segM = 2.0F * kBucketHalfW / kUnitsPerM / static_cast<float>(kN);
   bool full = heapedCapacityM3() - loadM3 <= (Dig::kEnabled ? kFullM3 : 0.0F);
   float f = 0.0F;
+  float faceM = 0.0F;
   for (int a = 0; a < kN; a++) {
     float x = -kBucketHalfW + 2.0F * kBucketHalfW * (static_cast<float>(a) + 0.5F) / kN;
     // Probe just past the edge: the lip has to enter the face before it
@@ -722,6 +747,7 @@ float WheelLoader::digResistance() const {
     const Terrain::Span& t = c->s[c->n - 1];
     float h = (t.top - p.y) / kUnitsPerM;
     if (h <= 0.0F) continue;
+    if (h > faceM) faceM = h;
     float sigma;
     if (t.mat == Terrain::MatSnow) {
       float r = static_cast<float>(t.dens) / kSnowDens;
@@ -733,6 +759,12 @@ float WheelLoader::digResistance() const {
     }
     f += segM * h * sigma;
   }
+#ifndef RACER_LOADER_LEGACY
+  // Full against a face (anything over 5 cm above the lip): the bucket
+  // cannot take it and does not shove it, so it is a wall the tires spin
+  // against until the operator lifts or racks.
+  if (full) return Dig::fullBucketResistN(f, faceM);
+#endif
   return full ? 3.0F * f : f;
 }
 

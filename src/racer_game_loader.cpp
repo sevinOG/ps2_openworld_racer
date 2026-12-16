@@ -938,6 +938,64 @@ void RacerGame::testPileReport(const char* tag, float tx, float tz) {
          Terrain::lostG());
 }
 
+#ifdef RACER_TEST_SCOOPCARRY
+// Scoop and carry: a heap of snow on soil ahead (mode 1) or flat ground
+// with the lip tipped down (mode 2). Drive in with the bucket down until it
+// is full, rack back, lift, back off, carry, tip it out. Books in a fixed
+// box: volume cut (ground now below where it was) against the bucket's
+// load, volume raised elsewhere while scooping (spray / pushed), mass.
+#ifndef RACER_SCOOPCARRY_MODE
+#define RACER_SCOOPCARRY_MODE 1
+#endif
+namespace {
+constexpr int kScMax = 60000;
+float gSc0[kScMax];
+int gScBox[4];
+float scTop(int ix, int iz) {
+  Terrain::Column c;
+  Terrain::columnAt(ix, iz, &c);
+  return c.n > 0 ? Terrain::columnTop(c) : Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+}
+void scSnap() {
+  int w = gScBox[2] - gScBox[0] + 1;
+  for (int iz = gScBox[1]; iz <= gScBox[3]; iz++)
+    for (int ix = gScBox[0]; ix <= gScBox[2]; ix++) gSc0[(iz - gScBox[1]) * w + (ix - gScBox[0])] = scTop(ix, iz);
+}
+long long scMass() {
+  long long m = 0;
+  for (int iz = gScBox[1]; iz <= gScBox[3]; iz++)
+    for (int ix = gScBox[0]; ix <= gScBox[2]; ix++) {
+      Terrain::Column c;
+      Terrain::columnAt(ix, iz, &c);
+      for (int s = 0; s < c.n; s++)
+        if (c.s[s].mat != Terrain::MatRock) m += c.s[s].massG;
+    }
+  return m;
+}
+long long gScMass0 = 0;
+void scScan(const WheelLoader& L, const char* tag, float t) {
+  const float u = Terrain::kUnitsPerMetre;
+  int w = gScBox[2] - gScBox[0] + 1;
+  double cutV = 0.0, upV = 0.0;
+  float maxUp = 0.0F, maxDown = 0.0F;
+  for (int iz = gScBox[1]; iz <= gScBox[3]; iz++)
+    for (int ix = gScBox[0]; ix <= gScBox[2]; ix++) {
+      float d = (scTop(ix, iz) - gSc0[(iz - gScBox[1]) * w + (ix - gScBox[0])]) / u;
+      if (d < -0.005F) { cutV -= d * Terrain::kCellAreaM2; if (-d > maxDown) maxDown = -d; }
+      if (d > 0.005F) { upV += d * Terrain::kCellAreaM2; if (d > maxUp) maxUp = d; }
+    }
+  long long m = scMass() + L.loadG;
+  Vec4 lip = L.bucketPoint(WheelLoader::kProfile[0][0], WheelLoader::kProfile[0][1], 0.0F);
+  float lipGap = (lip.y - scTop(Terrain::cellOf(lip.x), Terrain::cellOf(lip.z))) / u;
+  printf("SC %s t=%.2f cutV=%.3fm3 upV=%.3fm3 net=%.3fm3 load=%.3fm3 (%dg, %.0f%% of heaped %.2f) maxCut=%.2fm maxUp=%.2fm "
+         "pushed=%lldg cutTot=%lldg dumped=%lldg dmass=%lldg lost=%d lift=%.2f tilt=%.2f lipGap=%.2fm v=%.2f dig=%.1fkN\n",
+         tag, t, cutV, upV, cutV - upV, L.loadM3, L.loadG, 100.0F * L.loadM3 / L.heapedCapacityM3(), L.heapedCapacityM3(),
+         maxDown, maxUp, L.pushedTotalG, L.cutTotalG, L.dumpedTotalG, m - gScMass0, Terrain::lostG(), L.lift, L.tilt, lipGap,
+         L.speed / u, L.digResistN * 1e-3F);
+}
+}  // namespace
+#endif
+
 void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
   scoopClock += dt;
   testPhaseClock += dt;
@@ -980,6 +1038,130 @@ void RacerGame::testLoaderInput(float dt, LoaderInput* in) {
 #elif defined(RACER_TEST_DUMP)
   testDumpScript(in);
   bool done = testPhase >= 20;
+#elif defined(RACER_TEST_SCOOPCARRY)
+  {
+    WheelLoader& L = loader;
+    const float u = Terrain::kUnitsPerMetre;
+    float level = -L.tilt * 3.0F;
+    static float sLast = 0.0F;
+    static float sX0 = 0.0F, sZ0 = 0.0F;
+    auto go = [&](int p, const char* name) {
+      scScan(L, name, scoopClock);
+      testPhaseTo(p, name);
+      sLast = scoopClock;
+    };
+    switch (testPhase) {
+      case 0:
+        if (testPhaseClock > 1.0F) {
+          float fx = sinf(L.yawR), fz = cosf(L.yawR);
+          float cx = L.rx + fx * 2.0F * u, cz = L.rz + fz * 2.0F * u;
+          gScBox[0] = Terrain::cellOf(cx - 9.0F * u); gScBox[2] = Terrain::cellOf(cx + 9.0F * u);
+          gScBox[1] = Terrain::cellOf(cz - 9.0F * u); gScBox[3] = Terrain::cellOf(cz + 9.0F * u);
+          while ((gScBox[2] - gScBox[0] + 1) * (gScBox[3] - gScBox[1] + 1) > kScMax) { gScBox[1]++; gScBox[3]--; }
+#if RACER_SCOOPCARRY_MODE == 1
+          // A heap of loose snow (1.0 m high, 2.2 m radius, about 5 m3) whose
+          // near toe is 1.5 m ahead of the lip.
+          {
+            Vec4 lip = L.bucketPoint(WheelLoader::kProfile[0][0], WheelLoader::kProfile[0][1], 0.0F);
+            float hx = lip.x + fx * 3.7F * u, hz = lip.z + fz * 3.7F * u;
+            Terrain::setSimCenter(hx, hz);
+            int placed = 0;
+            for (int iz = Terrain::cellOf(hz - 2.4F * u); iz <= Terrain::cellOf(hz + 2.4F * u); iz++)
+              for (int ix = Terrain::cellOf(hx - 2.4F * u); ix <= Terrain::cellOf(hx + 2.4F * u); ix++) {
+                float dx = (Terrain::cellCentre(ix) - hx) / u, dz = (Terrain::cellCentre(iz) - hz) / u;
+                float h = 1.0F - 0.4545F * sqrtf(dx * dx + dz * dz);
+                if (h <= 0.0F) continue;
+                int g = static_cast<int>(h * Terrain::kCellAreaM2 * 150.0F * 1000.0F);
+                placed += Terrain::deposit(ix, iz, Terrain::MatSnow, g, 150);
+              }
+            Terrain::setSimCenter(L.rx, L.rz);
+            printf("SC heap placed %d g (%.2f m3 at 150)\n", placed, placed / 150000.0F);
+          }
+#endif
+#if RACER_SCOOPCARRY_MODE == 3
+          // Bare dirt: the snow on a 3 m x 7 m strip ahead is lifted off and
+          // laid in a row 4 m to the right (mass moves, books balance).
+          {
+            Vec4 lip = L.bucketPoint(WheelLoader::kProfile[0][0], WheelLoader::kProfile[0][1], 0.0F);
+            float rxv = cosf(L.yawR), rzv = -sinf(L.yawR);
+            Terrain::setSimCenter(lip.x + fx * 3.0F * u, lip.z + fz * 3.0F * u);
+            long long moved = 0;
+            for (float t = -0.5F; t <= 7.0F; t += 0.05F)
+              for (float l = -1.5F; l <= 1.5F; l += 0.05F) {
+                float px = lip.x + (fx * t + rxv * l) * u, pz = lip.z + (fz * t + rzv * l) * u;
+                int ix = Terrain::cellOf(px), iz = Terrain::cellOf(pz);
+                float st = Terrain::solidTopAt(px, pz);
+                float vol = 0.0F;
+                int g = Terrain::carveAbove(ix, iz, st, Terrain::MatSnow, 1 << 28, &vol);
+                if (g <= 0) continue;
+                moved += g;
+                float qx = px + rxv * 4.0F * u, qz = pz + rzv * 4.0F * u;
+                Terrain::deposit(Terrain::cellOf(qx), Terrain::cellOf(qz), Terrain::MatSnow, g, 150);
+              }
+            Terrain::setSimCenter(L.rx, L.rz);
+            printf("SC bared dirt: moved %lld g of snow\n", moved);
+          }
+#endif
+          scSnap();
+          gScMass0 = scMass();
+          sX0 = L.rx; sZ0 = L.rz;
+          go(1, "LOWER BUCKET");
+        }
+        break;
+      case 1:
+        in->lift = -1.0F;
+#if RACER_SCOOPCARRY_MODE == 1
+        in->tilt = level;
+#else
+        in->tilt = (-0.12F - L.tilt) * 3.0F;  // lip tipped down a little
+#endif
+        if (testPhaseClock > 1.8F) go(2, "SCOOP");
+        break;
+      case 2:
+        in->drive = 0.55F;
+        in->lift = -0.3F;
+#if RACER_SCOOPCARRY_MODE == 1
+        in->tilt = level;
+#else
+        in->tilt = (-0.12F - L.tilt) * 3.0F;
+#endif
+        if (scoopClock - sLast > 1.0F) { scScan(L, "scoop", scoopClock); sLast = scoopClock; }
+        if (L.loadM3 >= L.heapedCapacityM3() - 0.003F) { if (testPhaseClock > 0.0F) go(3, "FULL"); }
+        else if (testPhaseClock > 10.0F) go(3, "TIMEOUT");
+        break;
+      case 3:
+        // A real operator keeps driving a moment after it is full: does the
+        // full bucket shove the heap around?
+        in->drive = 0.55F;
+        in->lift = -0.3F;
+        in->tilt = level;
+        if (testPhaseClock > 1.5F) go(4, "RACK+LIFT");
+        break;
+      case 4:
+        in->tilt = L.tilt < 0.55F ? 1.0F : 0.0F;
+        in->lift = testPhaseClock > 0.6F ? 1.0F : 0.0F;
+        if (L.lift > 0.3F) go(5, "CARRY");
+        break;
+      case 5:
+        in->drive = -0.5F;
+        if (testPhaseClock > 3.0F) go(6, "STOP");
+        break;
+      case 6:
+        if (testPhaseClock > 1.0F) go(7, "DUMP");
+        break;
+      case 7:
+        in->tilt = -1.0F;
+        if (testPhaseClock > 3.0F) go(8, "DUMPED");
+        break;
+      case 8:
+        if (testPhaseClock > 4.0F) go(9, "FINAL");
+        break;
+      default:
+        break;
+    }
+    (void)sX0; (void)sZ0;
+  }
+  bool done = testPhase >= 9;
 #else
   testScoopScript(in);
   bool done = testPhase == 8;

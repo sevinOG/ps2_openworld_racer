@@ -334,7 +334,8 @@ void Dozer::drive(float dt, const DozerInput& in) {
 
 // Spread `g` grams of `mat` over the cells of a strip in the frame
 // (forward f0..f1, lateral lat0..lat1 metres) at the load's density.
-void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile) {
+void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile,
+                         float wallM) {
   *placed = 0;
   if (g <= 0) return;
   const float st = Terrain::kCellM;
@@ -350,7 +351,7 @@ void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat
       if (want <= 0) continue;
       Vec4 p = trackPoint(f0 + st * (static_cast<float>(i) + 0.5F), 0.0F, lat0 + st * (static_cast<float>(j) + 0.5F));
       int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
-      int put = pile ? Terrain::depositPile(ix, iz, kSlotMat[m], want, dens)
+      int put = pile ? Terrain::depositPile(ix, iz, kSlotMat[m], want, dens, wallM)
                      : Terrain::deposit(ix, iz, kSlotMat[m], want, dens);
       *placed += put;
       carry = want - put;
@@ -365,10 +366,24 @@ void Dozer::depositStrip(int m, int g, float f0, float f1, float lat0, float lat
 // just left, levelled to the edge rather than left as a spike.
 void Dozer::cut() {
   cutThisFrameG = 0;
-  if (!prevValid) return;
+  const float edgeY = edgePoint(0.0F).y;
+  if (!prevValid) {
+    prevEdgeY = edgeY;
+    return;
+  }
   float moved = groundV * (1.0F / 60.0F);
   const bool reverse = moved < 0.0F;
   const float dist = reverse ? -moved : moved;
+#ifndef RACER_DOZER_LEGACY
+  // Standing still (or the tracks spinning), the blade only takes what it
+  // presses into on the way down. It used to re-cut the same cells every
+  // frame, so whatever slumped back into them went into the load: a stalled
+  // blade dug a pit under the machine's nose and fed the windrows from it
+  // until one pass had piled a hill.
+  const bool lowering = edgeY < prevEdgeY - 0.002F * kU;
+  prevEdgeY = edgeY;
+  if (dist < 0.002F && !lowering) return;
+#endif
   const float st = 0.07F;
   int nr = static_cast<int>(dist / st) + 2;
   int nx = static_cast<int>(kBladeWM / st) + 1;
@@ -413,8 +428,16 @@ void Dozer::spill(float dt, float movedM) {
     if (g <= 0) continue;
     int half = g / 2;
     int pl = 0, pr = 0;
+#ifndef RACER_DOZER_LEGACY
+    // Windrows: a strip beside each blade end reaching back along the
+    // machine, each cell at most 0.15 m over its lowest neighbour (0.30 m
+    // stacked 72-degree fins that slumping could not keep up with).
+    depositStrip(m, half, kBladeF - 0.85F, kBladeF + 0.25F, -e - 0.95F, -e - 0.05F, &pl, true, 0.15F);
+    depositStrip(m, g - half, kBladeF - 0.85F, kBladeF + 0.25F, e + 0.05F, e + 0.95F, &pr, true, 0.15F);
+#else
     depositStrip(m, half, kBladeF - 0.45F, kBladeF + 0.35F, -e - 0.85F, -e - 0.05F, &pl, true);
     depositStrip(m, g - half, kBladeF - 0.45F, kBladeF + 0.35F, e + 0.05F, e + 0.85F, &pr, true);
+#endif
     int put = pl + pr;
     loadG[m] -= put;
     loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
@@ -431,6 +454,46 @@ void Dozer::spill(float dt, float movedM) {
 void Dozer::drop(float dt) {
   dropThisFrameG = 0;
   int tot = loadTotalG();
+#ifndef RACER_DOZER_LEGACY
+  // The load is laid down once as a heap at repose (startHeap / heapRows).
+  // The strip below only takes what the heap could not place (rounding,
+  // refused cells). It used to pour the whole load into a 0.8 m strip in
+  // front of the edge: up to 2 m of slab, trimmed into a blocky mound.
+  // Driving on with the edge above the ground ahead, the load flows under
+  // it as a layer that thick (spreading). It used to be dumped as a heap
+  // the moment the edge rode 0.30 m high (cresting a bump, climbing out of
+  // the cut), and the machine then drove into and over that heap.
+  const bool fwd = groundV > 0.05F;
+  if (!heapOn && tot > 0 && edgeGapM > 0.30F && !fwd) startHeap();
+  if (heapOn) {
+    heapRows();
+    droppedG += dropThisFrameG;
+    return;
+  }
+  if (fwd) {
+    if (tot > 0 && edgeGapM > 0.05F && loadM3 > 1e-5F) {
+      float dist = groundV * dt;
+      float t = 0.9F * (edgeGapM < 0.6F ? edgeGapM : 0.6F);
+      float frac = clampf(t * kBladeWM * dist / loadM3, 0.0F, 1.0F);
+      if (loadM3 < 0.05F) frac = 1.0F;
+      const float f1 = kBladeF - 0.15F;  // behind the rows cut() takes
+      for (int m = 0; m < 3; m++) {
+        int g = static_cast<int>(static_cast<float>(loadG[m]) * frac + 0.5F);
+        if (g > loadG[m]) g = loadG[m];
+        if (g <= 0) continue;
+        int put = 0;
+        depositStrip(m, g, f1 - dist - 0.1F, f1, -0.5F * kBladeWM, 0.5F * kBladeWM, &put);
+        loadG[m] -= put;
+        loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
+        dropThisFrameG += put;
+      }
+      if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
+      droppedG += dropThisFrameG;
+    }
+    return;
+  }
+  tot = loadTotalG();
+#endif
   if (tot <= 0) return;
   bool lifted = edgeGapM > 0.30F;
   if (!lifted) return;
@@ -447,6 +510,87 @@ void Dozer::drop(float dt) {
   }
   if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   droppedG += dropThisFrameG;
+}
+
+// The heap a lifted blade leaves: a ridge across the blade's middle (60% of
+// its width) with conical ends, every face at a little under the load's
+// repose, holding the load's loose volume; its back toe at the edge. Shape
+// and place are frozen when the drop starts.
+void Dozer::startHeap() {
+  static const float kRepose[3] = {0.53F, 0.70F, 0.78F};
+  float v = 0.0F, sv = 0.0F;
+  for (int m = 0; m < 3; m++) {
+    float vm = static_cast<float>(loadG[m]) / (loadDens[m] * 1000.0F);
+    v += vm;
+    sv += vm * kRepose[m];
+  }
+  if (v < 0.02F) return;  // a few shovels: the strip takes them
+  heapS = 0.85F * sv / v;
+  heapLc = 0.30F * kBladeWM;
+  float lo = 0.0F, hi = 3.0F;
+  for (int i = 0; i < 24; i++) {
+    float h = 0.5F * (lo + hi);
+    float vh = 2.0F * heapLc * h * h / heapS + 1.0471976F * h * h * h / (heapS * heapS);
+    if (vh < v) lo = h; else hi = h;
+  }
+  heapH = hi;
+  heapVol = v;
+  float r = heapH / heapS;
+  Vec4 c = trackPoint(kBladeF + 0.05F + r, 0.0F, 0.0F);
+  heapCx = c.x;
+  heapCz = c.z;
+  heapFx = sinf(yaw);
+  heapFz = cosf(yaw);
+  float ex = (fabsf(heapFx) * r + fabsf(heapFz) * (heapLc + r)) * kU;
+  float ez = (fabsf(heapFz) * r + fabsf(heapFx) * (heapLc + r)) * kU;
+  heapBox[0] = Terrain::cellOf(heapCx - ex) - 1;
+  heapBox[1] = Terrain::cellOf(heapCz - ez) - 1;
+  heapBox[2] = Terrain::cellOf(heapCx + ex) + 1;
+  heapBox[3] = Terrain::cellOf(heapCz + ez) + 1;
+  for (int m = 0; m < 3; m++) {
+    heapG[m] = loadG[m];
+    heapAcc[m] = 0.0F;
+  }
+  heapRow = heapBox[1];
+  heapOn = true;
+}
+
+// A band of the heap's rows per frame: each cell gets its share of every
+// material (rubble, soil, then snow on top); grams a cell refuses carry on.
+void Dozer::heapRows() {
+  const int kRows = 4;
+  int z1 = heapRow + kRows - 1;
+  if (z1 > heapBox[3]) z1 = heapBox[3];
+  const float rx = heapFz, rz = -heapFx;
+  const float inv = 1.0F / kU;
+  for (int iz = heapRow; iz <= z1; iz++) {
+    float wz = Terrain::cellCentre(iz) - heapCz;
+    for (int ix = heapBox[0]; ix <= heapBox[2]; ix++) {
+      float wx = Terrain::cellCentre(ix) - heapCx;
+      float f = (wx * heapFx + wz * heapFz) * inv;
+      float l = fabsf((wx * rx + wz * rz) * inv) - heapLc;
+      if (l < 0.0F) l = 0.0F;
+      float h = heapH - heapS * sqrtf(f * f + l * l);
+      if (h <= 0.0F) continue;
+      float share = h * Terrain::kCellAreaM2 / heapVol;
+      for (int k = 2; k >= 0; k--) {
+        if (heapG[k] <= 0 || loadG[k] <= 0) continue;
+        heapAcc[k] += static_cast<float>(heapG[k]) * share;
+        int g = static_cast<int>(heapAcc[k]);
+        if (g > loadG[k]) g = loadG[k];
+        if (g <= 0) continue;
+        unsigned short dens = static_cast<unsigned short>(loadDens[k] + 0.5F);
+        int put = Terrain::deposit(ix, iz, kSlotMat[k], g, dens);
+        heapAcc[k] -= static_cast<float>(put);
+        loadG[k] -= put;
+        loadM3 -= static_cast<float>(put) / (loadDens[k] * 1000.0F);
+        dropThisFrameG += put;
+      }
+    }
+  }
+  heapRow = z1 + 1;
+  if (heapRow > heapBox[3]) heapOn = false;
+  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
 }
 
 // Each shank tears a 1 m share of the width, deepest at the shank and
@@ -498,8 +642,13 @@ void Dozer::settle() {
   bool active = cutThisFrameG > 0 || spillThisFrameG > 0 || dropThisFrameG > 0 || ripThisFrameG > 0;
   if (active) {
     float xs[4], zs[4];
+#ifndef RACER_DOZER_LEGACY
+    const float hw = 0.5F * kBladeWM + 1.0F;  // the windrow strips reach 0.95 m past the ends
+    const float fr[2] = {kBladeF - 0.9F, kBladeF + 1.2F};
+#else
     const float hw = 0.5F * kBladeWM + 0.7F;
     const float fr[2] = {kBladeF - 0.6F, kBladeF + 1.2F};
+#endif
     for (int i = 0; i < 4; i++) {
       Vec4 p = trackPoint(fr[i & 1], 0.0F, (i >> 1) ? hw : -hw);
       xs[i] = p.x;
@@ -521,8 +670,15 @@ void Dozer::settle() {
     }
     growBox(sBox, &sValid, Terrain::cellOf(x0) - 2, Terrain::cellOf(z0) - 2, Terrain::cellOf(x1) + 2,
             Terrain::cellOf(z1) + 2);
+    growBox(sPass, &sPassValid, Terrain::cellOf(x0) - 2, Terrain::cellOf(z0) - 2, Terrain::cellOf(x1) + 2,
+            Terrain::cellOf(z1) + 2);
     relaxFrames = 900;
   }
+  if (dropThisFrameG > 0 && heapH > 0.0F) {
+    growBox(sBox, &sValid, heapBox[0] - 2, heapBox[1] - 2, heapBox[2] + 2, heapBox[3] + 2);
+    growBox(sPass, &sPassValid, heapBox[0] - 2, heapBox[1] - 2, heapBox[2] + 2, heapBox[3] + 2);
+  }
+  sIdle = active ? 0 : sIdle + 1;
   relaxHeavy = false;
   costCyc[3] = 0;
   unsigned int t0 = cyc();
@@ -543,8 +699,22 @@ void Dozer::settle() {
         if (box[3] > ridgeBox[3]) ridgeBox[3] = box[3];
       }
       ridgeFailed += n;
-      growBox(sBox, &sValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
-      relaxFrames = 900;
+#ifndef RACER_DOZER_LEGACY
+      // dozer-perf: once the blade has been idle for 0.5 s, ridge cracks that
+      // (the track ridges that crack behind the machine as it drives away)
+      // no longer grow or restart the pass-wide slump,
+      // which otherwise ran on every frame for the rest of the drive and kept
+      // the ground meshes rebuilding. While the blade works or has just
+      // stopped, cracks feed the slump as before.
+      const bool feedSlump = sIdle < 30;
+#else
+      const bool feedSlump = true;
+#endif
+      if (feedSlump) {
+        growBox(sBox, &sValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
+        growBox(sPass, &sPassValid, box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3);
+        relaxFrames = 900;
+      }
     }
     ridgeRow = z1 + 1;
   }
@@ -561,6 +731,32 @@ void Dozer::settle() {
     relaxRow = bz1 + 1;
     if (relaxRow > sBox[3]) {
       // A full sweep: next time only where material still moved.
+#ifndef RACER_DOZER_LEGACY
+      if (sAccValid) {
+        if (!active) {
+          sBox[0] = sAcc[0] - 2; sBox[1] = sAcc[1] - 2; sBox[2] = sAcc[2] + 2; sBox[3] = sAcc[3] + 2;
+          if (relaxFrames < 300 && sIdle < 1350) relaxFrames = 300;  // dozer-perf: still moving: keep going (22.5 s cap, was 60 s)
+        }
+        sOnPass = false;
+      } else if (!active) {
+        if (!sOnPass && sPassValid) {
+          // The shrunken box is at rest: check the whole pass once more.
+          for (int i = 0; i < 4; i++) sBox[i] = sPass[i];
+          sOnPass = true;
+          if (relaxFrames < 300 && sIdle < 1350) relaxFrames = 300;  // dozer-perf: 22.5 s cap (was 60 s)
+        } else {
+          sValid = false;
+          sPassValid = false;
+          sOnPass = false;
+          relaxFrames = 0;
+        }
+      }
+      // The next sweep starts at the top of the (new) box. relaxRow sat one
+      // past the old box's end, which after a shrink is often still inside
+      // the new one: that "sweep" was the last row or two, found nothing
+      // moving and ended the slump with most of the pass still unsettled.
+      relaxRow = sBox[1];
+#else
       if (sAccValid) {
         if (!active) {
           sBox[0] = sAcc[0] - 2; sBox[1] = sAcc[1] - 2; sBox[2] = sAcc[2] + 2; sBox[3] = sAcc[3] + 2;
@@ -569,6 +765,7 @@ void Dozer::settle() {
         sValid = false;
         relaxFrames = 0;
       }
+#endif
       sAccValid = false;
     }
     int w = sBox[2] - sBox[0] + 1;
