@@ -37,7 +37,10 @@ inline const HillCase* hillCases(int* n) {
       {"yard", 45.0F, 4.0F, 60.0F, 8.0F, 10.0F, HillClimb, 0},
       {"too_steep", 38.0F, 53.0F, 75.33F, 4.0F, 0.0F, HillSlide, 0},
       {"side_hold", -100.0F, -100.0F, -49.55F, 6.0F, 6.0F, HillHold, 0},
-      {"side_slide", 40.0F, 54.0F, 165.84F, 4.0F, 0.0F, HillSlide, 0},
+      // 43-46 degrees across the contour (along < 0.4). The old 37 degree spot
+      // is under packed-snow track grip (mu 0.78 = 38 degrees), so a dozer that
+      // packs its own path held it, as a real one could.
+      {"side_slide", 94.0F, 31.0F, 80.43F, 4.0F, 0.0F, HillSlide, 0},
       {"crest", 89.79F, 76.19F, 96.08F, 7.0F, 10.0F, HillCross, 0},
       {"dip", -100.0F, -89.0F, 0.0F, 6.0F, 8.0F, HillCross, 0},
       {"fresh_snow", -55.0F, -41.0F, 0.0F, 8.0F, 6.0F, HillClimb, 1},
@@ -159,6 +162,19 @@ inline float hillPlaneClear(float x, float y, float z, float yaw, float pitch, f
   return worst;
 }
 
+// Tire clearance, metres, from the hub to the local snow plane minus the
+// radius (negative = the tire is in the snow). A vertical probe under the
+// hub misreads a tire resting on a slope by R (1/cos - 1).
+inline float hillTireClear(float wx, float wy, float wz, float radius) {
+  const float kU = Terrain::kUnitsPerMetre;
+  const float e = 0.25F * kU;
+  float g = Terrain::heightAt(wx, wz);
+  float gx = (Terrain::heightAt(wx + e, wz) - Terrain::heightAt(wx - e, wz)) / (2.0F * e);
+  float gz = (Terrain::heightAt(wx, wz + e) - Terrain::heightAt(wx, wz - e)) / (2.0F * e);
+  float ny = 1.0F / sqrtf(1.0F + gx * gx + gz * gz);
+  return ((wy - g) * ny - radius) / kU;
+}
+
 inline const char* hillKindName(int kind) {
   if (kind == HillHold) return "HOLD";
   if (kind == HillSlide) return "SLIDE";
@@ -218,7 +234,15 @@ inline void hillRecord(const char* who, float x, float y, float z, float speedMs
     pass = prog > 2.0F && fabsf(lat) < 0.45F && contact;
   } else if (c.kind == HillSlide) {
     bool slid = downM > 0.40F || (prog < 1.2F && speedMs < 0.25F);
-    pass = slid && prog < 2.5F && contact;
+    // Across a side-slope the machine keeps driving along the contour while
+    // it slides; only the climb (fall line along the heading) must not
+    // make headway.
+    bool across = fabsf(s.dhx * sinf(s.yaw0) + s.dhz * cosf(s.yaw0)) < 0.5F;
+    // A machine sliding down a 43-46 degree face at up to 3 m/s changes its
+    // vertical speed every frame; the bounce (jitter) count is meaningless
+    // there. Still not buried and not airborne.
+    bool held = s.penWorst > -0.06F && s.airT < 0.35F;
+    pass = slid && (across ? held : (prog < 2.5F && contact));
   } else {
     pass = prog > 3.0F && contact;
   }

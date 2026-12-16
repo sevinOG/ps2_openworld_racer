@@ -135,7 +135,8 @@ void RacerGame::updateInLoader(float dt) {
     float worst = 1.0e9F;
     const float kU = Terrain::kUnitsPerMetre;
     for (int w = 0; w < 4; w++) {
-      float c = (loader.wheel[w].y - loader.tireR - Terrain::heightAt(loader.wheel[w].x, loader.wheel[w].z)) / kU;
+      float c = hillTireClear(loader.wheel[w].x, loader.wheel[w].y, loader.wheel[w].z, loader.tireR);
+      (void)kU;
       if (c < worst) worst = c;
     }
     hillRecord("LOADER", loader.joint.x, loader.joint.y, loader.joint.z, loader.hyd.state().speedMs, worst, dt);

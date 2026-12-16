@@ -111,7 +111,10 @@ void RacerGame::updateInSkid(float dt) {
 #ifdef RACER_TEST_HILL
   {
     float hx, hz, hyaw;
-    if (hillBegin(dt, &hx, &hz, &hyaw)) skid.place(hx, hz, hyaw * 0.017453292F);
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      skid.place(hx, hz, hyaw * 0.017453292F);
+      skid.armH = 1.00F;  // travel height, as the dozer test raises its blade: a climb is driven, not dug
+    }
   }
   in.trackL = in.trackR = 1.0F;
 #endif

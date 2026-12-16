@@ -113,7 +113,8 @@ void RacerGame::updateInAdt(float dt) {
     float worst = 1.0e9F;
     const float kU = Terrain::kUnitsPerMetre;
     for (int w = 0; w < 4; w++) {
-      float c = (adt.wheel[w].y - adt.tireR - Terrain::heightAt(adt.wheel[w].x, adt.wheel[w].z)) / kU;
+      float c = hillTireClear(adt.wheel[w].x, adt.wheel[w].y, adt.wheel[w].z, adt.tireR);
+      (void)kU;
       if (c < worst) worst = c;
     }
     hillRecord("TRUCK", adt.joint.x, adt.joint.y, adt.joint.z, adt.hyd.state().speedMs, worst, dt);

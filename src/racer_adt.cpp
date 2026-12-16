@@ -104,9 +104,20 @@ void DumpTruck::plant() {
   float bodyH = 0.5F * (h[2] + h[3]);
   float wheelbase = kLc + kLb;
   pitch = atanf((cabH - bodyH) / wheelbase);
-  roll = atanf(((h[1] + h[3]) - (h[0] + h[2])) * 0.5F / (2.0F * kHalfTrack));
-  // Pin height: interpolate along the wheelbase (cab is kLc in front of the pin).
-  bodyY = (cabH * kLb + bodyH * kLc) / wheelbase;
+  // buildPose lowers the right side for positive roll (cR.y = -sin roll),
+  // so roll is left minus right. Right minus left tipped the truck the
+  // wrong way on a side-slope and buried the uphill wheels.
+  roll = atanf(((h[0] + h[2]) - (h[1] + h[3])) * 0.5F / (2.0F * kHalfTrack));
+  // bodyY is the cab axle height (buildPose puts cabAxle at bodyY), not the
+  // pin: the old pin interpolation sat the cab (kLc ahead of the pin) low
+  // and put the wheels through the slope.
+  bodyY = cabH;
+  // A tire resting on a slope has its hub R / cos(slope) above the snow
+  // straight below it, not R.
+  {
+    float ny = slopeNy(pitch, roll);
+    bodyY += tireR * (1.0F / ny - 1.0F);
+  }
   // A 20 degree clamp put the downhill wheels through a 26 degree face.
   // Past about 50 degrees the model is no longer a truck sitting on its
   // tires; short of that, the axles follow the snow and grip decides

@@ -129,7 +129,18 @@ void Grader::seatOnGround(float dt) {
   // rising grade and left it hanging after a crest. A high spot between
   // the axles lifts the whole plane.
   (void)dt;
-  slopeCrestLift(x, z, yaw, 4.0F * kU, 0.5F * kTrackM * kU, wantY, wantP, wantR);
+  // No belly lift: the frame arches high between the axles, only the six
+  // tires touch. A belly probe 2 m ahead floated every wheel over a crest.
+  // The axle plane is a fit; on a curving face a tandem wheel between the
+  // fit points ended under it. Lift the plane so no wheel is.
+  {
+    float tp = tanf(wantP), tr = tanf(wantR);
+    for (int i = 0; i < 6; i++) {
+      float b = (i & 1) ? hg : -hg;
+      float plane = wantY + tp * fw[i] * kU - tr * b * kU;
+      if (h[i] > plane) wantY += h[i] - plane;
+    }
+  }
   baseY = wantY;
   pitch = wantP;
   roll = wantR;
