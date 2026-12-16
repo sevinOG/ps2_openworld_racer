@@ -7,7 +7,9 @@
 // 22050 Hz 16-bit stereo PCM and streams it with audsrv_play_audio().
 // audsrv_play_audio() waits on a semaphore when the IOP ring is full, so each
 // frame only sends what audsrv_available() says fits: the game never blocks
-// on audio. Cost: ~740 stereo frames mixed per 60 Hz frame, a few voices.
+// on audio. Cost: ~370 stereo frames mixed per 60 Hz frame, a few voices;
+// a1-perf: voice-outer mixing with 16.16 fixed-point phase and silent loops
+// skipped took the mix from ~0.84 to ~0.29 ms a frame (dozer away bench).
 #include "racer_audio.hpp"
 
 #include <audsrv.h>
@@ -443,43 +445,74 @@ void trigger(int o, int smp, float vol, float rate) {
   v.on = true;
 }
 
-inline float sampleAt(const Voice& v) {
-  const Sample& s = gSmp[v.smp];
-  int i = static_cast<int>(v.pos);
-  if (i >= s.len) return 0.0F;
-  int j = i + 1;
-  if (j >= s.len) j = s.loop ? 0 : i;
-  const float f = v.pos - static_cast<float>(i);
-  return (static_cast<float>(s.data[i]) * (1.0F - f) + static_cast<float>(s.data[j]) * f) * (1.0F / 32768.0F);
+short gMix[kChunkMax * 2] __attribute__((aligned(64)));
+float gAcc[kChunkMax] __attribute__((aligned(64)));
+
+// Adds one voice into gAcc over the chunk. 16.16 fixed-point phase, voice
+// outer / sample inner, so a silent voice costs nothing per sample (burn/A1
+// perf: the per-sample voice loop with float phase cost ~1 ms a frame).
+// gain0 -> gain1 is the linear volume ramp across the chunk. Returns false
+// when a one-shot ran off its end.
+bool addVoice(Voice& o, int frames, float gain0, float gain1, bool render) {
+  const Sample& s = gSmp[o.smp];
+  const unsigned int lenFx = static_cast<unsigned int>(s.len) << 16;
+  unsigned int p = static_cast<unsigned int>(o.pos * 65536.0F);
+  const unsigned int r = static_cast<unsigned int>(o.rate * 65536.0F + 0.5F);
+  if (!render) {
+    // Silent: only keep the phase moving, as the old mixer did.
+    if (s.loop) {
+      const unsigned long long q = static_cast<unsigned long long>(p) + static_cast<unsigned long long>(r) * frames;
+      o.pos = static_cast<float>(static_cast<unsigned int>(q % lenFx)) * (1.0F / 65536.0F);
+      return true;
+    }
+    const unsigned long long q = static_cast<unsigned long long>(p) + static_cast<unsigned long long>(r) * frames;
+    if (q >= lenFx) return false;
+    o.pos = static_cast<float>(static_cast<unsigned int>(q)) * (1.0F / 65536.0F);
+    return true;
+  }
+  const short* d = s.data;
+  const int last = s.len - 1;
+  const float k = 1.0F / (32768.0F * 32768.0F);
+  float g = gain0 * k;
+  const float gs = (gain1 - gain0) * k / static_cast<float>(frames > 0 ? frames : 1);
+  for (int n = 0; n < frames; n++) {
+    g += gs;
+    const int i = static_cast<int>(p >> 16);
+    const int f = static_cast<int>((p & 0xFFFFu) >> 1);  // 15-bit frac: no int overflow
+    const int j = i < last ? i + 1 : (s.loop ? 0 : i);
+    const int a = d[i];
+    gAcc[n] += static_cast<float>(a * 32768 + (d[j] - a) * f) * g;
+    p += r;
+    if (p >= lenFx) {
+      if (!s.loop) {
+        return false;
+      }
+      p -= lenFx;
+      if (p >= lenFx) p %= lenFx;
+    }
+  }
+  o.pos = static_cast<float>(p) * (1.0F / 65536.0F);
+  return true;
 }
 
-short gMix[kChunkMax * 2] __attribute__((aligned(64)));
-
 void mixChunk(int frames) {
-  // Volume smoothing across the chunk.
-  const float kSmooth = 1.0F - expf(-1.0F / (0.06F * kRate));
-  float step[VLoopCount];
-  for (int v = 0; v < VLoopCount; v++) step[v] = (gLoop[v].target - gLoop[v].vol) / static_cast<float>(frames > 0 ? frames : 1);
-  (void)kSmooth;
+  for (int n = 0; n < frames; n++) gAcc[n] = 0.0F;
+  const float master = static_cast<float>(kMasterVolume) * 0.01F;
+  for (int v = 0; v < VLoopCount; v++) {
+    Voice& o = gLoop[v];
+    const float v0 = o.vol, v1 = o.target;
+    o.vol = v1;  // the old mixer ramped vol to target across every chunk
+    if (!o.on || o.smp < 0) continue;
+    const bool audible = v0 > 0.0005F || v1 > 0.0005F;
+    addVoice(o, frames, v0 * o.gain * master, v1 * o.gain * master, audible);
+  }
+  for (int v = 0; v < OCount; v++) {
+    Voice& o = gOne[v];
+    if (!o.on || o.smp < 0) continue;
+    if (!addVoice(o, frames, o.vol * master, o.vol * master, true)) o.on = false;
+  }
   for (int n = 0; n < frames; n++) {
-    float acc = 0.0F;
-    for (int v = 0; v < VLoopCount; v++) {
-      Voice& o = gLoop[v];
-      o.vol += step[v];
-      if (!o.on || o.smp < 0) continue;
-      if (o.vol > 0.0005F) acc += sampleAt(o) * o.vol * o.gain;
-      o.pos += o.rate;
-      const int len = gSmp[o.smp].len;
-      while (o.pos >= static_cast<float>(len)) o.pos -= static_cast<float>(len);
-    }
-    for (int v = 0; v < OCount; v++) {
-      Voice& o = gOne[v];
-      if (!o.on || o.smp < 0) continue;
-      acc += sampleAt(o) * o.vol;
-      o.pos += o.rate;
-      if (o.pos >= static_cast<float>(gSmp[o.smp].len)) o.on = false;
-    }
-    acc *= static_cast<float>(kMasterVolume) * 0.01F;
+    float acc = gAcc[n];
     // Soft clip.
     if (acc > 1.0F || acc < -1.0F) acc = acc > 0.0F ? 1.0F : -1.0F;
     else acc = 1.5F * acc - 0.5F * acc * acc * acc;
