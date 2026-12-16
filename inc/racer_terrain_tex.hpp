@@ -48,7 +48,7 @@ unsigned vramBytes();
 // function for fine, coarse, outer and edited-detail vertices.
 // Suggested tileUnits: 4.0 (one 128 px tile = 4 world units ~ 3.3 m,
 // ~3.1 cm per texel). Walls: see wallUv.
-constexpr float kTileUnits = 4.0F;
+constexpr float kTileUnits = 3.0F;
 void uv(float worldX, float worldZ, float tileUnits, float* u, float* v);
 
 // Vertical faces (trench walls, pile sides, span walls): project along the

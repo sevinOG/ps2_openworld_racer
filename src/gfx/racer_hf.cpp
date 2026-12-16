@@ -1,6 +1,7 @@
 #include "racer_hf.hpp"
 
 #include <new>
+#include <math.h>
 #include <kernel.h>
 #include <packet2.h>
 #include <packet2_chain.h>
@@ -74,6 +75,9 @@ struct Chain {
   packet2_t* pkt;
   unsigned capQw;
   unsigned built;
+  // V2: tinted copy of the mesh colours (DMA reads it, so it lives with the chain).
+  Tyra::Color* tint;
+  unsigned tintCap;
 };
 
 unsigned progWords(u32* start, u32* end) {
@@ -143,6 +147,92 @@ void uploadProgram() {
   done = 1;
 }
 
+
+// V2 dug-ground tint. Cut floors come in a grey packed-snow colour and steep
+// untouched faces in grey rock; both are recognised from the vertex colour
+// and the geometry (racer_ground is not changed). Grey, darker vertices are
+// pushed toward brown dirt by how dark they are; steep faces go toward
+// grey-brown rock. Snow shadows are lavender (b > r) and stay.
+inline float cl01(float v) { return v < 0.0F ? 0.0F : (v > 1.0F ? 1.0F : v); }
+inline float cl255(float v) { return v < 0.0F ? 0.0F : (v > 255.0F ? 255.0F : v); }
+
+// Snow (blue-ish, b - r >= 8) is the common case and is copied untouched;
+// only neutral grey cut floors and steep faces pay for the blend.
+inline bool isSnowy(const Tyra::Color& c) { return c.b - c.r >= 8.0F; }
+
+void tintOne(Tyra::Color& o, const Tyra::Color& c, float slope2) {
+  o = c;
+  float lum = 0.30F * c.r + 0.59F * c.g + 0.11F * c.b;
+  float neutral = 1.0F - cl01((c.b - c.r - 2.0F) * (1.0F / 6.0F));
+  float snowy = cl01((c.b - c.g + 2.0F) * 0.25F);
+  float dark = cl01((196.0F - lum) * (1.0F / 60.0F));
+  float dirt = dark * neutral * snowy;
+  float rock = cl01((slope2 - 0.8F) * 0.8F) * neutral;
+  if (dirt > 0.0F) {
+    float tr = lum * 0.98F + 14.0F, tg = lum * 0.76F + 4.0F, tb = lum * 0.56F;
+    o.r = c.r + (tr - c.r) * dirt * 0.85F;
+    o.g = c.g + (tg - c.g) * dirt * 0.85F;
+    o.b = c.b + (tb - c.b) * dirt * 0.85F;
+  }
+  if (rock > dirt && rock > 0.0F) {
+    float k = (rock - dirt) * 0.7F;
+    float tr = lum * 0.92F + 10.0F, tg = lum * 0.86F + 8.0F, tb = lum * 0.80F + 6.0F;
+    o.r += (tr - o.r) * k;
+    o.g += (tg - o.g) * k;
+    o.b += (tb - o.b) * k;
+  }
+  o.r = cl255(o.r); o.g = cl255(o.g); o.b = cl255(o.b);
+}
+
+inline float slopeOf(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Vec4& c) {
+  float ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+  float vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+  float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  return (nx * nx + nz * nz) / (ny * ny + 1e-6F);  // tan^2 of the slope
+}
+
+Tyra::Color* tintMesh(Chain* ch, Mesh& m) {
+  unsigned n = m.count;
+  if (!ch->tint || ch->tintCap < n) {
+    delete[] ch->tint;
+    ch->tint = new Tyra::Color[n];
+    ch->tintCap = n;
+  }
+  Tyra::Color* out = ch->tint;
+  const Tyra::Vec4* v = m.verts;
+  if ((m.kind == Grid || m.kind == Flat) && n == kGridN) {
+    for (unsigned j = 0; j < 17; j++)
+      for (unsigned i = 0; i < 17; i++) {
+        const Tyra::Color& c = m.colors[j * 17 + i];
+        if (isSnowy(c)) { out[j * 17 + i] = c; continue; }
+        unsigned il = i ? i - 1 : i, ir = i < 16 ? i + 1 : i;
+        unsigned jd = j ? j - 1 : j, ju = j < 16 ? j + 1 : j;
+        float dx = (v[j * 17 + ir].y - v[j * 17 + il].y) / static_cast<float>(ir - il);
+        float dz = (v[ju * 17 + i].y - v[jd * 17 + i].y) / static_cast<float>(ju - jd);
+        tintOne(out[j * 17 + i], c, dx * dx + dz * dz);
+      }
+  } else {
+    unsigned stride = m.kind == Quads4 ? 4u : 6u;
+    for (unsigned q = 0; q + stride <= n; q += stride) {
+      bool any = false;
+      for (unsigned k = 0; k < stride; k++) any |= !isSnowy(m.colors[q + k]);
+      if (!any) {
+        for (unsigned k = 0; k < stride; k++) out[q + k] = m.colors[q + k];
+        continue;
+      }
+      float s = slopeOf(v[q], v[q + 1], v[q + 2]);
+      if (stride == 6) {
+        float s2 = slopeOf(v[q], v[q + 2], v[q + 5]);
+        if (s2 > s) s = s2;
+      }
+      for (unsigned k = 0; k < stride; k++) tintOne(out[q + k], m.colors[q + k], s);
+    }
+    for (unsigned k = n - n % stride; k < n; k++) out[k] = m.colors[k];
+  }
+  Gfx::syncRange(out, n * sizeof(Tyra::Color));
+  return out;
+}
+
 unsigned qwordBudget(Kind kind, unsigned reserve) {
   unsigned pkg = kind == Quads4 ? 128u : (kind == Quads6 ? 120u : reserve);
   if (pkg == 0) pkg = 1;
@@ -153,7 +243,7 @@ unsigned qwordBudget(Kind kind, unsigned reserve) {
   return qw;
 }
 
-void fillGrid(packet2_t* packet, Mesh& m) {
+void fillGrid(packet2_t* packet, Mesh& m, Tyra::Color* cols) {
   if (m.count != kGridN) trap("grid count", m.count, kGridN);
   if (!m.mask) trap("grid mask", 0, 1);
   // Flush before the unpacks so a previous chain's program is done
@@ -162,17 +252,17 @@ void fillGrid(packet2_t* packet, Mesh& m) {
   addHeader(packet, static_cast<unsigned>(m.kind), kGridN);
   refUnpack(packet, kMask, const_cast<unsigned int*>(m.mask), 64);
   refUnpack(packet, kPos, m.verts, kGridN);
-  refUnpack(packet, kPos + kGridN, m.colors, kGridN);
+  refUnpack(packet, kPos + kGridN, cols, kGridN);
   addMscal(packet);
 }
 
-void fillQuads(packet2_t* packet, Mesh& m) {
+void fillQuads(packet2_t* packet, Mesh& m, Tyra::Color* qcols) {
   unsigned stride = m.kind == Quads4 ? 4u : 6u;
   unsigned pkg = m.kind == Quads4 ? 128u : 120u;
   if (stride == 0 || (m.count % stride) != 0) trap("quad count", m.count, stride);
   unsigned done = 0;
   auto* verts = reinterpret_cast<unsigned char*>(m.verts);
-  auto* colors = reinterpret_cast<unsigned char*>(m.colors);
+  auto* colors = reinterpret_cast<unsigned char*>(qcols);
   while (done < m.count) {
     unsigned n = pkg;
     if (done + n > m.count) n = m.count - done;
@@ -185,9 +275,9 @@ void fillQuads(packet2_t* packet, Mesh& m) {
   }
 }
 
-void fillChain(packet2_t* packet, Mesh& m) {
-  if (m.kind == Grid || m.kind == Flat) fillGrid(packet, m);
-  else fillQuads(packet, m);
+void fillChain(packet2_t* packet, Mesh& m, Tyra::Color* cols) {
+  if (m.kind == Grid || m.kind == Flat) fillGrid(packet, m, cols);
+  else fillQuads(packet, m, cols);
   packet2_chain_ret(packet, 0, 0);
   packet2_vif_nop(packet, 0);
   packet2_vif_nop(packet, 0);
@@ -214,6 +304,8 @@ int updateChain(Mesh& m) {
     c->pkt = nullptr;
     c->capQw = 0;
     c->built = 0;
+    c->tint = nullptr;
+    c->tintCap = 0;
     *m.chain = c;
   }
   if (!c->pkt || c->capQw < cap) {
@@ -224,7 +316,7 @@ int updateChain(Mesh& m) {
   } else {
     packet2_reset(c->pkt, false);
   }
-  fillChain(c->pkt, m);
+  fillChain(c->pkt, m, tintMesh(c, m));
   c->built = m.count;
   unsigned used = packet2_get_qw_count(c->pkt);
   if (used > c->capQw) trap("overflow", used, c->capQw);
@@ -239,15 +331,6 @@ void addPrimTex(packet2_t* packet, u32 addr, u32 hi) {
   packet2_add_u32(packet, 0x8000);      // nloop 0, EOP
   packet2_add_u32(packet, hi);          // PRE, PRIM|TME, nreg 3
   packet2_add_u32(packet, 0x512);       // ST, RGBAQ, XYZ2
-  packet2_add_u32(packet, 0);
-  packet2_utils_vu_close_unpack(packet);
-}
-
-void addPrim(packet2_t* packet, u32 addr, u32 hi) {
-  packet2_utils_vu_open_unpack(packet, addr, false);
-  packet2_add_u32(packet, 0x8000);      // nloop 0, EOP
-  packet2_add_u32(packet, hi);          // PRE, PRIM, nreg
-  packet2_add_u32(packet, 0x51);        // RGBAQ, XYZ2
   packet2_add_u32(packet, 0);
   packet2_utils_vu_close_unpack(packet);
 }
@@ -281,8 +364,10 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
     addPrimTex(frame, kPrimStrip, 0x300E4000);
     addPrimTex(frame, kPrimFan, 0x300EC000);
   } else {
-    addPrim(frame, kPrimStrip, 0x20064000);
-    addPrim(frame, kPrimFan, 0x2006C000);
+    // Untextured (RACER_V2_NOTEX or no texture): VU1 still emits ST, so
+    // keep NREG 3 (ST RGBAQ XYZ2) and clear only PRIM.TME.
+    addPrimTex(frame, kPrimStrip, 0x30064000);
+    addPrimTex(frame, kPrimFan, 0x3006C000);
   }
 
   // V2: UV scale (1/tile, 0, 1/tile, 0) at qword 7.
@@ -355,7 +440,9 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
 // for PATH3 to finish.
 void bindTexture() {
   gTexOn = false;
-#ifndef RACER_V2_NOTEX
+#ifdef RACER_V2_NOTEX
+  return;  // A/B build: same VU1 path and ST output, PRIM.TME off.
+#endif
   Tyra::RendererCoreTextureBuffers b = TerrainTex::groundBuffers();
   if (b.id == 0 || !b.core || !b.clut) return;
   static packet2_t* pkt = nullptr;
@@ -385,7 +472,6 @@ void bindTexture() {
   dma_channel_send_packet2(pkt, DMA_CHANNEL_GIF, true);
   dma_channel_wait(DMA_CHANNEL_GIF, 0);
   gTexOn = true;
-#endif
 }
 
 int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {

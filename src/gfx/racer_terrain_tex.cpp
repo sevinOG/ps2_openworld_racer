@@ -78,7 +78,7 @@ void init() {
     unswizzle(tmp);
     for (int i = 0; i < 256; i++)
       for (int k = 0; k < 3; k++) {
-        float v = 128.0F + (tmp[i * 4 + k] * 128.0F / kMean[Snow][k] - 128.0F) * 2.5F;
+        float v = 128.0F + (tmp[i * 4 + k] * 128.0F / kMean[Snow][k] - 128.0F) * 3.0F;
         tmp[i * 4 + k] = static_cast<unsigned char>(v > 255.0F ? 255.0F : v + 0.5F);
       }
     unswizzle(tmp);

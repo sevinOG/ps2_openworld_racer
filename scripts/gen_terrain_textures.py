@@ -82,17 +82,21 @@ def snow(n=128):
     rng = np.random.default_rng(101)
     big = fbm(n, 3, 3, rng)            # soft drifts
     mid = fbm(n, 8, 3, rng)            # clumps
-    # Wind ripples (sastrugi): warped sine bands, periodic.
     y, x = np.mgrid[0:n, 0:n] / n
     warp = fbm(n, 4, 3, rng) - 0.5
-    rip = 0.5 + 0.5 * np.sin(2 * np.pi * (6 * y + 2 * x + 1.6 * warp))
-    rip = rip ** 1.5
+    warp2 = fbm(n, 6, 2, rng) - 0.5
+    # Wind ripples (sastrugi): two crossing warped bands, crisp crests.
+    rip = 0.5 + 0.5 * np.sin(2 * np.pi * (7 * y + 2 * x + 1.8 * warp))
+    rip2 = 0.5 + 0.5 * np.sin(2 * np.pi * (3 * y - 5 * x + 1.2 * warp2))
+    rip = 0.7 * rip ** 1.3 + 0.3 * rip2
     grain = fbm(n, 32, 1, rng)
-    lum = 0.50 + 0.16 * (big - 0.5) + 0.14 * (mid - 0.5) + 0.12 * (rip - 0.5) + 0.10 * (grain - 0.5)
-    # Sparkle: a few bright crystal glints.
-    spark = rng.random((n, n)) > 0.992
-    lum = np.where(spark, lum + 0.35, lum)
-    rgb = tint(lum, (226, 222, 236), (178, 176, 212), (250, 249, 255))
+    fine = rng.random((n, n))
+    lum = (0.50 + 0.14 * (big - 0.5) + 0.12 * (mid - 0.5) + 0.34 * (rip - 0.5)
+           + 0.16 * (grain - 0.5) + 0.06 * (fine - 0.5))
+    # Sparkle: small bright crystal glints with a faint darker rim.
+    spark = rng.random((n, n)) > 0.985
+    lum = np.where(spark, lum + 0.45, lum)
+    rgb = tint(lum, (226, 222, 236), (150, 150, 200), (252, 252, 255))
     return rescale_mean(rgb, (226, 220, 236))
 
 
