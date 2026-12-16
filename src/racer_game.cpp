@@ -289,7 +289,7 @@ void RacerGame::init() {
     new (gGroundMem) GroundRenderer();
     gGroundBuilt = 1;
   }
-  engine->renderer.setClearScreenColor(Color(206.0F, 186.0F, 222.0F));
+  engine->renderer.setClearScreenColor(Color(176.0F, 174.0F, 202.0F));  // V1: snow tone, so sub-pixel terrain cracks read as snow, not lavender
   engine->renderer.core.renderer3D.setFov(62.0F);
   // usePipeline() uploads VU1 programs on the first frame. Without this
   // the static pipeline's DMA path is uninitialized and the GS never

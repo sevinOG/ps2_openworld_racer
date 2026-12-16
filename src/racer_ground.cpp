@@ -66,7 +66,13 @@ inline unsigned hash2(int x, int z) {
   return h;
 }
 inline float clamp255(float v) { return v > 255.0F ? 255.0F : (v < 0.0F ? 0.0F : v); }
-Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {
+// V1: grain in -0.5..0.5 from a world grid point. Ring, outer and edit
+// corners use it at chunk corners (amplitude kGrainCoarse); fine patches
+// add a second, finer octave that fades out toward coarse-facing edges.
+inline float grainAt(int gx, int gz) { return static_cast<float>(hash2(gx, gz) & 255) * (1.0F / 255.0F) - 0.5F; }
+constexpr float kGrainCoarse = 0.07F;
+constexpr float kGrainFine = 0.045F;
+Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, bool natural) {
   float nx = -dhdx, nz = -dhdz;
   float inv = 1.0F / sqrtf(nx * nx + 1.0F + nz * nz);
   // Sun normalize(-0.45, 0.80, 0.40), as in racer_solid.
@@ -82,16 +88,21 @@ Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz
       b += (136.0F - b) * t;
     }
   }
-  float grain = (static_cast<float>(hash2(gx, gz) & 255) * (1.0F / 255.0F) - 0.5F) * 0.07F;
   float sun = 0.62F + 0.40F * d + grain;
   float cool = (1.0F - d) * 0.22F;
   return Color(clamp255(r * sun * (1.0F - cool)), clamp255(g * sun * (1.0F - cool * 0.55F)),
                clamp255(b * sun * (1.0F + cool * 0.20F)), 128.0F);
 }
-Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz) {
+Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {
+  return litColorG(r, g, b, dhdx, dhdz, grainAt(gx, gz) * kGrainCoarse, natural);
+}
+Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain) {
   Color base = matColor(c, 1.0F);
   bool natural = c.n == 0 || (c.s[c.n - 1].mat == Terrain::MatSnow && (c.s[c.n - 1].flags & 3) == 0);
-  return litColor(base.r, base.g, base.b, dhdx, dhdz, gx, gz, natural);
+  return litColorG(base.r, base.g, base.b, dhdx, dhdz, grain, natural);
+}
+Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz) {
+  return matColorLitG(c, dhdx, dhdz, grainAt(gx, gz) * kGrainCoarse);
 }
 #endif
 
@@ -99,11 +110,38 @@ Color lerpColor(const Color& a, const Color& b, float t) {
   return Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 128.0F);
 }
 
+// V1: a value on a quad drawn as triangles p00-p10-p11 (u >= v) and
+// p00-p11-p01, i.e. exactly what the GS interpolates across a ring quad.
+inline float splitLerp(float a00, float a10, float a01, float a11, float u, float v) {
+  return u >= v ? a00 + u * (a10 - a00) + v * (a11 - a10) : a00 + v * (a01 - a00) + u * (a11 - a01);
+}
+inline Color splitColor(const Color& c00, const Color& c10, const Color& c01, const Color& c11, float u, float v) {
+  return Color(splitLerp(c00.r, c10.r, c01.r, c11.r, u, v), splitLerp(c00.g, c10.g, c01.g, c11.g, u, v),
+               splitLerp(c00.b, c10.b, c01.b, c11.b, u, v), 128.0F);
+}
+// Fine-patch geomorph band (fine quads) next to a coarse-facing edge.
+constexpr int kMorphBand = 4;
+// Ring-to-outer geomorph: ring corners this many chunks from the focus
+// start blending toward the outer LOD surface, fully on it at kRing.
+constexpr int kOuterMorph0 = 11;
+
 inline unsigned int cyc() {
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
 }
+// V1 test timers (cycles this frame): 0 refresh, 1 select, 2 mesh+band+fine draw,
+// 3 morph band, 4 ring writes, 5 outer, 6 pack, 7 edit mesh, 8 near.
+unsigned int gV1T[9];
+#ifdef RACER_V1_TIMERS
+#define V1T(k, expr) do { unsigned int v1t0_ = cyc(); expr; gV1T[k] += cyc() - v1t0_; } while (0)
+#define V1MARK() cyc()
+#define V1ADD(k, t0) (gV1T[k] += cyc() - (t0))
+#else
+#define V1T(k, expr) do { expr; } while (0)
+#define V1MARK() 0u
+#define V1ADD(k, t0) ((void)(t0))
+#endif
 inline int floorDiv2(int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); }
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -211,6 +249,7 @@ EditChunk editChunks[kEditChunkSlots];
 int editChunkN = 0;
 bool editChunksReady = false;
 bool editSetChanged = false;  // a chunk became edited or stopped being edited
+bool editSetOuter = false;    // V1: ...and it is near or in the outer LOD
 int editChunksDrawn = 0;
 // Grid vertices of the edited-chunk mesh, kept per chunk so a rebuild
 // (focus moved, a patch came or went) recomputes only chunks whose inputs
@@ -549,9 +588,18 @@ void GroundRenderer::refreshEditedCorners() {
   changedAll = false;
   int cxs[64], czs[64];
   int n = Terrain::storedChunks(cxs, czs, 64);
+  // V1/P1: resample at most one changed coarse chunk every 2 frames (slump
+  // keeps bumping versions). A chunk whose fine patch just left is done at
+  // once, so its edits never vanish for a frame.
+  // Round robin from a rotating start, so a chunk that keeps changing
+  // (slump next to the machine) cannot starve the others: every changed
+  // coarse chunk is resampled within a few frames. One every 2 frames.
+  int throttleLeft = (frame & 1) == 0 ? 1 : 0;
+  const int rr = n > 0 ? static_cast<int>(frame % static_cast<unsigned>(n)) : 0;
   SeenChunk next[kSeenChunks];
   int nextN = 0;
-  for (int q = 0; q < n; q++) {
+  for (int qq = 0; qq < n; qq++) {
+    const int q = (qq + rr) % n;
     unsigned int v = Terrain::chunkVersion(cxs[q], czs[q]);
     bool changed = true;
     for (int k = 0; k < seenN; k++) {
@@ -588,6 +636,31 @@ void GroundRenderer::refreshEditedCorners() {
       }
       nextN++;
     }
+    if (changed && !defer) {
+      bool justLeft = false;
+      for (int f = 0; f < kFineSlots; f++) {
+        if (fine[f].valid && fine[f].cx == cxs[q] && fine[f].cz == czs[q] && fine[f].used + 8 >= frame) {
+          justLeft = true;
+          break;
+        }
+      }
+      if (!justLeft && findEditChunk(cxs[q], czs[q])) {
+        if (throttleLeft > 0) {
+          throttleLeft--;
+        } else {
+          defer = true;  // keep the old version: still reads as changed
+          if (nextN > 0 && next[nextN - 1].cx == cxs[q] && next[nextN - 1].cz == czs[q]) {
+            next[nextN - 1].ver = v + 1;
+            for (int k = 0; k < seenN; k++) {
+              if (seenChunks[k].cx == cxs[q] && seenChunks[k].cz == czs[q]) {
+                next[nextN - 1].ver = seenChunks[k].ver;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
     if (!changed || defer) continue;
     refreshEditChunk(cxs[q], czs[q]);
     // Corners from chunk corner -1 to +2: the apron reaches neighbours.
@@ -599,6 +672,19 @@ void GroundRenderer::refreshEditedCorners() {
   }
   for (int k = 0; k < nextN; k++) seenChunks[k] = next[k];
   seenN = nextN;
+}
+
+// V1: an edit-set change inside the ring (e.g. tracks left behind as the
+// machine drives off) only needs a ring repack; the outer LOD skips the
+// whole inner area, so it is rebuilt only for chunks near or past its edge.
+void GroundRenderer::noteEditSetOuter(int cx, int cz) {
+  if (editFcx == 0x7fffffff) {
+    editSetOuter = true;
+    return;
+  }
+  int dx = cx - editFcx, dz = cz - editFcz;
+  const int lim = kRing - 3;
+  if (dx < -lim || dx > lim || dz < -lim || dz > lim) editSetOuter = true;
 }
 
 // Resample edited chunk (cx, cz) from its live columns (chunk stored).
@@ -623,13 +709,17 @@ void GroundRenderer::refreshEditChunk(int cx, int cz) {
     if (old) {
       dropEditChunk(cx, cz);
       editSetChanged = true;
+      noteEditSetOuter(cx, cz);
       noteInv(cx, cz);
     }
     return;
   }
   EditChunk* e = old ? old : putEditChunk(cx, cz);
   if (!e) return;
-  if (!old) editSetChanged = true;
+  if (!old) {
+    editSetChanged = true;
+    noteEditSetOuter(cx, cz);
+  }
   for (int j = 1; j < kGrid; j++) {
     for (int i = 1; i < kGrid; i++) {
       e->h[j - 1][i - 1] = sm[j][i].h;
@@ -892,6 +982,19 @@ void GroundRenderer::emitEditChunk(int cx, int cz, int lod) {
 
 // Rebuild the edited-chunk mesh: edited chunks drawn coarse in the ring,
 // and the outer quads that hold an edited chunk.
+bool GroundRenderer::editNearOuter(int fcx, int fcz) const {
+  if (editChunkN == 0) return false;
+  if (fcx == 0x7fffffff) return true;
+  const int lim = kRing - 3;
+  for (int s = 0; s < kEditChunkSlots; s++) {
+    const EditChunk& e = editChunks[s];
+    if (e.cx == 0x7fffffff) continue;
+    int dx = e.cx - fcx, dz = e.cz - fcz;
+    if (dx < -lim || dx > lim || dz < -lim || dz > lim) return true;
+  }
+  return false;
+}
+
 void GroundRenderer::buildEditDetail(int fcx, int fcz) {
   editFcx = fcx;
   editFcz = fcz;
@@ -1090,12 +1193,12 @@ void GroundRenderer::fillTops(FineSlot* s, int x0, int z0, int x1, int z1) {
 
 // box: local cells (x0, z0, x1, z1) whose tops changed. full: rebuild every
 // corner, colour and quad (tops only inside box).
-void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
+void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full, bool tops) {
   const int lo = -kApron, hi = 31 + kApron;
   int bx0 = clampi(box[0], lo, hi), bz0 = clampi(box[1], lo, hi);
   int bx1 = clampi(box[2], lo, hi), bz1 = clampi(box[3], lo, hi);
   unsigned int t0 = cyc();
-  if (bx0 <= bx1 && bz0 <= bz1) fillTops(s, bx0, bz0, bx1, bz1);
+  if (tops && bx0 <= bx1 && bz0 <= bz1) fillTops(s, bx0, bz0, bx1, bz1);
   unsigned int t1 = cyc();
   phase[0] += t1 - t0;
 
@@ -1114,11 +1217,75 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
   ringCorner(s->cx, s->cz + 1, &r01, &c01);
   ringCorner(s->cx + 1, s->cz + 1, &r11, &c11);
   const float inv = 1.0F / static_cast<float>(kFineQuads);
+  // V1 geomorph: inside kMorphBand quads of an edge that faces an unedited
+  // coarse quad, heights and colours blend toward that coarse quad's
+  // surface, so the LOD change has no step, crease or colour line. Edited
+  // patches, and edges facing edited chunks, keep the e688ef5 behaviour.
+  // The weight is the Chebyshev distance (in fine quads) to the nearest
+  // unedited coarse chunk among the 8 neighbours (mask bits 1-8 edges,
+  // 16-128 diagonals), so two fine patches agree along a shared edge.
+  const bool patchEdited = findEditChunk(s->cx, s->cz) != nullptr;
+  bool cN[3][3];  // [dz+1][dx+1]: unedited coarse neighbour
+  bool fE[4];     // edge neighbour is an edited fine patch: L R T B
+  {
+    static const int bits[3][3] = {{16, 4, 32}, {1, 0, 2}, {64, 8, 128}};
+    for (int dz = -1; dz <= 1; dz++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        int b = bits[dz + 1][dx + 1];
+        cN[dz + 1][dx + 1] = b && !patchEdited && !(s->mask & b) && !findEditChunk(s->cx + dx, s->cz + dz);
+      }
+    }
+    fE[0] = (s->mask & 1) && findEditChunk(s->cx - 1, s->cz);
+    fE[1] = (s->mask & 2) && findEditChunk(s->cx + 1, s->cz);
+    fE[2] = (s->mask & 4) && findEditChunk(s->cx, s->cz - 1);
+    fE[3] = (s->mask & 8) && findEditChunk(s->cx, s->cz + 1);
+  }
+  bool anyMorph = false;
+  for (int a = 0; a < 3; a++)
+    for (int b = 0; b < 3; b++) anyMorph = anyMorph || cN[a][b];
+  auto bandW = [&](int i, int j) -> float {
+    const int di0 = i, di1 = kFineQuads - i, dj0 = j, dj1 = kFineQuads - j;
+    int dmin = kMorphBand;
+    auto take = [&](bool on, int d) { if (on && d < dmin) dmin = d; };
+    take(cN[1][0], di0);
+    take(cN[1][2], di1);
+    take(cN[0][1], dj0);
+    take(cN[2][1], dj1);
+    take(cN[0][0], di0 > dj0 ? di0 : dj0);
+    take(cN[0][2], di1 > dj0 ? di1 : dj0);
+    take(cN[2][0], di0 > dj1 ? di0 : dj1);
+    take(cN[2][2], di1 > dj1 ? di1 : dj1);
+    float w;
+    if (dmin <= 0) w = 0.0F;
+    else if (dmin >= kMorphBand) w = 1.0F;
+    else {
+      w = static_cast<float>(dmin) * (1.0F / static_cast<float>(kMorphBand));
+      w = w * w * (3.0F - 2.0F * w);
+    }
+    // An edited fine neighbour is never morphed: ramp back to 1 at its edge.
+    int e = kMorphBand;
+    if (fE[0] && di0 < e) e = di0;
+    if (fE[1] && di1 < e) e = di1;
+    if (fE[2] && dj0 < e) e = dj0;
+    if (fE[3] && dj1 < e) e = dj1;
+    if (e < kMorphBand) {
+      float r = 1.0F - static_cast<float>(e < 0 ? 0 : e) * (1.0F / static_cast<float>(kMorphBand));
+      if (r > w) w = r;
+    }
+    return w;
+  };
   for (int j = hj0; j <= hj1; j++) {
     for (int i = hi0; i <= hi1; i++) {
       int tx = 2 * i - 1 + kApron, tz = 2 * j - 1 + kApron;
       float h = 0.25F * (s->top[tz][tx] + s->top[tz][tx + 1] + s->top[tz + 1][tx] +
                          s->top[tz + 1][tx + 1]);
+      if (anyMorph) {
+        float w = bandW(i, j);
+        if (w < 1.0F) {
+          float hp = splitLerp(r00, r10, r01, r11, i * inv, j * inv);
+          h = hp + (h - hp) * w;
+        }
+      }
       // Seam snap: an edge facing a coarse quad lies on that quad's edge.
       // Facing an edited coarse chunk drawn from its grid, the edge follows
       // that chunk's edited edge profile instead of the straight edge.
@@ -1149,6 +1316,12 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
   const float d = Terrain::kCell * kFineStep;
   Terrain::Column none;
   none.n = 0;
+#ifndef RACER_TERRAIN_WIRE
+  const float g00 = grainAt(s->cx * 16, s->cz * 16) * kGrainCoarse;
+  const float g10 = grainAt((s->cx + 1) * 16, s->cz * 16) * kGrainCoarse;
+  const float g01 = grainAt(s->cx * 16, (s->cz + 1) * 16) * kGrainCoarse;
+  const float g11 = grainAt((s->cx + 1) * 16, (s->cz + 1) * 16) * kGrainCoarse;
+#endif
   for (int j = cj0; j <= cj1; j++) {
     for (int i = ci0; i <= ci1; i++) {
       Color col;
@@ -1170,7 +1343,15 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full) {
         int lx = i * kFineStep < 32 ? i * kFineStep : 31;
         int lz = j * kFineStep < 32 ? j * kFineStep : 31;
 #ifndef RACER_TERRAIN_WIRE
-        col = matColorLit(cols ? cols[lz * 32 + lx] : none, dx, dz, s->cx * 16 + i, s->cz * 16 + j);
+        // V1: world-anchored grain. The coarse octave is the ring corners'
+        // grain interpolated across the chunk (what the coarse ring shows);
+        // the fine octave fades out toward coarse-facing edges.
+        float u = i * inv, v = j * inv;
+        float w = anyMorph ? bandW(i, j) : 1.0F;
+        float grain = splitLerp(g00, g10, g01, g11, u, v) +
+                      w * kGrainFine * grainAt(s->cx * 16 + i, s->cz * 16 + j + 7919);
+        col = matColorLitG(cols ? cols[lz * 32 + lx] : none, dx, dz, grain);
+        if (w < 1.0F) col = lerpColor(splitColor(c00, c10, c01, c11, u, v), col, w);
 #else
         col = matColor(cols ? cols[lz * 32 + lx] : none, shadeOf(dx, dz));
 #endif
@@ -1535,7 +1716,21 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // buffer the DMAC is still reading. An idle channel returns immediately.
   tyra_prof_wait_vif1();
 #endif
+#ifdef RACER_V1_TIMERS
+  {
+    unsigned int sum = 0;
+    for (int k = 0; k < 9; k++) sum += gV1T[k];
+    if (sum > 294912u * 3u / 2u) {
+      const float ms = 1.0F / 294912.0F;
+      printf("V1T f=%u sum=%.2f ref=%.2f sel=%.2f mesh=%.2f morph=%.2f ring=%.2f outer=%.2f pack=%.2f edit=%.2f near=%.2f col=%.2f\n",
+             frame, sum * ms, gV1T[0] * ms, gV1T[1] * ms, gV1T[2] * ms, gV1T[3] * ms, gV1T[4] * ms, gV1T[5] * ms,
+             gV1T[6] * ms, gV1T[7] * ms, gV1T[8] * ms, phase[2] * ms);
+    }
+  }
+#endif
+  for (int k = 0; k < 9; k++) gV1T[k] = 0;
   frame++;
+  morphEpoch++;
   gDetailDropped = 0;
   tris = 0;
   culled = 0;
@@ -1547,7 +1742,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   for (int i = 0; i < 5; i++) phase[i] = 0;
   int fcx = static_cast<int>(floorf(focusX / kChunkSize));
   int fcz = static_cast<int>(floorf(focusZ / kChunkSize));
-  refreshEditedCorners();
+  unsigned int v1sel0 = V1MARK();
+  V1T(0, refreshEditedCorners());
 
   // 1. Pick the fine chunks: stored, within reach, nearest first. Chunks that
   //    already have a patch keep it; at most one new patch is built a frame
@@ -1631,6 +1827,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       Terrain::takeChunkDirty(s->cx, s->cz, scratch);  // the build covers it
       // Edges facing coarse while building; fixed up when it joins.
       s->mask = 0;
+      s->bandPending = 0;
       buildSlice(s);
       continue;
     }
@@ -1641,11 +1838,18 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     sel++;
   }
 
+  V1ADD(1, v1sel0);
+  unsigned int v1mesh0 = V1MARK();
   // 2. Mesh (full, seam change, or just the dirty box) and draw.
   for (int k = 0; k < sel; k++) {
     FineSlot* s = selS[k];
     int mask = 0;
     for (int o = 0; o < sel; o++) {
+      // V1: diagonal neighbours too (geomorph corner weights).
+      if (selZ[o] == s->cz - 1 && selX[o] == s->cx - 1) mask |= 16;
+      if (selZ[o] == s->cz - 1 && selX[o] == s->cx + 1) mask |= 32;
+      if (selZ[o] == s->cz + 1 && selX[o] == s->cx - 1) mask |= 64;
+      if (selZ[o] == s->cz + 1 && selX[o] == s->cx + 1) mask |= 128;
       if (selZ[o] == s->cz && selX[o] == s->cx - 1) mask |= 1;
       if (selZ[o] == s->cz && selX[o] == s->cx + 1) mask |= 2;
       if (selX[o] == s->cx && selZ[o] == s->cz - 1) mask |= 4;
@@ -1662,12 +1866,43 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       s->mask = mask;
       if (dirty) updateSlot(s, box, false);
       const int lo = -kApron, hi = 31 + kApron;
-      if (changed & 1) { int b[4] = {lo, lo, 1, hi}; updateSlot(s, b, false); }
-      if (changed & 2) { int b[4] = {30, lo, hi, hi}; updateSlot(s, b, false); }
-      if (changed & 4) { int b[4] = {lo, lo, hi, 1}; updateSlot(s, b, false); }
-      if (changed & 8) { int b[4] = {lo, 30, hi, hi}; updateSlot(s, b, false); }
+      // The seam edge (and the corner vertex for a diagonal) re-snaps now,
+      // so no crack opens; tops are unchanged by a mask change. V1: the
+      // rest of the geomorph band is refreshed below within a budget.
+      if (changed & 1) { int b[4] = {lo, lo, 1, hi}; updateSlot(s, b, false, false); }
+      if (changed & 2) { int b[4] = {30, lo, hi, hi}; updateSlot(s, b, false, false); }
+      if (changed & 4) { int b[4] = {lo, lo, hi, 1}; updateSlot(s, b, false, false); }
+      if (changed & 8) { int b[4] = {lo, 30, hi, hi}; updateSlot(s, b, false, false); }
+      if (changed & 16) { int b[4] = {lo, lo, 1, 1}; updateSlot(s, b, false, false); }
+      if (changed & 32) { int b[4] = {30, lo, hi, 1}; updateSlot(s, b, false, false); }
+      if (changed & 64) { int b[4] = {lo, 30, 1, hi}; updateSlot(s, b, false, false); }
+      if (changed & 128) { int b[4] = {30, 30, hi, hi}; updateSlot(s, b, false, false); }
+      s->bandPending |= changed & 0xff;
     }
   }
+  // V1: geomorph band refresh, at most kBandBudget boxes a frame.
+  {
+    constexpr int kBandBudget = 1;
+    const int lo = -kApron, hi = 31 + kApron, bandC = 2 * kMorphBand + 1;
+    int left = kBandBudget;
+    for (int k = 0; k < sel && left > 0; k++) {
+      FineSlot* s = selS[k];
+      while (s->bandPending && left > 0) {
+        int bit = s->bandPending & -s->bandPending;
+        s->bandPending &= ~bit;
+        int b[4] = {lo, lo, hi, hi};
+        if (bit == 1 || bit == 16 || bit == 64) b[2] = bandC;
+        if (bit == 2 || bit == 32 || bit == 128) b[0] = 31 - bandC;
+        if (bit == 4 || bit == 16 || bit == 32) b[3] = bandC;
+        if (bit == 8 || bit == 64 || bit == 128) b[1] = 31 - bandC;
+        updateSlot(s, b, false, false);
+        left--;
+      }
+    }
+  }
+  // V1: patches whose edges get crack skirts (buildNearCoarse).
+  skirtSelN = sel;
+  for (int k = 0; k < sel; k++) skirtSel[k] = selS[k];
   // Span detail: rebuild stale patches oldest first, within the budget
   // (at least one a frame). A big slump touches several patches' detail
   // every frame; this keeps it to ~2 ms and lets the rest lag a frame or two.
@@ -1745,6 +1980,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   }
 
   finePatches = sel;
+  V1ADD(2, v1mesh0);
   // Edited corners changed: rewrite the live coarse ring quads that use
   // them, and rebuild the outer LOD (its corners are even ring corners).
   if (changedN > 0 || changedAll) {
@@ -1761,7 +1997,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       }
     }
 #ifndef RACER_NO_OUTER_LOD
-    outerPending = true;
+    outerLag = true;  // V1/P1: edited heights only; rebuilt later, coalesced
 #endif
   }
   // 3. Coarse ring, minus the fine chunks. The ring lives in a toroidal
@@ -1781,7 +2017,52 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     }
     ringFcx = fcx;
     ringFcz = fcz;
+    // V1: the ring-to-outer geomorph depends on the focus; the live quads
+    // in that band are rewritten a few a frame (below), not all at once.
+    // Next frame (not with this frame's outer rebuild), and only once the
+    // focus is 2 chunks from the one the morph used.
+    {
+      int mdx = fcx - morphFx, mdz = fcz - morphFz;
+      if (morphFx == 0x7fffffff || mdx > 1 || mdx < -1 || mdz > 1 || mdz < -1) morphCursor = -3;
+    }
+  } else if (morphCursor == -3) {
+    morphCursor = -2;
+  } else if (morphCursor == -2) {
+    morphCursor = 0;
   }
+  unsigned int v1m0 = V1MARK();
+  if (morphCursor >= 0) {
+    const int ofx = morphFx, ofz = morphFz;
+    morphFx = fcx;
+    morphFz = fcz;
+    morphEpoch++;
+    // All band quads in one frame (a split rewrite would leave corners
+    // shared by quads morphed for different focuses: cracks). One cache
+    // writeback for the whole ring instead of one per quad.
+    int left = 1 << 30;
+    ringBatchSync = true;
+    const int total = kRingSlots * kRingSlots;
+    while (morphCursor < total && left > 0) {
+      int i = morphCursor % kRingSlots, j = morphCursor / kRingSlots;
+      morphCursor++;
+      if (ringQMode[j][i] != 1) continue;
+      int dx = ringQX[j][i] - fcx, dz = ringQZ[j][i] - fcz;
+      int a = dx < 0 ? -dx : dx + 1, b = dz < 0 ? -dz : dz + 1;
+      int ox = ringQX[j][i] - ofx, oz = ringQZ[j][i] - ofz;
+      int a2 = ox < 0 ? -ox : ox + 1, b2 = oz < 0 ? -oz : oz + 1;
+      if ((a > b ? a : b) <= kOuterMorph0 && (a2 > b2 ? a2 : b2) <= kOuterMorph0) continue;
+      if (!ringCached(ringQX[j][i], ringQZ[j][i]) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i]) ||
+          !ringCached(ringQX[j][i], ringQZ[j][i] + 1) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i] + 1)) continue;
+      writeRingQuad(i, j, ringQX[j][i], ringQZ[j][i], true);
+      left--;
+    }
+    ringBatchSync = false;
+    Gfx::syncRange(ringTriV, static_cast<unsigned>(total * 6) * sizeof(Vec4));
+    Gfx::syncRange(ringTriC, static_cast<unsigned>(total * 6) * sizeof(Color));
+    if (morphCursor >= total) morphCursor = -1;
+  }
+  V1ADD(3, v1m0);
+  unsigned int v1r0 = V1MARK();
   int budget = kRingBudget;
   for (int j = 0; j < n2; j++) {
     for (int i = 0; i < n2; i++) {
@@ -1819,37 +2100,62 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
       writeRingQuad(si, sj, cx, cz, true);
     }
   }
+  V1ADD(4, v1r0);
   const int base = kRingSlots * kRingSlots * 6;
   editFcx = fcx;
   editFcz = fcz;
 #ifndef RACER_NO_OUTER_LOD
-  if (fcx != outerFx || fcz != outerFz || outerPending) buildOuter(fcx, fcz);
+  {
+    // V1: a one-chunk focus step rebuilds the outer LOD the next frame, not
+    // in the frame that writes the new ring row (the outer overlaps the ring
+    // by a chunk, so a one-frame lag leaves no gap). Bigger jumps and edit-
+    // set changes stay immediate.
+    int odx = fcx - outerFx, odz = fcz - outerFz;
+    bool step = (odx != 0 || odz != 0) && odx >= -1 && odx <= 1 && odz >= -1 && odz <= 1;
+    if (step && !outerPending && outerDeferFrame == 0) outerDeferFrame = frame + 1;
+    bool due = outerPending || (!step && (odx != 0 || odz != 0)) || (step && outerDeferFrame != 0 && frame >= outerDeferFrame);
+    if (due) {
+      V1T(5, buildOuter(fcx, fcz));
+      outerDeferFrame = 0;
+    }
+  }
 #endif
   // Ring quads rewritten this frame (a fine patch came or went) must
   // rebuild the edited-chunk mesh in the same frame, or an edited chunk
   // whose fine patch just left is drawn by neither for a frame.
   const bool ringChangedBefore = ringPackDirty;
-  packRing(fcx, fcz);
+#ifndef RACER_NO_OUTER_LOD
+  // V1/P1: a lagged outer rebuild runs at most every 8 frames and never in
+  // a frame that repacks the ring or rebuilt the outer already.
+  if (outerLag && !ringPackDirty && outerFx == fcx && outerFz == fcz && frame - outerBuiltFrame >= 8) {
+    V1T(5, buildOuter(fcx, fcz));
+  }
+#endif
+  V1T(6, packRing(fcx, fcz));
   if (editSetChanged) {
     // A chunk started or stopped being drawn from its grid: repack the
     // ring and rebuild the outer LOD so the flat quads are left out.
     ringPackDirty = true;
-    outerPending = true;
+    if (editSetOuter) outerPending = true;
     editSetChanged = false;
+    editSetOuter = false;
   }
 #ifndef RACER_NO_OUTER_LOD
-  if (outerPending) buildOuter(fcx, fcz);
+  if (outerPending) V1T(5, buildOuter(fcx, fcz));
 #endif
   bool ringRepacked = ringPackDirty || ringChangedBefore;
-  if (ringPackDirty) packRing(fcx, fcz);
+  if (ringPackDirty) V1T(6, packRing(fcx, fcz));
   // Rebuild the edited-chunk mesh only when its inputs changed: grid data,
   // ring corners, focus, or how an edited chunk or its neighbours are drawn
   // (a ring repack alone is usually an unedited quad).
   (void)ringRepacked;
   const unsigned sig = editDrawSig(fcx, fcz);
-  if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || fcx != editBuiltFx ||
-      fcz != editBuiltFz) {
-    buildEditDetail(fcx, fcz);
+  // V1: a focus step alone only matters for edited chunks near the ring
+  // edge or in the outer LOD (the draw signature covers the rest).
+  bool focusMatters = (fcx != editBuiltFx || fcz != editBuiltFz) &&
+                      (editNearOuter(fcx, fcz) || editNearOuter(editBuiltFx, editBuiltFz));
+  if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || focusMatters) {
+    V1T(7, buildEditDetail(fcx, fcz));
     editBuiltSig = sig;
   }
 #ifdef RACER_TYRA_DRAW
@@ -2031,7 +2337,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
                   eyePos.z != chainEye.z || eyeLook.x != chainLook.x ||
                   eyeLook.y != chainLook.y || eyeLook.z != chainLook.z;
   if (ringChainDirty || eyeMoved) {
-    nearCount = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]);
+    V1T(8, nearCount = buildNearCoarse(&ringTriV[base + outerN], &ringTriC[base + outerN]));
     ringChainDirty = true;
     chainEye = eyePos;
     chainLook = eyeLook;
@@ -2203,8 +2509,11 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
     const float e = 2.0F * kChunkSize;
     float x = static_cast<float>(ox) * e, z = static_cast<float>(oz) * e;
     float hc = Terrain::generator(x, z);
-    float dx = (Terrain::generator(x + e, z) - hc) / e;
-    float dz = (Terrain::generator(x, z + e) - hc) / e;
+    // V1: same normal as ringCorner (central difference over one chunk),
+    // so the shared even corners light identically in both LODs.
+    const float d = kChunkSize;
+    float dx = (Terrain::generator(x + d, z) - Terrain::generator(x - d, z)) / (2.0F * d);
+    float dz = (Terrain::generator(x, z + d) - Terrain::generator(x, z - d)) / (2.0F * d);
     float sh = shadeOf(dx, dz);
     outerH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE
@@ -2368,6 +2677,8 @@ void GroundRenderer::buildOuter(int fcx, int fcz) {
   outerFx = fcx;
   outerFz = fcz;
   outerPending = false;
+  outerLag = false;
+  outerBuiltFrame = frame;
   int budget = kOuterBudget;
   int n = 0;
   Vec4* v = &ringTriV[kRingSlots * kRingSlots * 6];
@@ -2519,6 +2830,7 @@ int GroundRenderer::buildNearCoarse(Vec4* nearV, Color* nearC) {
       }
     }
   }
+  n += buildSkirts(nearV + n, nearC + n, kNearVertsMax - n);
   if (n > 0) {
     Gfx::syncRange(nearV, static_cast<unsigned>(n) * sizeof(Vec4));
     Gfx::syncRange(nearC, static_cast<unsigned>(n) * sizeof(Color));
@@ -2538,6 +2850,100 @@ char GroundRenderer::debugChunk(int cx, int cz) const {
   int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
   if (ringQMode[sj][si] == 1 && ringQX[sj][si] == cx && ringQZ[sj][si] == cz) return 'C';
   return '.';
+}
+
+// V1: ring corners near the ring's edge blend toward the outer LOD
+// surface (2x2-chunk quads split p00-p10-p11 / p00-p11-p01), reaching it
+// at the ring edge, so the switch to the outer LOD has no pop or poke-
+// through. Even corners are outer corners already. Corners of edited
+// chunks are left alone: the edit grids snap to the unmorphed corners.
+void GroundRenderer::morphCorner(int cx, int cz, float* h, Color* c) {
+#ifndef RACER_NO_OUTER_LOD
+  if (!(cx & 1) && !(cz & 1)) return;
+  // A corner is shared by 4 quads: memoise the morphed value for this frame
+  // (same morph focus, same ring corners within a frame).
+  const int mi = cx & (kRingCache - 1), mj = cz & (kRingCache - 1);
+  if (morphMemoF[mj][mi] == morphEpoch && morphMemoX[mj][mi] == cx && morphMemoZ[mj][mi] == cz) {
+    *h = morphMemoH[mj][mi];
+    *c = morphMemoC[mj][mi];
+    return;
+  }
+  morphMemoF[mj][mi] = morphEpoch;
+  morphMemoX[mj][mi] = cx;
+  morphMemoZ[mj][mi] = cz;
+  morphMemoH[mj][mi] = *h;
+  morphMemoC[mj][mi] = *c;
+  if (morphFx == 0x7fffffff) return;
+  int rx = cx - morphFx, rz = cz - morphFz;
+  int a = rx < 0 ? -rx : rx, b = rz < 0 ? -rz : rz;
+  int m = a > b ? a : b;
+  if (m <= kOuterMorph0) return;
+  float t = static_cast<float>(m - kOuterMorph0) / static_cast<float>(kRing - kOuterMorph0);
+  if (t > 1.0F) t = 1.0F;
+  if (editChunkN > 0) {
+    for (int dz = -1; dz <= 0; dz++)
+      for (int dx = -1; dx <= 0; dx++)
+        if (findEditChunk(cx + dx, cz + dz)) return;
+  }
+  int ex = cx & ~1, ez = cz & ~1;
+  if (editCornerN > 0) {
+    if (findEditCorner(ex, ez) || findEditCorner(ex + 2, ez) || findEditCorner(ex, ez + 2) ||
+        findEditCorner(ex + 2, ez + 2))
+      return;
+  }
+  float e00, e10, e01, e11;
+  Color k00, k10, k01, k11;
+  ringCorner(ex, ez, &e00, &k00);
+  ringCorner(ex + 2, ez, &e10, &k10);
+  ringCorner(ex, ez + 2, &e01, &k01);
+  ringCorner(ex + 2, ez + 2, &e11, &k11);
+  float u = (cx & 1) ? 0.5F : 0.0F, v = (cz & 1) ? 0.5F : 0.0F;
+  float ht = splitLerp(e00, e10, e01, e11, u, v);
+  *h += (ht - *h) * t;
+  *c = lerpColor(*c, splitColor(k00, k10, k01, k11, u, v), t);
+  morphMemoH[mj][mi] = *h;
+  morphMemoC[mj][mi] = *c;
+#else
+  (void)cx; (void)cz; (void)h; (void)c;
+#endif
+}
+
+// V1: crack skirts. Each fine-patch edge that faces a coarse quad gets a
+// thin double-sided wall hanging under it, so a T-junction pixel crack
+// shows ground colour instead of the clear colour. The edge is sampled at
+// every 4th fine corner (on the straight coarse edge, or on the edited
+// edge profile's 5 grid points).
+int GroundRenderer::buildSkirts(Vec4* v, Color* c, int cap) {
+  int n = 0;
+  constexpr float kDrop = 0.6F;
+  const float d = Terrain::kCell * kFineStep;
+  for (int k = 0; k < skirtSelN; k++) {
+    const FineSlot* s = skirtSel[k];
+    if (!s || !s->valid || s->used != frame) continue;
+    float bx = static_cast<float>(s->cx) * kChunkSize;
+    float bz = static_cast<float>(s->cz) * kChunkSize;
+    for (int e = 0; e < 4; e++) {
+      if (s->mask & (1 << e)) continue;
+      for (int seg = 0; seg < 4; seg++) {
+        if (n + 12 > cap) return n;
+        int t0 = seg * 4, t1 = t0 + 4;
+        int i0, j0, i1, j1;
+        if (e == 0) { i0 = 0; i1 = 0; j0 = t0; j1 = t1; }
+        else if (e == 1) { i0 = kFineQuads; i1 = kFineQuads; j0 = t0; j1 = t1; }
+        else if (e == 2) { j0 = 0; j1 = 0; i0 = t0; i1 = t1; }
+        else { j0 = kFineQuads; j1 = kFineQuads; i0 = t0; i1 = t1; }
+        Vec4 a(bx + i0 * d, s->h[j0 + 1][i0 + 1], bz + j0 * d);
+        Vec4 b(bx + i1 * d, s->h[j1 + 1][i1 + 1], bz + j1 * d);
+        Vec4 a2(a.x, a.y - kDrop, a.z), b2(b.x, b.y - kDrop, b.z);
+        Color ca = s->col[j0][i0], cb = s->col[j1][i1];
+        v[n] = a; c[n++] = ca;  v[n] = b; c[n++] = cb;  v[n] = b2; c[n++] = cb;
+        v[n] = a; c[n++] = ca;  v[n] = b2; c[n++] = cb; v[n] = a2; c[n++] = ca;
+        v[n] = a; c[n++] = ca;  v[n] = b2; c[n++] = cb; v[n] = b; c[n++] = cb;
+        v[n] = a; c[n++] = ca;  v[n] = a2; c[n++] = ca; v[n] = b2; c[n++] = cb;
+      }
+    }
+  }
+  return n;
 }
 
 void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
@@ -2565,6 +2971,10 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringCorner(cx + 1, cz, &h10, &a10);
   ringCorner(cx, cz + 1, &h01, &a01);
   ringCorner(cx + 1, cz + 1, &h11, &a11);
+  morphCorner(cx, cz, &h00, &a00);
+  morphCorner(cx + 1, cz, &h10, &a10);
+  morphCorner(cx, cz + 1, &h01, &a01);
+  morphCorner(cx + 1, cz + 1, &h11, &a11);
   Vec4 p00(xa, h00, za), p10(xa + kChunkSize, h10, za);
   Vec4 p01(xa, h01, za + kChunkSize), p11(xa + kChunkSize, h11, za + kChunkSize);
   ringTriV[k] = p00; ringTriC[k++] = a00;
@@ -2573,8 +2983,10 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringTriV[k] = p00; ringTriC[k++] = a00;
   ringTriV[k] = p11; ringTriC[k++] = a11;
   ringTriV[k] = p01; ringTriC[k++] = a01;
-  Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
-  Gfx::syncRange(&ringTriC[k0], 6 * sizeof(Color));
+  if (!ringBatchSync) {
+    Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
+    Gfx::syncRange(&ringTriC[k0], 6 * sizeof(Color));
+  }
   ringChainDirty = true;
 }
 

@@ -94,7 +94,8 @@ class GroundRenderer {
   struct FineSlot {
     int cx, cz;
     unsigned int used;  // frame stamp, for LRU
-    int mask;           // neighbours drawn fine: 1 -x, 2 +x, 4 -z, 8 +z
+    int mask;           // neighbours drawn fine: 1 -x, 2 +x, 4 -z, 8 +z (V1: 16..128 diagonals)
+    int bandPending = 0;  // V1: geomorph band boxes still to refresh (mask bits)
     bool valid;
     int buildRow;       // next slice to build, -1 when complete
     float top[kTops][kTops];          // cells -3..34
@@ -174,7 +175,7 @@ private:
   void editEdgeAt(int cx, int cz, int edge, float t, float* h, Tyra::Color* c);
   bool ringCached(int cx, int cz) const;
   void writeRingQuad(int si, int sj, int cx, int cz, bool live);
-  void updateSlot(FineSlot* s, const int* box, bool full);
+  void updateSlot(FineSlot* s, const int* box, bool full, bool tops = true);
   void buildSlice(FineSlot* s);
   bool wantDetail(FineSlot* s, int qi, int qj);
   bool acquireDetail(FineSlot* s);
@@ -231,7 +232,28 @@ private:
   int finePatches = 0;
   // Ring quads, then the near coarse quads cut up (buildNearCoarse): one
   // draw call, since every call waits on the VU1.
-  static constexpr int kNearVertsMax = 5 * 5 * 6 * 6 * 6;
+  // V1: plus crack skirts (4 edges x 4 segments x 12 verts per patch).
+  static constexpr int kSkirtVertsMax = kFineSlots * 4 * 4 * 12;
+  static constexpr int kNearVertsMax = 5 * 5 * 6 * 6 * 6 + kSkirtVertsMax;
+  int buildSkirts(Tyra::Vec4* v, Tyra::Color* c, int cap);
+  void morphCorner(int cx, int cz, float* h, Tyra::Color* c);
+  int morphCursor = -1;  // V1: band rewrite pending (ring slot index)
+  bool ringBatchSync = false;
+  void noteEditSetOuter(int cx, int cz);
+  bool editNearOuter(int fcx, int fcz) const;
+  unsigned int morphEpoch = 1;  // V1: morph memo validity (per frame and morph focus)
+  unsigned int morphMemoF[kRingCache][kRingCache] = {};
+  int morphMemoX[kRingCache][kRingCache] = {};
+  int morphMemoZ[kRingCache][kRingCache] = {};
+  float morphMemoH[kRingCache][kRingCache] = {};
+  Tyra::Color morphMemoC[kRingCache][kRingCache];
+  unsigned int outerDeferFrame = 0;  // V1: deferred outer rebuild after a focus step
+  unsigned int v1ColMark = 0, v1ColLast = 0;  // V1 test timer: colour phase per frame
+  int morphFx = 0x7fffffff, morphFz = 0x7fffffff;  // V1: focus the ring morph uses
+  bool outerLag = false;            // V1/P1: outer rebuild wanted, may lag
+  unsigned int outerBuiltFrame = 0;  // V1: writeRingQuad skips its per-quad writeback
+  int skirtSelN = 0;
+  const FineSlot* skirtSel[kFineSlots] = {};
   // LOD past the ring (55 units): quads of 2x2 chunks (7.8 units) out to
   // kOuter of them each way (~110 units), generator heights.
   static constexpr int kOuter = 14;
