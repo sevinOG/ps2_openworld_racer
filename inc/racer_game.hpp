@@ -85,6 +85,11 @@ struct MountedPart {
   bool welded;
 };
 
+class RacerGame;
+namespace Audio {
+void update(const RacerGame& g, float dt);
+}  // namespace Audio
+
 class RacerGame : public Tyra::Game {
  public:
   explicit RacerGame(Tyra::Engine* engine);
@@ -94,6 +99,7 @@ class RacerGame : public Tyra::Game {
   void loop() override;
 
  private:
+  friend void Audio::update(const RacerGame& g, float dt);  // burn/A1 audio reads state
   static const int kCubeCount = 7;
   static const int kInvCap = 8;
   static const int kSocketCount = 8;
