@@ -27,3 +27,7 @@ bin/*.irx
 Thumbs.db
 *.swp
 .vscode/
+
+# Test screenshots and emulator logs stay out of the tree
+shots/
+*.emulog.txt
