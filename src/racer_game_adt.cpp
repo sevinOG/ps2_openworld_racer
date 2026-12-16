@@ -97,15 +97,29 @@ void RacerGame::updateInAdt(float dt) {
   in.hoist = analog(r.v);  // forward lowers the body, back hoists it
 #endif
 #ifdef RACER_TEST_HILL
-  in.drive = 1.0F;
   {
-    char hs[96];
-    snprintf(hs, sizeof(hs), "trac=%.1fkN p=%.0fbar disp=%.2f%s", adt.hyd.state().tractionN * 1e-3F,
-             adt.hyd.state().driveP * 1e-5F, adt.hyd.state().motorDisp, adt.hyd.state().wheelSpin ? " SPIN" : "");
-    hillLog("TRUCK", adt.joint.x, adt.joint.y, adt.joint.z, adt.pitch, adt.hyd.state().speedMs, hs, dt);
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      float tire = adt.tireR > 0.05F ? adt.tireR : 0.40F;
+      adt.place(hx, hz, hyaw * 0.017453292F, tire);
+      adt.hyd.setOilC(40.0F);
+    }
   }
+  in.drive = 1.0F;
 #endif
   adt.update(dt, in);
+#ifdef RACER_TEST_HILL
+  {
+    float worst = 1.0e9F;
+    const float kU = Terrain::kUnitsPerMetre;
+    for (int w = 0; w < 4; w++) {
+      float c = hillTireClear(adt.wheel[w].x, adt.wheel[w].y, adt.wheel[w].z, adt.tireR);
+      (void)kU;
+      if (c < worst) worst = c;
+    }
+    hillRecord("TRUCK", adt.joint.x, adt.joint.y, adt.joint.z, adt.hyd.state().speedMs, worst, dt);
+  }
+#endif
 }
 
 void RacerGame::updateAdtCamera(float dt) {

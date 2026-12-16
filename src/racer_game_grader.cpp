@@ -93,11 +93,37 @@ void RacerGame::updateInGrader(float dt) {
   if (engine->pad.getClicked().L3) challengeKey(grader.x, grader.z, grader.yaw);
 #endif
 #ifdef RACER_TEST_HILL
+  {
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) {
+      grader.place(hx, hz, hyaw * 0.017453292F);
+      grader.bladeH = Grader::kBladeMaxM;
+    }
+  }
   in.drive = 1.0F;
-  hillLog("GRADER", grader.x, grader.baseY, grader.z, grader.pitch, grader.v,
-          grader.stalled ? "STALL" : (grader.slipping ? "SLIP" : "-"), dt);
 #endif
   grader.update(dt, in);
+#ifdef RACER_TEST_HILL
+  {
+    // Clearance at the six tire contacts (the axle plane is at contact
+    // height). The old probe was a 4 m half-length box whose front corners
+    // sat 1.4 m ahead of the front axle, out over the slope.
+    const float kU = Terrain::kUnitsPerMetre;
+    const float fw[6] = {Grader::kFrontF, Grader::kFrontF, -2.8F, -2.8F, -4.0F, -4.0F};
+    const float hg = 0.5F * Grader::kTrackM;
+    float sy = sinf(grader.yaw), cy = cosf(grader.yaw);
+    float worst = 1.0e9F;
+    for (int i = 0; i < 6; i++) {
+      float b = (i & 1) ? hg : -hg;
+      float px = grader.x + (sy * fw[i] + cy * b) * kU;
+      float pz = grader.z + (cy * fw[i] - sy * b) * kU;
+      float plane = grader.baseY + tanf(grader.pitch) * fw[i] * kU - tanf(grader.roll) * b * kU;
+      float c = (plane - Terrain::heightAt(px, pz)) / kU;
+      if (c < worst) worst = c;
+    }
+    hillRecord("GRADER", grader.x, grader.baseY, grader.z, grader.v, worst, dt);
+  }
+#endif
   if (grader.relaxHeavy) ground.holdDetail();
 #ifdef RACER_LOADER_TEST
   for (int i = 0; i < 4; i++) {

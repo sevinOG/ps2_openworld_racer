@@ -78,6 +78,7 @@ class SkidSteer {
   float trackV[2] = {0.0F, 0.0F};
   float groundV = 0.0F;
   float slideV = 0.0F;  // sliding down the fall line (m/s, + forward): steeper than the grip holds
+  float slideLat = 0.0F;  // hill-sweep: fall-line slide to the right (m/s)
   float yawRate = 0.0F;
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;

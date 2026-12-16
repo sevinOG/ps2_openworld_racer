@@ -5,6 +5,9 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#ifdef RACER_TEST_HILL
+#include "racer_hilltest.hpp"
+#endif
 #include "racer_rigs.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
@@ -104,7 +107,21 @@ void RacerGame::updateInExcav(float dt) {
 #ifdef RACER_TEST_SELFCLIP
   if (scOn) in = scEx;
 #endif
+#ifdef RACER_TEST_HILL
+  {
+    float hx, hz, hyaw;
+    if (hillBegin(dt, &hx, &hz, &hyaw)) excav.place(hx, hz, hyaw * 0.017453292F);
+  }
+  in.trackL = in.trackR = 1.0F;
+#endif
   excav.update(dt, in);
+#ifdef RACER_TEST_HILL
+  hillRecord("EXCAV", excav.x, excav.baseY, excav.z, excav.groundV,
+             hillPlaneClear(excav.x, excav.baseY, excav.z, excav.yaw, excav.pitch, excav.roll,
+                            0.5F * Excavator::kContactM * Terrain::kUnitsPerMetre,
+                            0.5F * Excavator::kGaugeM * Terrain::kUnitsPerMetre),
+             dt);
+#endif
   if (excav.relaxHeavy) ground.holdDetail();
 #ifdef RACER_LOADER_TEST
   for (int i = 0; i < 4; i++) {

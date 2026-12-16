@@ -56,10 +56,12 @@ class WheelLoader {
 
   // State (public for drawing and tests).
   float tireR = 0.40F;
+  float rWs[4] = {0.0F, 0.0F, 0.0F, 0.0F};  // hill-sweep: smoothed R / cos(slope) per tire
   float rx = 0.0F, rz = 0.0F;  // rear axle centre (ground plane)
   float yawR = 0.0F;
   float artic = 0.0F;          // front yaw = yawR + artic
   float speed = 0.0F;          // units/s along the rear frame
+  float slideLat = 0.0F;       // side-slope slide, m/s to the right
   float swash = 0.0F;          // hydrostatic pump stroke, -1..1
   float vMaxPerSwash = 0.0F;   // units/s at full stroke, from the ute tables
   float lift = -0.35F;         // arm angle (rad) from front-frame forward

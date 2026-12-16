@@ -3,6 +3,7 @@
 
 #include <math.h>
 
+#include "racer_slope.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
 
@@ -97,6 +98,7 @@ void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
   yawR = yaw;
   artic = 0.0F;
   speed = 0.0F;
+  slideLat = 0.0F;
   swash = 0.0F;
   lipPrevValid = false;
   // Top speed per unit of pump stroke, from the ute's drive tables.
@@ -240,7 +242,10 @@ Vec4 WheelLoader::centreOfMass() const {
 // about the centre of mass.
 void WheelLoader::stepBody(float dt) {
   constexpr float kTireK = 350000.0F;   // N/m per tire
-  constexpr float kTireC = 12000.0F;    // N s/m per tire
+  // 3.5 t on four 350 kN/m tires: critical damping per tire is about
+  // 2 sqrt(k m/4) = 35 kN s/m. 12 kN s/m (zeta 0.34) rang on every slope
+  // change and threw the loader 15-22 cm off a face; 28 kN s/m is zeta 0.8.
+  constexpr float kTireC = 28000.0F;    // N s/m per tire
   constexpr float kAxleStop = 0.17F;    // rear axle oscillation, rad
   constexpr int kSub = 4;
   constexpr float kBottom = 0.12F;      // m of tire deflection at most
@@ -267,9 +272,24 @@ void WheelLoader::stepBody(float dt) {
     }
     contactHeld = true;
   }
+  // rW: the hub height above the snow, straight up, at which the tire just
+  // touches the slope under it (R / cos slope). Using R on a slope buried
+  // the downhill side of every tire.
+  float rW[4];
   for (int w = 0; w < 4; w++) {
-    gH[w] = contactHeld ? Terrain::heightAt(contactX[w], contactZ[w])
-                        : Terrain::heightAt(wheel[w].x, wheel[w].z);
+    float px = contactHeld ? contactX[w] : wheel[w].x;
+    float pz = contactHeld ? contactZ[w] : wheel[w].z;
+    gH[w] = Terrain::heightAt(px, pz);
+    // Over a tire's width (0.6 m) and low-passed: the gradient of the
+    // triangle mesh steps at every edge, and a stepping R / cos kicked the
+    // spring every frame.
+    const float e = 0.6F * kU;
+    float gx = (Terrain::heightAt(px + e, pz) - Terrain::heightAt(px - e, pz)) / (2.0F * e);
+    float gz = (Terrain::heightAt(px, pz + e) - Terrain::heightAt(px, pz - e)) / (2.0F * e);
+    float want = tireR * sqrtf(1.0F + gx * gx + gz * gz);
+    if (rWs[w] < tireR) rWs[w] = want;
+    rWs[w] += 0.25F * (want - rWs[w]);
+    rW[w] = rWs[w];
   }
   // A jump in the ground under the tires (chunks evicted and regenerated,
   // a test rebuilding the ground) is not a bump to bounce off: re-seat the
@@ -277,11 +297,11 @@ void WheelLoader::stepBody(float dt) {
   {
     float worst = 0.0F;
     for (int w = 0; w < 4; w++) {
-      float pn = fabsf(gH[w] + tireR - wheel[w].y) / kU;
+      float pn = fabsf(gH[w] + rW[w] - wheel[w].y) / kU;
       if (pn > worst) worst = pn;
     }
     if (worst > 0.25F) {
-      bodyY += 0.25F * ((gH[0] + gH[1] + gH[2] + gH[3]) + 4.0F * tireR -
+      bodyY += 0.25F * ((gH[0] + gH[1] + gH[2] + gH[3]) + (rW[0] + rW[1] + rW[2] + rW[3]) -
                         (wheel[0].y + wheel[1].y + wheel[2].y + wheel[3].y));
       bodyVy = pitchRate = rollRate = 0.0F;
       buildPose(0.0F);
@@ -301,7 +321,7 @@ void WheelLoader::stepBody(float dt) {
     Vec4 cg = centreOfMass();
     float pen[4], vw[4], a[4], b[4];
     for (int w = 0; w < 4; w++) {
-      pen[w] = (gH[w] + tireR - wheel[w].y) / kU;
+      pen[w] = (gH[w] + rW[w] - wheel[w].y) / kU;
       Vec4 d = sub(wheel[w], cg);
       a[w] = dot3(d, ffFlat) / kU;
       b[w] = dot3(d, rfFlat) / kU;
@@ -361,8 +381,39 @@ void WheelLoader::stepBody(float dt) {
     bodyY += cgY0 + bodyVy * h * kU - cg1.y;
     buildPose(0.0F);
   }
+  // A tire spring can push the body up only as fast as the snow under it
+  // rises (plus a little rebound); more is the contact solve overshooting
+  // at the fixed tick, and it launched the loader off every slope change.
+  {
+    float pG = atan2f(0.5F * (gH[2] + gH[3] - gH[0] - gH[1]), kLr + kLf);
+    float vUp = fabsf(speed) / kU * fabsf(sinf(pG)) + 0.25F;
+    if (bodyVy > vUp) bodyVy = vUp;
+    pitchRate = clampf(pitchRate, -1.2F, 1.2F);
+    rollRate = clampf(rollRate, -1.2F, 1.2F);
+  }
   axleRoll = -asinf(clampf(diffLast / htM, -1.0F, 1.0F));
   buildPose(axleRoll);
+  // The springs carry a rut. They do not throw the loader off a crest or
+  // let a tire disappear into a dip: past a short squash, put the tire
+  // back on the snow and drop any speed that was digging it in or launching it.
+  {
+    float maxPen = -1.0e9F;
+    for (int w = 0; w < 4; w++) {
+      float pen = (gH[w] + rW[w] - wheel[w].y) / kU;
+      if (pen > maxPen) maxPen = pen;
+    }
+    if (maxPen > 0.10F) {
+      bodyY += (maxPen - 0.09F) * kU;
+      if (bodyVy < 0.0F) bodyVy = 0.0F;
+      buildPose(axleRoll);
+    } else if (maxPen < -0.08F) {
+      bodyY += (maxPen + 0.03F) * kU;
+      if (bodyVy > 0.0F) bodyVy = 0.0F;
+      pitchRate *= 0.25F;
+      rollRate *= 0.25F;
+      buildPose(axleRoll);
+    }
+  }
 }
 
 void WheelLoader::settleBody() {
@@ -816,9 +867,22 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
     // automatic park brake does), so it does not creep through the loop's
     // leakage on a slope.
     if (fabsf(swash) < 0.01F && fabsf(hyd.state().speedMs) < 0.3F) hi.resistN += 30000.0F;
-    hi.gradeN = -massKg * kG * rF.y;  // uphill slows, downhill pushes
-    // Four driven winter tires on snow: about 29 degrees of climb.
-    hi.tractionMaxN = 0.62F * massKg * kG * sqrtf(clampf(1.0F - rF.y * rF.y, 0.0F, 1.0F));
+    // Grade from the snow under the tires, not from the bouncing body.
+    // A crest that pitches the chassis nose-up must not keep braking the
+    // machine after the ground has flattened, and a side-slope has to
+    // take its share of the normal load.
+    float gh[4];
+    for (int w = 0; w < 4; w++) gh[w] = Terrain::heightAt(wheel[w].x, wheel[w].z);
+    float pitchG = atan2f(0.5F * (gh[2] + gh[3] - gh[0] - gh[1]), kLr + kLf);
+    float rollG = atan2f(0.5F * (gh[0] + gh[2] - gh[1] - gh[3]), 2.0F * kHalfTrack);
+    float ny = slopeNy(pitchG, rollG);
+    hi.gradeN = -massKg * kG * sinf(pitchG);
+    hi.tractionMaxN = 0.62F * massKg * kG * ny;
+    // The drive loop already slides the machine along its heading. This
+    // only spends the grip the heading did not use, sideways.
+    float slideIgnore = 0.0F;
+    slopeSlideTick(dt, massKg, hi.tractionMaxN, massKg * kG * sinf(pitchG), massKg * kG * sinf(rollG), 4.0F,
+                   slideIgnore, slideLat);
     hi.capLeakCdA = dmg.liftCapLeakCdA();
     hi.liftRestLo = bucketGrounded;
     hyd.step(dt, hi);
@@ -829,8 +893,8 @@ void WheelLoader::update(float dt, const LoaderInput& in) {
   // frame yaws so the front axle can follow the bent pin.
   float denom = kLr + kLf * cosf(artic);
   yawR += speed * sinf(artic) / denom * dt;
-  rx += sinf(yawR) * speed * dt;
-  rz += cosf(yawR) * speed * dt;
+  rx += sinf(yawR) * speed * dt + cosf(yawR) * slideLat * kUnitsPerM * dt;
+  rz += cosf(yawR) * speed * dt - sinf(yawR) * slideLat * kUnitsPerM * dt;
   wheelSpin += speed / tireR * dt;
 
   const float lift0 = lift, tilt0 = tilt;
