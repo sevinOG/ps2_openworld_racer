@@ -70,10 +70,12 @@ unsigned gCyc = 0;
 unsigned gWorst = 0;
 unsigned gBuild = 0;
 unsigned gWorstBuild = 0;
-unsigned long long gSkyBuildC = 0, gSkyRenderC = 0, gFogC = 0, gDrawAllC = 0;
-unsigned long long gLightC = 0;
-unsigned gLightN = 0;
-int gProfN = 0;
+// Profiling counters: only some test builds (RACER_TEST_DOZER, RACER_SKY_PROF,
+// RACER_LIGHT_PROF, RACER_MACHINE_FOG) read them.
+__attribute__((unused)) unsigned long long gSkyBuildC = 0, gSkyRenderC = 0, gFogC = 0, gDrawAllC = 0;
+__attribute__((unused)) unsigned long long gLightC = 0;
+__attribute__((unused)) unsigned gLightN = 0;
+__attribute__((unused)) int gProfN = 0;
 
 inline unsigned cyc() {
   unsigned c;
@@ -96,7 +98,7 @@ Tyra::Texture* makeTex(const unsigned char* idx, const unsigned char* clut) {
   return new Tyra::Texture(&d);  // never freed: the data is static
 }
 
-float lightOf(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
+__attribute__((unused)) float lightOf(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
   float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
   float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
   float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
@@ -119,7 +121,7 @@ float lightOf(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
 }
 
 // Outward normal y of a flat face, turned toward the camera (as lightOf).
-float faceNy(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
+__attribute__((unused)) float faceNy(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
   float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
   float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
   float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
@@ -128,7 +130,7 @@ float faceNy(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
   if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) ny = -ny;
   return ny / sqrtf(l2);
 }
-float faceNyV(const V3& p0, const V3& p1, const V3& p2) {
+__attribute__((unused)) float faceNyV(const V3& p0, const V3& p1, const V3& p2) {
   float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
   float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
   float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
@@ -223,7 +225,7 @@ inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
 #endif
 }
 
-float gFaceNy = 0.0F;  // set by the flat-face writers before lit()/setC()
+__attribute__((unused)) float gFaceNy = 0.0F;  // set by the flat-face writers before lit()/setC()
 inline Color lit(const Color& c, float l, float nyF, float maxV) {
   float fr, fg, fb;
   shadeRGB(l, nyF, fr, fg, fb);
@@ -767,7 +769,7 @@ void nearClipBatch(B& b, int s, int e) {
 }  // namespace
 
 namespace {
-void fogBatch(Vec4* v, Color* c, int n) {
+__attribute__((unused)) void fogBatch(Vec4* v, Color* c, int n) {  // RACER_MACHINE_FOG only
   const V3 e = eyePos();
   float hr, hg, hb;
   Sky::hazeColor(hr, hg, hb);

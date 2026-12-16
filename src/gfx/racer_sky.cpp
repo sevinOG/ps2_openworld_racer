@@ -40,7 +40,7 @@ constexpr unsigned kPktQw = 2048;
 
 inline u64 rgba(const RGB& c, float a = 128.0F) {
   int r = static_cast<int>(c.r + 0.5F), g = static_cast<int>(c.g + 0.5F), b = static_cast<int>(c.b + 0.5F);
-  return GS_SET_RGBAQ(r, g, b, static_cast<int>(a), 0) & 0xFFFFFFFFULL;
+  return (GS_SET_RGBAQ(r, g, b, static_cast<int>(a), 0)) & 0xFFFFFFFFULL;
 }
 inline RGB mix(const RGB& a, const RGB& b, float t) {
   if (t < 0.0F) t = 0.0F;
