@@ -107,6 +107,35 @@ void RacerGame::testViews(float dt) {
   viewsClock += dt;
   const float t = viewsClock;
   viewsCam = false;
+#ifdef RACER_VIEWS_POSES
+  // V3 sky check: fixed world-space camera poses, identical on every build.
+  // boot = default camera (t < 2). Then chase, first person, a camera turn
+  // (yaw sweeps, mid-turn still at t 15), and a look toward the sun.
+  {
+    if (t < 2.0F) return;
+    float px = 27.0F, pz = -14.0F;
+    const float saz = atan2f(-0.459F, 0.408F);
+    float yaw = 0.0F, pitch = 0.0F, eye = 3.0F, back = 0.0F;
+    int pose = 0;
+    if (t < 7.0F) { pose = 1; px = 40.0F; pz = 30.0F; yaw = 3.1415927F; pitch = -0.16F; eye = 6.0F; }  // chase
+    else if (t < 11.0F) { pose = 2; px = 40.0F; pz = 12.0F; yaw = 3.1415927F; pitch = 0.04F; eye = 1.7F; }  // first person
+    else if (t < 18.0F) { pose = 3; yaw = 0.6F + (t - 11.0F) * 0.45F; pitch = 0.10F; eye = 2.5F; }  // turn
+    else { pose = 4; yaw = saz; pitch = 0.30F; eye = 2.5F; }                        // toward the sun
+    if (pose != viewsRing) {
+      viewsRing = pose;
+      printf("POSE %d t=%.2f yaw=%.3f pitch=%.3f sunAz=%.3f\n", pose, t, yaw, pitch, saz);
+    }
+    float gy = Terrain::heightAt(px, pz);
+    float cp = cosf(pitch);
+    viewsCamPos = Vec4(px - sinf(yaw) * back, gy + eye, pz - cosf(yaw) * back);
+    viewsCamLook = Vec4(viewsCamPos.x + sinf(yaw) * cp * 20.0F, viewsCamPos.y + sinf(pitch) * 20.0F,
+                        viewsCamPos.z + cosf(yaw) * cp * 20.0F);
+    viewsCam = true;
+    camPos = viewsCamPos;
+    camLook = viewsCamLook;
+    return;
+  }
+#endif
 #ifdef RACER_VIEWS_GALLERY
   // Burn/realism: fixed-camera gallery of every parked machine (front
   // 3/4 then rear 3/4, 4 s each) so before/after shots match exactly.

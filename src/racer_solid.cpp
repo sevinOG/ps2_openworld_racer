@@ -10,6 +10,7 @@
 #include "gfx/racer_gfx.hpp"
 #include "gfx/racer_hf.hpp"
 #include "gfx/racer_linemodel.hpp"
+#include "gfx/racer_sky.hpp"
 #include "racer_textures_gen.hpp"
 
 namespace Racer {
@@ -59,6 +60,10 @@ unsigned gCyc = 0;
 unsigned gWorst = 0;
 unsigned gBuild = 0;
 unsigned gWorstBuild = 0;
+unsigned long long gSkyBuildC = 0, gSkyRenderC = 0, gFogC = 0, gDrawAllC = 0;
+unsigned long long gLightC = 0;
+unsigned gLightN = 0;
+int gProfN = 0;
 
 inline unsigned cyc() {
   unsigned c;
@@ -103,14 +108,108 @@ float lightOf(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
 }
 
+// Outward normal y of a flat face, turned toward the camera (as lightOf).
+float faceNy(const Vec4& p0, const Vec4& p1, const Vec4& p2) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) return 0.0F;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) ny = -ny;
+  return ny / sqrtf(l2);
+}
+float faceNyV(const V3& p0, const V3& p1, const V3& p2) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) return 0.0F;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) ny = -ny;
+  return ny / sqrtf(l2);
+}
+
 float lightN(const V3& n) {
   float d = n.x * gSun.x + n.y * gSun.y + n.z * gSun.z;
   if (d < 0.0F) d = 0.0F;
   return 0.36F + 0.16F * (n.y + 1.0F) * 0.5F + 0.62F * d;
 }
 
-inline Color lit(const Color& c, float l, float maxV) {
-  float r = c.r * l, g = c.g * l, b = c.b * l;
+
+// One normal + one sqrt for both the light term and the face ny (V3 used
+// to call faceNy and lightOf separately, computing the normal twice).
+float lightOfNy(const Vec4& p0, const Vec4& p1, const Vec4& p2, float& nyOut) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) {
+    nyOut = 0.0F;
+    return 0.7F;
+  }
+  float il = 1.0F / sqrtf(l2);
+  nx *= il;
+  ny *= il;
+  nz *= il;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  nyOut = ny;
+  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  if (d < 0.0F) d = 0.0F;
+  return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
+}
+float lightFNy(const V3& p0, const V3& p1, const V3& p2, float& nyOut) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) {
+    nyOut = 0.0F;
+    return 0.7F;
+  }
+  float il = 1.0F / sqrtf(l2);
+  nx *= il;
+  ny *= il;
+  nz *= il;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  nyOut = ny;
+  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  if (d < 0.0F) d = 0.0F;
+  return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
+}
+
+// V3 lighting: warmer sun on lit faces, cooler blue sky fill in shade, and
+// a cheap baked-style occlusion: faces turned down (undersides, recesses
+// under the chassis / bucket) lose some sky fill.
+inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
+#if defined(RACER_LIGHT_PROF)
+  unsigned lp0 = cyc();
+#endif
+  float d = (l - 0.36F - 0.08F * (ny + 1.0F) * 0.5F) / 0.62F;  // sun term 0..1
+  if (d < 0.0F) d = 0.0F;
+  if (d > 1.0F) d = 1.0F;
+  float ao = ny < 0.0F ? 1.0F + 0.28F * ny : 1.0F;  // down faces: up to -28%
+  float amb = (1.0F - d);
+  fr = l * ao * (1.0F + 0.07F * d - 0.10F * amb);
+  fg = l * ao * (1.0F + 0.01F * d - 0.03F * amb);
+  fb = l * ao * (1.0F - 0.10F * d + 0.10F * amb);
+#if defined(RACER_LIGHT_PROF)
+  gLightC += cyc() - lp0;
+  gLightN++;
+#endif
+}
+
+float gFaceNy = 0.0F;  // set by the flat-face writers before lit()/setC()
+inline Color lit(const Color& c, float l, float nyF, float maxV) {
+  float fr, fg, fb;
+  shadeRGB(l, nyF, fr, fg, fb);
+  float r = c.r * fr, g = c.g * fg, b = c.b * fb;
   return Color(r > maxV ? maxV : r, g > maxV ? maxV : g, b > maxV ? maxV : b, 128.0F);
 }
 
@@ -206,7 +305,8 @@ int lastNearClipped() { return gNearCut; }
 void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 3)) return;
-  Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
+  float nyF;
+  Color c = lit(col, lightOfNy(p0, p1, p2, nyF), nyF, 255.0F);
   b.v[b.n] = p0;
   b.v[b.n + 1] = p1;
   b.v[b.n + 2] = p2;
@@ -219,7 +319,8 @@ void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& co
 void quad(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& p3, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 6)) return;
-  Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
+  float nyF;
+  Color c = lit(col, lightOfNy(p0, p1, p2, nyF), nyF, 255.0F);
   const Vec4* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
   for (int k = 0; k < 6; k++) {
     b.v[b.n + k] = *p[k];
@@ -233,7 +334,8 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
   // Texture modulate: 128 is the texel as is.
-  Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
+  float nyF;
+  Color c = lit(col, lightOfNy(p0, p1, p2, nyF), nyF, 255.0F);
   const Vec4* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
   const int ix[6] = {0, 1, 2, 0, 2, 3};
   for (int k = 0; k < 6; k++) {
@@ -244,8 +346,26 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
   b.n += 6;
 }
 
-inline void setC(Color& d, const Color& c, float l) {
-  float r = c.r * l, g = c.g * l, b = c.b * l;
+// Flat face: all vertices share one light, so shade once.
+inline void setCFlat(Color* d, int n, const Color& c, float l, float nyF) {
+  float fr, fg, fb;
+  shadeRGB(l, nyF, fr, fg, fb);
+  float r = c.r * fr, g = c.g * fg, b = c.b * fb;
+  r = r > 255.0F ? 255.0F : r;
+  g = g > 255.0F ? 255.0F : g;
+  b = b > 255.0F ? 255.0F : b;
+  for (int k = 0; k < n; k++) {
+    d[k].r = r;
+    d[k].g = g;
+    d[k].b = b;
+    d[k].a = 128.0F;
+  }
+}
+
+inline void setC(Color& d, const Color& c, float l, float nyF) {
+  float fr, fg, fb;
+  shadeRGB(l, nyF, fr, fg, fb);
+  float r = c.r * fr, g = c.g * fg, b = c.b * fb;
   d.r = r > 255.0F ? 255.0F : r;
   d.g = g > 255.0F ? 255.0F : g;
   d.b = b > 255.0F ? 255.0F : b;
@@ -282,18 +402,20 @@ float lightF(const V3& p0, const V3& p1, const V3& p2) {
 void tri(int bi, const V3& p0, const V3& p1, const V3& p2, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 3)) return;
-  float l = lightF(p0, p1, p2);
+  float nyF;
+  float l = lightFNy(p0, p1, p2, nyF);
   put(b.v[b.n], p0);
   put(b.v[b.n + 1], p1);
   put(b.v[b.n + 2], p2);
-  for (int k = 0; k < 3; k++) setC(b.c[b.n + k], col, l);
+  setCFlat(b.c + b.n, 3, col, l, nyF);
   b.n += 3;
 }
 
 void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 6)) return;
-  float l = lightF(p0, p1, p2);
+  float nyF;
+  float l = lightFNy(p0, p1, p2, nyF);
   Vec4* v = b.v + b.n;
   put(v[0], p0);
   put(v[1], p1);
@@ -301,14 +423,15 @@ void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const 
   put(v[3], p0);
   put(v[4], p2);
   put(v[5], p3);
-  for (int k = 0; k < 6; k++) setC(b.c[b.n + k], col, l);
+  setCFlat(b.c + b.n, 6, col, l, nyF);
   b.n += 6;
 }
 
 void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv, const Color& col) {
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
-  float l = lightF(p0, p1, p2);
+  float nyF;
+  float l = lightFNy(p0, p1, p2, nyF);
   Vec4* v = b.v + b.n;
   put(v[0], p0);
   put(v[1], p1);
@@ -318,7 +441,7 @@ void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, cons
   put(v[5], p3);
   static const int ix[6] = {0, 1, 2, 0, 2, 3};
   for (int k = 0; k < 6; k++) {
-    setC(b.c[b.n + k], col, l);
+    if (k == 0) setCFlat(b.c + b.n, 6, col, l, nyF);
     Vec4& t = b.st[b.n + k];
     t.x = uv[ix[k] * 2];
     t.y = uv[ix[k] * 2 + 1];
@@ -350,7 +473,7 @@ void triN(int bi, const V3* p, const V3* n, const Color& col) {
   if (!room(b, 3)) return;
   for (int k = 0; k < 3; k++) {
     put(b.v[b.n + k], p[k]);
-    setC(b.c[b.n + k], col, lightN(n[k]));
+    setC(b.c[b.n + k], col, lightN(n[k]), n[k].y);
   }
   b.n += 3;
 }
@@ -363,7 +486,7 @@ void quadN(int bi, const V3* p, const V3* n, const Color& col) {
   for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
-    setC(b.c[b.n + k], col, l[ix[k]]);
+    setC(b.c[b.n + k], col, l[ix[k]], n[ix[k]].y);
   }
   b.n += 6;
 }
@@ -376,7 +499,7 @@ void quadUVN(int bi, const V3* p, const V3* n, const float* uv, const Color& col
   for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
-    setC(b.c[b.n + k], col, l[ix[k]]);
+    setC(b.c[b.n + k], col, l[ix[k]], n[ix[k]].y);
     Vec4& t = b.st[b.n + k];
     t.x = uv[ix[k] * 2];
     t.y = uv[ix[k] * 2 + 1];
@@ -495,15 +618,339 @@ void nearClipBatch(B& b, int s, int e) {
 }
 }  // namespace
 
+namespace {
+void fogBatch(Vec4* v, Color* c, int n) {
+  const V3 e = eyePos();
+  float hr, hg, hb;
+  Sky::hazeColor(hr, hg, hb);
+  const float start2 = Sky::kFogStart * Sky::kFogStart;
+  bool any = false;
+  for (int i = 0; i < n; i += 3) {  // sample every third vertex for the range test
+    float dx = v[i].x - e.x, dy = v[i].y - e.y, dz = v[i].z - e.z;
+    if (dx * dx + dy * dy + dz * dz > start2) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) return;
+  // One fog value per triangle (its centroid): machine triangles are small
+  // against the fog range, and flat faces share one colour anyway.
+  for (int i = 0; i + 2 < n; i += 3) {
+    float dx = (v[i].x + v[i + 1].x + v[i + 2].x) * (1.0F / 3.0F) - e.x;
+    float dy = (v[i].y + v[i + 1].y + v[i + 2].y) * (1.0F / 3.0F) - e.y;
+    float dz = (v[i].z + v[i + 1].z + v[i + 2].z) * (1.0F / 3.0F) - e.z;
+    float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= start2) continue;
+    float f = Sky::fogAmount(sqrtf(d2)) * 0.85F;
+    for (int k = 0; k < 3; k++) {
+      c[i + k].r += (hr - c[i + k].r) * f;
+      c[i + k].g += (hg - c[i + k].g) * f;
+      c[i + k].b += (hb - c[i + k].b) * f;
+    }
+  }
+}
+}  // namespace
+
+
+#ifndef RACER_NO_SKY
+// V3 sky through StaPip (the raw GIF PATH3 sky hung the GS: black screen).
+// A camera-centred backdrop: gradient quads, sun glow, clouds and two
+// mountain ranges, placed on planes far in front of the camera (well past
+// the terrain's ~110 unit draw distance, well inside the far plane) and
+// drawn with the depth test set to ALWAYS and depth writes off, after the
+// ground, so the terrain and machines drawn later cover it normally.
+namespace {
+struct SC {
+  float r, g, b, a;
+};
+const SC kSZenith = {52.0F, 100.0F, 192.0F, 128.0F};
+const SC kSMid = {112.0F, 158.0F, 224.0F, 128.0F};
+const SC kSHaze = {206.0F, 214.0F, 232.0F, 128.0F};
+const SC kSBelow = {200.0F, 208.0F, 226.0F, 128.0F};
+const SC kSFarM = {146.0F, 162.0F, 202.0F, 128.0F};
+const SC kSNearM = {104.0F, 118.0F, 162.0F, 128.0F};
+const SC kSSnow = {236.0F, 240.0F, 250.0F, 128.0F};
+const SC kSSun = {255.0F, 246.0F, 214.0F, 128.0F};
+inline SC mixSC(const SC& a, const SC& b, float t) {
+  if (t < 0) t = 0;
+  if (t > 1) t = 1;
+  return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
+}
+inline Color colSC(const SC& c) { return Color(c.r, c.g, c.b, c.a); }
+
+struct SkyCam {
+  float e[3], f[3], r[3], u[3];
+  float tanY, tanX;
+};
+// point on the plane at depth d (along f), at camera-plane offsets x (right), y (up)
+float gSkyK = 1.0F;  // layer depth scale: later layers sit nearer (no z-fighting)
+inline V3 skyPt(const SkyCam& c, float d, float x, float y) {
+  d *= gSkyK;
+  x *= gSkyK;
+  y *= gSkyK;
+  return V3(c.e[0] + c.f[0] * d + c.r[0] * x + c.u[0] * y, c.e[1] + c.f[1] * d + c.r[1] * x + c.u[1] * y,
+            c.e[2] + c.f[2] * d + c.r[2] * x + c.u[2] * y);
+}
+void skyQuad(B& b, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const SC& c0, const SC& c1, const SC& c2,
+             const SC& c3) {
+  if (!room(b, 6)) return;
+  const V3* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
+  const SC* c[6] = {&c0, &c1, &c2, &c0, &c2, &c3};
+  for (int k = 0; k < 6; k++) {
+    put(b.v[b.n], *p[k]);
+    Color& d = b.c[b.n];
+    d.r = c[k]->r;
+    d.g = c[k]->g;
+    d.b = c[k]->b;
+    d.a = c[k]->a;
+    b.n++;
+  }
+}
+void skyTri(B& b, const V3& p0, const V3& p1, const V3& p2, const SC& c0, const SC& c1, const SC& c2) {
+  if (!room(b, 3)) return;
+  const V3* p[3] = {&p0, &p1, &p2};
+  const SC* c[3] = {&c0, &c1, &c2};
+  for (int k = 0; k < 3; k++) {
+    put(b.v[b.n], *p[k]);
+    Color& d = b.c[b.n];
+    d.r = c[k]->r;
+    d.g = c[k]->g;
+    d.b = c[k]->b;
+    d.a = c[k]->a;
+    b.n++;
+  }
+}
+
+constexpr float kSkyD = 6000.0F;
+
+// camera-plane offset of a world direction (false if behind)
+bool skyOffset(const SkyCam& c, float dx, float dy, float dz, float d, float& x, float& y) {
+  float z = dx * c.f[0] + dy * c.f[1] + dz * c.f[2];
+  if (z < 0.05F) return false;
+  x = (dx * c.r[0] + dy * c.r[1] + dz * c.r[2]) / z * d;
+  y = (dx * c.u[0] + dy * c.u[1] + dz * c.u[2]) / z * d;
+  return true;
+}
+
+float skyRidge(float az, float seed) {
+  float v = 0.50F + 0.22F * sinf(az * 3.0F + seed) + 0.14F * sinf(az * 7.0F + seed * 2.3F) +
+            0.08F * sinf(az * 13.0F + seed * 0.7F) + 0.05F * sinf(az * 29.0F + seed * 1.9F);
+  v = v * v * 1.25F;
+  if (v > 1.0F) v = 1.0F;
+  if (v < 0.04F) v = 0.04F;
+  return v;
+}
+
+// Horizontal gradient band between elevations y0..y1 (camera-plane units), colours c0 (bottom) c1 (top)
+void skyBand(B& b, const SkyCam& c, float y0, float y1, const SC& c0, const SC& c1, float X) {
+  const float d = kSkyD;
+  skyQuad(b, skyPt(c, d, -X, y0), skyPt(c, d, X, y0), skyPt(c, d, X, y1), skyPt(c, d, -X, y1), c0, c0, c1, c1);
+}
+
+// Mountain ridge heights by world azimuth, tabulated once (radians of
+// elevation at the ridge, 0..heightAng).
+constexpr int kRidgeN = 512;
+float gRidge[2][kRidgeN];
+bool gRidgeInit = false;
+void initRidges() {
+  static const float seed[2] = {1.7F, 4.2F};
+  static const float hang[2] = {0.20F, 0.115F};
+  for (int r = 0; r < 2; r++)
+    for (int i = 0; i < kRidgeN; i++) gRidge[r][i] = skyRidge(6.2831853F * i / kRidgeN, seed[r]) * tanf(hang[r]);
+  gRidgeInit = true;
+}
+inline float ridgeAt(int r, float az) {
+  float u = az * (kRidgeN / 6.2831853F);
+  int i = static_cast<int>(floorf(u));
+  float t = u - static_cast<float>(i);
+  i %= kRidgeN;
+  if (i < 0) i += kRidgeN;
+  int j = (i + 1) % kRidgeN;
+  return gRidge[r][i] + (gRidge[r][j] - gRidge[r][i]) * t;
+}
+inline float fastAtan(float t) {  // |err| < 0.005 rad
+  float a = t < 0.0F ? -t : t;
+  float r;
+  if (a <= 1.0F) {
+    r = a / (1.0F + 0.28F * a * a);
+  } else {
+    r = 1.5707963F - a / (a * a + 0.28F);
+  }
+  return t < 0.0F ? -r : r;
+}
+
+// Silhouette strip of one mountain range, x columns across the backdrop
+// plane, ridge from the azimuth table. All sky pieces sit on the SAME plane
+// (depth d) and are drawn in painter's order: equal depth passes GEQUAL, so
+// Each layer is drawn on its own plane, 4% nearer than the previous one
+// (gSkyK), so later layers win by a wide depth margin. Layers 0.1% apart
+// z-fought and showed as pale vertical bars; equal planes z-fought too.
+void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int range, const SC& body, float hazeMix,
+                  float d) {
+  const int N = 32;
+  const float X = d * c.tanX * 1.3F;
+  const float step = 2.0F * X / N;
+  const float hmax = range == 0 ? tanf(0.20F) : tanf(0.115F);
+  SC top = mixSC(body, kSHaze, hazeMix);
+  SC foot = mixSC(body, kSHaze, hazeMix + 0.6F);
+  float px[N + 1], py[N + 1];
+  SC pc[N + 1];
+  const float inv = 1.0F / (d * hl);
+  for (int i = 0; i <= N; i++) {
+    float x = -X + step * i;
+    float h = ridgeAt(range, yaw + fastAtan(x * inv));
+    px[i] = x;
+    // ridge elevation is an angle above the horizontal; on the plane that
+    // is h * d / hl in the up direction (ignores roll, which is zero)
+    py[i] = yH + h * d;
+    float rel = h / hmax;
+    pc[i] = rel > 0.6F ? mixSC(top, kSSnow, (rel - 0.6F) * 2.2F * (1.0F - hazeMix)) : top;
+  }
+  float yBase = yH - d * c.tanY * 0.6F;
+  for (int i = 0; i < N; i++) {
+    skyQuad(b, skyPt(c, d, px[i], yBase), skyPt(c, d, px[i + 1], yBase), skyPt(c, d, px[i + 1], py[i + 1]),
+            skyPt(c, d, px[i], py[i]), foot, foot, pc[i + 1], pc[i]);
+  }
+}
+
+void skyDisc(B& b, const SkyCam& c, float cx, float cy, float rx, float ry, const SC& centre, const SC& edge, float d,
+             int n) {
+  V3 pc = skyPt(c, d, cx, cy);
+  for (int i = 0; i < n; i++) {
+    float a0 = 6.2831853F * i / n, a1 = 6.2831853F * (i + 1) / n;
+    skyTri(b, pc, skyPt(c, d, cx + cosf(a0) * rx, cy + sinf(a0) * ry), skyPt(c, d, cx + cosf(a1) * rx, cy + sinf(a1) * ry),
+           centre, edge, edge);
+  }
+}
+
+// Low-poly cloud bank: flat-ish bottom, lumpy top, white top and a light
+// blue-grey underside. w, h in plane units.
+void skyBank(B& b, const SkyCam& c, float cx, float cy, float w, float h, float d) {
+  static const float px[12] = {-1.00F, -0.62F, -0.30F, 0.05F, 0.38F, 0.72F, 1.00F, 0.80F, 0.30F, -0.25F, -0.75F, -0.95F};
+  static const float py[12] = {-0.30F, -0.40F, -0.36F, -0.42F, -0.38F, -0.40F, -0.25F, 0.40F, 1.00F, 0.62F, 0.85F, 0.22F};
+  static const SC top = {255.0F, 255.0F, 255.0F, 128.0F};
+  static const SC mid = {240.0F, 244.0F, 252.0F, 128.0F};
+  static const SC bot = {196.0F, 208.0F, 232.0F, 128.0F};
+  V3 pv[12];
+  for (int i = 0; i < 12; i++) pv[i] = skyPt(c, d, cx + px[i] * w, cy + py[i] * h);
+  V3 m = skyPt(c, d, cx, cy + 0.1F * h);
+  for (int i = 0; i < 12; i++) {
+    int j = (i + 1) % 12;
+    skyTri(b, m, pv[i], pv[j], mid, py[i] < 0.0F ? bot : top, py[j] < 0.0F ? bot : top);
+  }
+}
+
+int gSkyS[2] = {0, 0}, gSkyE[2] = {0, 0};
+
+void buildSky() {
+  gSkyS[0] = gSkyE[0] = gB[Body].n;
+  gSkyS[1] = gSkyE[1] = gB[Shadow].n;
+  Vec4 eye, look;
+  if (!Sky::cameraState(eye, look)) return;
+  SkyCam c;
+  c.e[0] = eye.x;
+  c.e[1] = eye.y;
+  c.e[2] = eye.z;
+  float fx = look.x - eye.x, fy = look.y - eye.y, fz = look.z - eye.z;
+  float fl = sqrtf(fx * fx + fy * fy + fz * fz);
+  if (fl < 1e-4F) return;
+  c.f[0] = fx / fl;
+  c.f[1] = fy / fl;
+  c.f[2] = fz / fl;
+  // right = f x worldUp
+  float rx = -c.f[2], rz = c.f[0];
+  float rl = sqrtf(rx * rx + rz * rz);
+  if (rl < 1e-3F) {
+    rx = 1.0F;
+    rz = 0.0F;
+    rl = 1.0F;
+  }
+  c.r[0] = rx / rl;
+  c.r[1] = 0.0F;
+  c.r[2] = rz / rl;
+  // up = r x f
+  c.u[0] = c.r[1] * c.f[2] - c.r[2] * c.f[1];
+  c.u[1] = c.r[2] * c.f[0] - c.r[0] * c.f[2];
+  c.u[2] = c.r[0] * c.f[1] - c.r[1] * c.f[0];
+  c.tanY = 0.6009F;  // tan(31 deg), fov 62
+  c.tanX = c.tanY * (512.0F / 448.0F);
+  const float d = kSkyD;
+  const float X = d * c.tanX * 1.6F;
+  const float Y = d * c.tanY * 1.8F;
+  // horizon: where the view ray is horizontal. Elevation angle of forward.
+  float pitch = asinf(c.f[1] > 1.0F ? 1.0F : (c.f[1] < -1.0F ? -1.0F : c.f[1]));
+  float yH = -tanf(pitch) * d;
+  if (!gRidgeInit) initRidges();
+  gSkyK = 1.0F;
+  // gradient (one plane, painter's order from here on)
+  B& bb = gB[Body];
+  float yMid = yH + tanf(0.30F) * d;
+  float yZen = yH + tanf(1.1F) * d;
+  skyBand(bb, c, -Y, yH, kSBelow, kSBelow, X);
+  skyBand(bb, c, yH, yMid, kSHaze, kSMid, X);
+  skyBand(bb, c, yMid, yZen, kSMid, kSZenith, X);
+  skyBand(bb, c, yZen, Y + d, kSZenith, kSZenith, X);
+  // yaw of the view and horizontal length of forward
+  float hl = sqrtf(c.f[0] * c.f[0] + c.f[2] * c.f[2]);
+  if (hl < 0.05F) hl = 0.05F;
+  float yaw = atan2f(c.f[0], c.f[2]);
+  gSkyK = 0.92F;
+  // cloud banks above the mountain line (far ridge tops out at 0.20 rad)
+  {
+    static const float caz[7] = {0.3F, 1.2F, 2.1F, 2.9F, 3.8F, 4.7F, 5.5F};
+    static const float cel[7] = {0.33F, 0.27F, 0.38F, 0.30F, 0.36F, 0.28F, 0.41F};
+    static const float cw[7] = {0.22F, 0.15F, 0.26F, 0.17F, 0.24F, 0.16F, 0.20F};
+    for (int i = 0; i < 7; i++) {
+      float dx = sinf(caz[i]) * cosf(cel[i]), dy = sinf(cel[i]), dz = cosf(caz[i]) * cosf(cel[i]);
+      float x, y;
+      if (!skyOffset(c, dx, dy, dz, d, x, y)) continue;
+      float w = cw[i] * d, h = cw[i] * 0.30F * d;
+      if (x + w < -X || x - w > X) continue;
+      skyBank(bb, c, x, y, w, h, d);
+      skyBank(bb, c, x + 0.45F * w, y + 0.25F * h, 0.55F * w, 0.8F * h, d);
+    }
+  }
+  gSkyK = 0.90F;
+  // sun disc (drawn after the clouds so a bank never hides it): placed low in the sky toward the light's azimuth so it is
+  // actually seen (the lighting sun is ~55 deg up, out of most views)
+  {
+    const float saz = atan2f(-0.459F, 0.408F), sel = 0.34F;
+    float sx, sy;
+    if (skyOffset(c, sinf(saz) * cosf(sel), sinf(sel), cosf(saz) * cosf(sel), d, sx, sy)) {
+      SC halo = {222.0F, 230.0F, 246.0F, 128.0F};  // opaque, same plane
+      SC core = {255.0F, 250.0F, 222.0F, 128.0F};
+      skyDisc(bb, c, sx, sy, d * 0.085F, d * 0.085F, core, halo, d, 16);
+      skyDisc(bb, c, sx, sy, d * 0.040F, d * 0.040F, core, core, d, 16);
+    }
+  }
+  // mountains (far, then near)
+  gSkyK = 0.88F;
+  skyMountains(bb, c, yH, yaw, hl, 0, kSFarM, 0.40F, d);
+  gSkyK = 0.84F;
+  skyMountains(bb, c, yH, yaw, hl, 1, kSNearM, 0.08F, d);
+  gSkyK = 1.0F;
+  gSkyE[0] = bb.n;
+  gSkyE[1] = gB[Shadow].n;
+}
+}  // namespace
+#endif
+
 void drawAll(Tyra::StaticPipeline* stapip) {
   unsigned t0 = cyc();
   gTris = 0;
   int total = 0;
   for (int i = 0; i < kBatches; i++) total += gB[i].n;
+#ifdef RACER_NO_SKY
   if (!gInit || total == 0) {
     gCyc = cyc() - t0;
     return;
   }
+#else
+  if (!gInit) {
+    gCyc = cyc() - t0;
+    return;
+  }
+#endif
   gNearCut = 0;
   if (gClipOn && gActValid) {
     for (int i = 0; i < kBatches; i++) {
@@ -512,17 +959,60 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   }
   // The ground (and lines) chains must be done before StaPip's programs go
   // back into VU1 micro memory over theirs.
+#ifndef RACER_NO_SKY
+  unsigned skyB0 = cyc();
+  buildSky();  // appended after the machines, drawn first (depth farther than everything)
+  gSkyBuildC += cyc() - skyB0;
+#endif
   tyra_prof_wait_vif1();
   stapip->core.reinitVU1Programs();
+#ifndef RACER_NO_SKY
+  // Sky first: opaque gradient + mountains (Body range), then blended sun
+  // glow and clouds (Shadow range). Depth test stays standard: the sky is
+  // far behind the terrain, so anything drawn later wins.
+  unsigned skyR0 = cyc();
+  for (int q = 0; q < 2; q++) {
+    B& b = gB[q == 0 ? Body : Shadow];
+    int s0 = gSkyS[q], n = gSkyE[q] - gSkyS[q];
+    if (n <= 0) continue;
+    Gfx::syncRange(b.v + s0, sizeof(Vec4) * n);
+    Gfx::syncRange(b.c + s0, sizeof(Color) * n);
+    Vec4* sv = b.bag.vertices;
+    const Color* sc = b.color.many;
+    b.bag.vertices = b.v + s0;
+    b.color.many = b.c + s0;
+    b.bag.count = static_cast<u32>(n);
+    stapip->core.render(&b.bag);
+    b.bag.vertices = sv;
+    b.color.many = sc;
+  }
+  gSkyRenderC += cyc() - skyR0;
+#endif
   // Shadow first (blended over the ground), then the machine.
   const int order[kBatches] = {Shadow, Body, Tread, Paint};
   for (int k = 0; k < kBatches; k++) {
     B& b = gB[order[k]];
-    if (b.n <= 0) continue;
-    Gfx::syncRange(b.v, sizeof(Vec4) * b.n);
-    Gfx::syncRange(b.c, sizeof(Color) * b.n);
-    if (b.st) Gfx::syncRange(b.st, sizeof(Vec4) * b.n);
-    b.bag.count = static_cast<u32>(b.n);
+    int bn = b.n;
+#ifndef RACER_NO_SKY
+    if (order[k] == Body) bn = gSkyS[0];
+    if (order[k] == Shadow) bn = gSkyS[1];
+#endif
+    if (bn <= 0) continue;
+#ifndef RACER_NO_MACHINE_FOG
+    // V3 distance fog for machines: fade vertex colours toward the haze by
+    // distance from the camera (StaPip writes no GS fog F). Only batches
+    // that reach past the fog start pay for it; the batch is rebuilt or
+    // recopied from the cache every frame, so this never accumulates.
+    {
+      unsigned f0 = cyc();
+      if (order[k] != Shadow) fogBatch(b.v, b.c, bn);
+      gFogC += cyc() - f0;
+    }
+#endif
+    Gfx::syncRange(b.v, sizeof(Vec4) * bn);
+    Gfx::syncRange(b.c, sizeof(Color) * bn);
+    if (b.st) Gfx::syncRange(b.st, sizeof(Vec4) * bn);
+    b.bag.count = static_cast<u32>(bn);
     stapip->core.render(&b.bag);
     gTris += b.n / 3;
   }
@@ -539,6 +1029,17 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   Lines::invalidateProgram();
   gCyc = cyc() - t0;
   if (gCyc > gWorst) gWorst = gCyc;
+#if defined(RACER_TEST_DOZER) || defined(RACER_SKY_PROF)
+  gDrawAllC += gCyc;
+  if (++gProfN == 240) {
+    const float k = 1000.0F / 294912000.0F / 240.0F;
+    printf("SKYPROF avg ms/frame: skyBuild=%.3f skyRender=%.3f machineFog=%.3f shadeRGB=%.3f(%u calls) drawAll=%.3f build(last)=%.3f\n",
+           gSkyBuildC * k, gSkyRenderC * k, gFogC * k, gLightC * k, static_cast<unsigned>(gLightN / 240), gDrawAllC * k, gBuild * 1000.0F / 294912000.0F);
+    gProfN = 0;
+    gSkyBuildC = gSkyRenderC = gFogC = gDrawAllC = gLightC = 0;
+    gLightN = 0;
+  }
+#endif
 }
 
 namespace {
