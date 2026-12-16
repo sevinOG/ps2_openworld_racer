@@ -8,8 +8,11 @@
 #include "racer_rigs.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
-#ifdef RACER_LOADER_TEST
+#if defined(RACER_LOADER_TEST) || defined(RACER_TEST_SPILL)
 #include <stdio.h>
+#endif
+#ifdef RACER_TEST_SPILL
+#include "racer_dig.hpp"
 #endif
 
 namespace Racer {
@@ -81,7 +84,9 @@ void RacerGame::updateInExcav(float dt) {
     if (helpHold < 0.0F) helpHold = 0.0F;
   }
   ExcavatorInput in{};
-#ifdef RACER_TEST_EXCAV
+#ifdef RACER_TEST_SPILL
+  testSpillInput(dt, &in);
+#elif defined(RACER_TEST_EXCAV)
   testExcavInput(dt, &in);
 #elif defined(RACER_TEST_DIGDEPTH)
   digTestExcavInput(dt, &in);
@@ -126,6 +131,18 @@ void RacerGame::updateExcavCamera(float dt) {
     camYaw = yaw;
     return;
   }
+#ifdef RACER_TEST_SPILL
+  {
+    // Side-on to the bucket so the lip and the spill beside it are in frame.
+    Vec4 look = E.tipW;
+    look.y += 0.35F;
+    Vec4 want = look + E.hR * 5.5F + E.hU * 1.6F - E.hF * 2.2F;
+    camPos += (want - camPos) * (1.0F - expf(-2.5F * dt));
+    camLook = look;
+    keepExcavOutOfNearClip();
+    return;
+  }
+#endif
 #ifdef RACER_TEST_EXCAV
   {
     if (testCamOverride) {
@@ -2029,5 +2046,215 @@ void RacerGame::testExcavScript(float dt, ExcavatorInput* in) {
   }
 }
 #endif  // RACER_TEST_EXCAV
+
+#ifdef RACER_TEST_SPILL
+// Fills the bucket in the snow, keeps digging so the overflow has to leave
+// over the lip, opens the mouth so a heaped bucket sheds down to what it can
+// hold, then curls and lifts. The lip spill used to land on the shell cells
+// and the next frame the arms were dead-headed in their own pile.
+void RacerGame::testSpillInput(float dt, ExcavatorInput* in) {
+  struct St {
+    int phase;
+    float t, phaseT, rep;
+    float maxSunk;
+    float spillLoad, spillHold;
+    float liftY0, liftQ1, liftQ3;
+    float dragR;
+    bool reported;
+  };
+  static St s = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false};
+  if (s.phase < 0) {
+    s.phase = 0;
+    printf("SPILL setup heaped %.3f m3 struck %.3f m3\n", excav.heapedCapacityM3(), excav.struckCapacityM3());
+  }
+  s.t += dt;
+  s.phaseT += dt;
+  auto lv = [](float e) {
+    float v = e * 3.0F;
+    return v > 1.0F ? 1.0F : (v < -1.0F ? -1.0F : v);
+  };
+  auto go = [&](float r, float y, float a3) {
+    float q1t, q2t, q3t;
+    excav.solveIK(r, y, a3, &q1t, &q2t, &q3t);
+    in->boom = lv(q1t - excav.q1);
+    in->stick = lv(q2t - excav.q2);
+    in->bucket = -lv(q3t - excav.q3);
+    float dr = excav.tipR() - r, dy = excav.tipY() - y;
+    return sqrtf(dr * dr + dy * dy);
+  };
+  auto sunkNow = [&]() {
+    float sunk = 0.0F;
+    for (int i = 0; i < Excavator::kProfileN; i++) {
+      for (int k = -2; k <= 2; k++) {
+        Vec4 p = excav.bucketPoint(Excavator::kProfile[i][0], Excavator::kProfile[i][1],
+                                   Excavator::kBucketHalfWM * 0.5F * static_cast<float>(k));
+        float d = Dig::depthIn(p.x, p.y, p.z, Dig::kMaskAll, false) / kExU;
+        if (d > sunk) sunk = d;
+      }
+    }
+    return sunk;
+  };
+  // Burial only counts once the lift has begun and the bucket has risen
+  // 0.60 m out of its trench (past the first moments of the lift): while digging (phases 4-5) the shell is in the
+  // cut it made, which is not overflow burying it.
+  if (s.phase >= 6 && excav.tipY() > s.liftY0 + 0.60F) {
+    float d = sunkNow();
+    if (d > s.maxSunk) s.maxSunk = d;
+  }
+  const float heaped = excav.heapedCapacityM3();
+  const bool full = excav.loadM3 >= heaped - 0.008F;
+  switch (s.phase) {
+    case 0:
+      go(4.2F, 1.4F, -2.2F);
+      if (s.phaseT > 1.5F) {
+        s.phase = 1;
+        s.phaseT = 0;
+        printf("SPILL phase 1 reach\n");
+      }
+      break;
+    case 1: {
+      float err = go(5.0F, 0.35F, -2.15F);
+      if (err < 0.12F || s.phaseT > 4.0F) {
+        s.phase = 2;
+        s.phaseT = 0;
+        printf("SPILL phase 2 lower err %.3f\n", err);
+      }
+      break;
+    }
+    case 2: {
+      float err = go(5.0F, -0.32F, -2.15F);
+      if (err < 0.10F || s.phaseT > 3.5F) {
+        s.phase = 3;
+        s.phaseT = 0;
+        s.dragR = 5.0F;
+        printf("SPILL phase 3 drag err %.3f load %.3f m3\n", err, excav.loadM3);
+      }
+      break;
+    }
+    case 3:
+      s.dragR -= 0.28F * dt;
+      if (s.dragR < 2.7F) s.dragR = 2.7F;
+      go(s.dragR, -0.34F, -2.15F);
+      if (full || s.phaseT > 10.0F) {
+        s.phase = 4;
+        s.phaseT = 0;
+        s.dragR = excav.tipR();
+        printf("SPILL phase 4 full-dig load %.3f m3 (heaped %.3f) t %.2f\n", excav.loadM3, heaped, s.t);
+      }
+      break;
+    case 4:
+      // Still leading, bucket full: overflow has to leave over the lip.
+      s.dragR -= 0.22F * dt;
+      go(s.dragR, -0.34F, -2.05F);
+      if (s.phaseT > 2.5F) {
+        s.phase = 5;
+        s.phaseT = 0;
+        s.dragR = excav.tipR();
+        printf("SPILL phase 5 open-lip load %.3f spilled %lld g\n", excav.loadM3, excav.spilledTotalG);
+      }
+      break;
+    case 5:
+      // Mouth toward vertical so a heap above what it can hold spills.
+      // Freeze the teeth height on the way in; chasing tipY fights the curl.
+      if (s.phaseT <= dt * 1.5F) s.liftY0 = excav.tipY();
+      go(s.dragR, s.liftY0, -1.55F);
+      if (s.phaseT > 2.8F) {
+        s.spillLoad = excav.loadM3;
+        s.spillHold = excav.holdCapacityM3();
+        s.liftY0 = excav.tipY();
+        s.liftQ1 = excav.q1;
+        s.liftQ3 = excav.q3;
+        s.phase = 6;
+        s.phaseT = 0;
+        printf("SPILL phase 6 curl-lift load %.3f hold %.3f tipY %.2f\n", s.spillLoad, s.spillHold, s.liftY0);
+      }
+      break;
+    case 6:
+      in->bucket = 1.0F;
+      in->boom = 1.0F;
+      if (s.phaseT > 4.0F) {
+        s.phase = 7;
+        s.phaseT = 0;
+      }
+      break;
+    default:
+      in->boom = 0.15F;
+      in->bucket = 0.35F;
+      if (!s.reported) {
+        s.reported = true;
+        float worstWall = 0.0F;
+        int wx = 0, wz = 0;
+        const int cx = Terrain::cellOf(excav.tipW.x), cz = Terrain::cellOf(excav.tipW.z);
+        const int rad = static_cast<int>(3.0F / Terrain::kCellM);
+        static const int ox[4] = {1, -1, 0, 0};
+        static const int oz[4] = {0, 0, 1, -1};
+        for (int iz = cz - rad; iz <= cz + rad; iz++) {
+          for (int ix = cx - rad; ix <= cx + rad; ix++) {
+            Terrain::Column col;
+            Terrain::columnAt(ix, iz, &col);
+            if (col.n == 0) continue;
+            float top = Terrain::columnTop(col);
+            float gen = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+            if (top < gen + 0.05F * kExU) continue;
+            // Holes the bucket cut are not the spill's neighbours: a mound
+            // beside a trench is not a wall the spill built.
+            float mn = 1.0e30F;
+            int nOk = 0;
+            for (int k = 0; k < 4; k++) {
+              int nx = ix + ox[k], nz = iz + oz[k];
+              Terrain::Column nb;
+              Terrain::columnAt(nx, nz, &nb);
+              float nt = nb.n > 0 ? Terrain::columnTop(nb)
+                                  : Terrain::generator(Terrain::cellCentre(nx), Terrain::cellCentre(nz));
+              float ngen = Terrain::generator(Terrain::cellCentre(nx), Terrain::cellCentre(nz));
+              if (nt < ngen - 0.05F * kExU) continue;
+              if (nt < mn) mn = nt;
+              nOk++;
+            }
+            if (nOk == 0) continue;
+            float wall = (top - mn) / kExU;
+            if (wall > worstWall) {
+              worstWall = wall;
+              wx = ix;
+              wz = iz;
+            }
+          }
+        }
+        long long now = Terrain::snowMassNowG();
+        long long base = Terrain::snowMassBaseG();
+        long long bucket = excav.loadG - excav.loadSoilG;
+        long long err = now + bucket - base + Terrain::lostG();
+        long long aerr = err < 0 ? -err : err;
+        float liftDy = excav.tipY() - s.liftY0;
+        float curlDq = s.liftQ3 - excav.q3;
+        float boomDq = excav.q1 - s.liftQ1;
+        int held = (s.spillLoad >= s.spillHold * 0.70F && s.spillLoad <= heaped * 1.08F &&
+                    s.spillLoad >= 0.12F * heaped) ? 1 : 0;
+        int clear = s.maxSunk < 0.15F ? 1 : 0;
+        int lifted = liftDy >= 0.40F ? 1 : 0;
+        int curled = curlDq >= 0.20F ? 1 : 0;
+        int mass = (aerr <= 20 && Terrain::lostG() == 0) ? 1 : 0;
+        int wallOk = worstWall <= 0.34F ? 1 : 0;
+        int shed = excav.spilledTotalG >= 500 ? 1 : 0;
+        int pass = (held && clear && lifted && curled && mass && wallOk && shed) ? 1 : 0;
+        printf("SPILL NUM load=%.4f hold=%.4f heaped=%.4f sunk=%.4f liftDy=%.3f curlDq=%.3f boomDq=%.3f "
+               "err=%lld lost=%d wall=%.3f spill=%lld blocked=%lld\n",
+               s.spillLoad, s.spillHold, heaped, s.maxSunk, liftDy, curlDq, boomDq, err, Terrain::lostG(), worstWall,
+               excav.spilledTotalG, excav.blockedFrames);
+        printf("SPILL RESULT held=%d clear=%d lifted=%d curled=%d mass=%d wall=%d shed=%d %s "
+               "(wall cell %d,%d)\n",
+               held, clear, lifted, curled, mass, wallOk, shed, pass ? "PASS" : "FAIL", wx, wz);
+      }
+      break;
+  }
+  s.rep += dt;
+  if (s.rep > 1.0F && s.phase < 7) {
+    s.rep = 0.0F;
+    printf("SPILL t=%.1f ph %d load %.3f fill %.0f%% hold %.3f tip %.2f %.2f sunk %.3f spill %lld g q %.2f %.2f %.2f\n",
+           s.t, s.phase, excav.loadM3, excav.fill() * 100.0F, excav.holdCapacityM3(), excav.tipR(), excav.tipY(),
+           sunkNow(), excav.spilledTotalG, excav.q1, excav.q2, excav.q3);
+  }
+}
+#endif
 
 }  // namespace Racer
