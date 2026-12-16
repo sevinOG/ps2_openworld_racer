@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "racer_slope.hpp"
 #include "racer_terrain.hpp"
 
 namespace Racer {
@@ -72,6 +73,7 @@ void Dozer::place(float px, float pz, float pyaw) {
   trackV[0] = trackV[1] = 0.0F;
   groundV = 0.0F;
   slideV = 0.0F;
+  slideLat = 0.0F;
   buildPose();
   seatOnGround(-1.0F);
   buildPose();
@@ -101,32 +103,16 @@ void Dozer::buildPose() {
   origin = v3(x, baseY, z);
 }
 
-// The frame rests on the ground under its four track ends (a track bridges
-// what lies between), pitch and roll low-passed.
+// The frame rests on the plane through its four track ends. Planted, not
+// low-passed: a lagging height sinks the tracks into a rising slope and
+// leaves them in the air over a crest. A crest under the middle lifts the
+// plane so the belly stays on the snow.
 void Dozer::seatOnGround(float dt) {
-  float hc = 0.5F * kContactM * kU;
-  float hg = 0.5F * kGaugeM * kU;
-  Vec4 ff(sinf(yaw), 0.0F, cosf(yaw));
-  Vec4 rf(cosf(yaw), 0.0F, -sinf(yaw));
-  float h[4];
-  for (int i = 0; i < 4; i++) {
-    float a = i < 2 ? hc : -hc;
-    float b = (i & 1) ? hg : -hg;
-    h[i] = Terrain::heightAt(x + ff.x * a + rf.x * b, z + ff.z * a + rf.z * b);
-  }
-  float wantY = 0.25F * (h[0] + h[1] + h[2] + h[3]);
-  float wantP = atanf(((h[0] + h[1]) - (h[2] + h[3])) * 0.5F / (kContactM * kU));
-  float wantR = atanf(((h[0] + h[2]) - (h[1] + h[3])) * 0.5F / (kGaugeM * kU));
-  if (dt < 0.0F) {
-    baseY = wantY;
-    pitch = wantP;
-    roll = wantR;
-    return;
-  }
-  float k = 1.0F - expf(-8.0F * dt);
-  baseY += (wantY - baseY) * k;
-  pitch += (wantP - pitch) * k;
-  roll += (wantR - roll) * k;
+  (void)dt;
+  SlopeFrame s = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
+  baseY = s.y;
+  pitch = s.pitch;
+  roll = s.roll;
 }
 
 void Dozer::packUnderTracks() {
@@ -263,9 +249,11 @@ void Dozer::drive(float dt, const DozerInput& in) {
   }
   mu *= 0.5F;
   rollK *= 0.5F;
-  float cp = cosf(pitch);
-  fTracN = mu * W * cp;
-  fRollN = rollK * W * cp;
+  // Normal force uses the real slope (pitch and roll), not pitch alone,
+  // so a side-slope does not keep a flat-ground's worth of grip.
+  float ny = slopeNy(pitch, roll);
+  fTracN = mu * W * ny;
+  fRollN = rollK * W * ny;
   fGradeN = W * sinf(pitch);
   float fwd = cm > 0.02F ? 1.0F : (cm < -0.02F ? -1.0F : 0.0F);
   if (fwd > 0.0F) {
@@ -301,20 +289,12 @@ void Dozer::drive(float dt, const DozerInput& in) {
   }
   float gv[2] = {trackV[0], trackV[1]};
   if (slipping) gv[0] = gv[1] = 0.0F;  // spinning in place
-  // Steeper than the tracks can hold: it slides down the fall line.
-  {
-    float over = fabsf(fGradeN) - fTracN;
-    if (over > 0.0F) {
-      float down = fGradeN > 0.0F ? -1.0F : 1.0F;
-      slideV = clampf(slideV + down * over / (W / kG) * dt, -2.5F, 2.5F);
-    } else {
-      slideV = approach(slideV, 0.0F, kDec * dt);
-    }
-  }
+  // Steeper than the tracks can hold: the unbalanced part of the weight
+  // slides down the fall line, along the heading and off to the side.
+  slopeSlideTick(dt, W / kG, fTracN, fGradeN, W * sinf(roll), kDec, slideV, slideLat);
   groundV = 0.5F * (gv[0] + gv[1]) + slideV;
   yaw += (gv[0] - gv[1]) / kGaugeM * dt;
-  x += sinf(yaw) * groundV * kU * dt;
-  z += cosf(yaw) * groundV * kU * dt;
+  slopeMove(yaw, groundV, slideLat, dt, x, z);
   travelM += fabsf(groundV) * dt;
 
   // Pressures. Drive: the push over the relief's share. Blade lift: its

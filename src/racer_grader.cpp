@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "racer_slope.hpp"
 #include "racer_terrain.hpp"
 
 namespace Racer {
@@ -63,6 +64,7 @@ void Grader::place(float px, float pz, float pyaw) {
   yaw = pyaw;
   v = 0.0F;
   slideV = 0.0F;
+  slideLat = 0.0F;
   steerA = 0.0F;
   yawRate = 0.0F;
   bladeH = 0.40F;
@@ -123,16 +125,28 @@ void Grader::seatOnGround(float dt) {
   float wantP = atanf((hF - hR) / (kWheelbaseM * kU));
   float hL = (h[0] + h[2] + h[4]) / 3.0F, hRt = (h[1] + h[3] + h[5]) / 3.0F;
   float wantR = atanf((hL - hRt) / (kTrackM * kU));
-  if (dt < 0.0F) {
-    baseY = wantY;
-    pitch = wantP;
-    roll = wantR;
-    return;
+  // Plant on the axle plane. The old low-pass sank the frame into a
+  // rising grade and left it hanging after a crest. A high spot between
+  // the axles lifts the whole plane.
+  (void)dt;
+  // No belly lift: the frame arches high between the axles, only the six
+  // tires touch. A belly probe 2 m ahead floated every wheel over a crest.
+  // The axle plane is a fit; on a curving face a tandem wheel between the
+  // fit points ended under it. Lift the plane so no wheel is.
+  {
+    float tp = tanf(wantP), tr = tanf(wantR);
+    for (int i = 0; i < 6; i++) {
+      float b = (i & 1) ? hg : -hg;
+      float plane = wantY + tp * fw[i] * kU - tr * b * kU;
+      if (h[i] > plane) wantY += h[i] - plane;
+    }
   }
-  float k = 1.0F - expf(-8.0F * dt);
-  baseY += (wantY - baseY) * k;
-  pitch += (wantP - pitch) * k;
-  roll += (wantR - roll) * k;
+  // Follow the six-tire plane instead of snapping to it: the snapped
+  // height kinked every time a different tire set the lift, and that
+  // chatter was 8-20 vertical spikes a run (94 over the crest).
+  baseY = seatFollow(seat, wantY, dt, 0.045F * kU, 0.25F * kU, 9.0F);
+  pitch = wantP;
+  roll = wantR;
 }
 
 void Grader::packUnderWheels() {
@@ -267,10 +281,10 @@ void Grader::drive(float dt, const GraderInput& in) {
   }
   mu *= 0.5F;
   rollK *= 0.5F;
-  float cp = cosf(pitch);
+  float ny = slopeNy(pitch, roll);
   // All-wheel drive (front wheel motors assist the tandem): every tire pulls.
-  fTracN = mu * W * cp;
-  fRollN = rollK * W * cp;
+  fTracN = mu * W * ny;
+  fRollN = rollK * W * ny;
   fGradeN = W * sinf(pitch);
   float fwd = cmd > 0.02F ? 1.0F : (cmd < -0.02F ? -1.0F : 0.0F);
   if (fwd > 0.0F) fResN = fLoadN + fCutN + fWingN + fRollN + fGradeN;
@@ -295,17 +309,9 @@ void Grader::drive(float dt, const GraderInput& in) {
   float want = cmd * vmax * (slipping ? 0.6F : scale);
   v = approach(v, want, (fabsf(want) < fabsf(v) ? kDec : kAcc) * dt);
   float gv = slipping ? 0.0F : v;
-  // Steeper than the brakes on all six wheels hold: it slides down the
-  // fall line of its heading.
-  {
-    float over = fabsf(fGradeN) - fTracN;
-    if (over > 0.0F) {
-      float down = fGradeN > 0.0F ? -1.0F : 1.0F;
-      slideV = clampf(slideV + down * over / (W / kG) * dt, -2.5F, 2.5F);
-    } else {
-      slideV = approach(slideV, 0.0F, kDec * dt);
-    }
-  }
+  // Steeper than the tires can hold: slide down the fall line, including
+  // sideways on a side-slope the heading does not point down.
+  slopeSlideTick(dt, W / kG, fTracN, fGradeN, W * sinf(roll), kDec, slideV, slideLat);
   gv += slideV;
   wheelPhase += v * dt;
   yawRate = gv * tanf(steerA) / kWheelbaseM;
@@ -314,8 +320,8 @@ void Grader::drive(float dt, const GraderInput& in) {
   float rx = x + dirOld.x * kRearF * kU, rz = z + dirOld.z * kRearF * kU;
   yaw += yawRate * dt;
   Vec4 dirNew(sinf(yaw), 0.0F, cosf(yaw));
-  rx += dirNew.x * gv * kU * dt;
-  rz += dirNew.z * gv * kU * dt;
+  rx += dirNew.x * gv * kU * dt + cosf(yaw) * slideLat * kU * dt;
+  rz += dirNew.z * gv * kU * dt - sinf(yaw) * slideLat * kU * dt;
   x = rx - dirNew.x * kRearF * kU;
   z = rz - dirNew.z * kRearF * kU;
   travelM += fabsf(gv) * dt;
