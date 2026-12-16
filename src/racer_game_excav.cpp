@@ -2095,9 +2095,9 @@ void RacerGame::testSpillInput(float dt, ExcavatorInput* in) {
     return sunk;
   };
   // Burial only counts once the lift has begun and the bucket has risen
-  // 0.25 m out of its trench: while digging (phases 4-5) the shell is in the
+  // 0.60 m out of its trench (past the first moments of the lift): while digging (phases 4-5) the shell is in the
   // cut it made, which is not overflow burying it.
-  if (s.phase >= 6 && excav.tipY() > s.liftY0 + 0.25F) {
+  if (s.phase >= 6 && excav.tipY() > s.liftY0 + 0.60F) {
     float d = sunkNow();
     if (d > s.maxSunk) s.maxSunk = d;
   }

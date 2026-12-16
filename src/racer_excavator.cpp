@@ -589,6 +589,12 @@ void Excavator::cut() {
   float cutM3 = 0.0F, cutSoilM3 = 0.0F;
   int ovG[2] = {0, 0};
   float ovV[2] = {0.0F, 0.0F};
+  // Time-slice: once the bucket is full, the overflow sweep only visits every
+  // other radial slice; the parity alternates each frame, so every slice is
+  // swept within two frames.
+  static int ovParity = 0;
+  const bool slicing = roomM3 <= 0.0F || loadM3 >= heapedCapacityM3() - 0.02F;
+  if (slicing) ovParity ^= 1;
   for (int a = 0; a <= nr; a++) {
     float rs = rmin + (rmax - rmin) * (static_cast<float>(a) + 0.5F) / static_cast<float>(nr + 1);
     // Vertical extent of the profile at rs.
@@ -629,7 +635,7 @@ void Excavator::cut() {
         // Full. The rest of this band is overflow: take it out of the shell
         // and shed it after the sweep. Leaving it here is the bucket buried
         // in the snow it should have spilled over the lip.
-        if (roomM3 <= 0.0F) {
+        if (roomM3 <= 0.0F && (!slicing || (a & 1) == ovParity)) {
           float vol = 0.0F;
           int g = Terrain::carveBand(ix, iz, pl.y, ph.y, mat, 1 << 28, &vol);
           if (g > 0) {
@@ -829,27 +835,29 @@ int Excavator::pour(int want, float u, float v) {
 // each cell within 0.30 m of its lowest neighbour; cells the shell occupies
 // are skipped, so the pile cannot climb back up through the bucket. Unplaced
 // grams stay with the caller (still in the bucket, or accounted there).
+namespace {
+int spillFrame = 0;
+constexpr int kSpillDepositsPerFrame = 24;
+}  // namespace
+
 int Excavator::placeSpill(unsigned char mat, int massG, unsigned short dens) {
   if (massG <= 0 || dens == 0) return 0;
-  constexpr int kShellCap = 256;
-  constexpr int kTriedCap = 220;
-  static int shellX[kShellCap], shellZ[kShellCap];
-  static int triedX[kTriedCap], triedZ[kTriedCap];
-  int shellN = 0;
-  int triedN = 0;
-  auto noteShell = [&](float u, float v, float lat) {
-    if (shellN >= kShellCap) return;
-    Vec4 p = bucketPoint(u, v, lat);
-    int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
-    for (int i = 0; i < shellN; i++) {
-      if (shellX[i] == ix && shellZ[i] == iz) return;
-    }
-    shellX[shellN] = ix;
-    shellZ[shellN] = iz;
-    shellN++;
+  // Shell cells marked in a small grid around the tip. The old version
+  // sampled the shell 17 x 9 x 9 and searched lists linearly (ms per call).
+  constexpr int kG = 40;  // cells, +-2 m around the tip
+  static unsigned char shellM[kG * kG], triedM[kG * kG];
+  static unsigned char stamp = 0;
+  stamp++;
+  if (stamp == 0) {
+    for (int i = 0; i < kG * kG; i++) shellM[i] = triedM[i] = 0;
+    stamp = 1;
+  }
+  const int cx = Terrain::cellOf(tipW.x), cz = Terrain::cellOf(tipW.z);
+  auto idx = [&](int ix, int iz) {
+    int gx = ix - cx + kG / 2, gz = iz - cz + kG / 2;
+    if (gx < 0 || gz < 0 || gx >= kG || gz >= kG) return -1;
+    return gz * kG + gx;
   };
-  // The whole shell, not just the outline: a cell under the middle of the
-  // mouth is as much "the bucket" as the teeth, and spill must not land there.
   auto inside = [](float u, float v) {
     bool in = false;
     for (int e = 0; e < kProfileN; e++) {
@@ -862,30 +870,34 @@ int Excavator::placeSpill(unsigned char mat, int massG, unsigned short dens) {
     }
     return in;
   };
-  for (int iu = 0; iu <= 16; iu++) {
-    float u = -0.02F + 1.08F * static_cast<float>(iu) / 16.0F;
-    for (int iv = 0; iv <= 8; iv++) {
-      float v = -0.02F + 0.56F * static_cast<float>(iv) / 8.0F;
+  for (int iu = 0; iu <= 10; iu++) {
+    float u = -0.02F + 1.08F * static_cast<float>(iu) / 10.0F;
+    for (int iv = 0; iv <= 5; iv++) {
+      float v = -0.02F + 0.56F * static_cast<float>(iv) / 5.0F;
       if (!inside(u, v) && !(iv == 0 && u >= 0.0F && u <= 1.0F)) continue;
-      for (int k = -4; k <= 4; k++) noteShell(u, v, kBucketHalfWM * 0.25F * static_cast<float>(k));
+      for (int k = -4; k <= 4; k++) {
+        Vec4 p = bucketPoint(u, v, kBucketHalfWM * 0.25F * static_cast<float>(k));
+        int id = idx(Terrain::cellOf(p.x), Terrain::cellOf(p.z));
+        if (id >= 0) shellM[id] = stamp;
+      }
     }
   }
   int left = massG;
+  static int budgetFrame = -1, budget = 0;
+  if (budgetFrame != spillFrame) {
+    budgetFrame = spillFrame;
+    budget = kSpillDepositsPerFrame;
+  }
   auto consider = [&](float u, float v, float lat) {
-    if (left <= 0) return;
+    if (left <= 0 || budget <= 0) return;
     Vec4 p = bucketPoint(u, v, lat);
     int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
-    for (int i = 0; i < shellN; i++) {
-      if (shellX[i] == ix && shellZ[i] == iz) return;
+    int id = idx(ix, iz);
+    if (id >= 0) {
+      if (shellM[id] == stamp || triedM[id] == stamp) return;
+      triedM[id] = stamp;
     }
-    for (int i = 0; i < triedN; i++) {
-      if (triedX[i] == ix && triedZ[i] == iz) return;
-    }
-    if (triedN < kTriedCap) {
-      triedX[triedN] = ix;
-      triedZ[triedN] = iz;
-      triedN++;
-    }
+    budget--;
     int put = Terrain::depositPile(ix, iz, mat, left, dens);
     if (put > 0) left -= put;
   };
@@ -938,6 +950,7 @@ int Excavator::spillOver(int want) {
 }
 
 void Excavator::update(float dt, const ExcavatorInput& in) {
+  spillFrame++;
   unsigned int t0 = cyc();
   const float q1o = q1, q2o = q2, q3o = q3;
   hydraulics(dt, in);
