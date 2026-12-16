@@ -167,7 +167,10 @@ inline float hillPlaneClear(float x, float y, float z, float yaw, float pitch, f
 // hub misreads a tire resting on a slope by R (1/cos - 1).
 inline float hillTireClear(float wx, float wy, float wz, float radius) {
   const float kU = Terrain::kUnitsPerMetre;
-  const float e = 0.25F * kU;
+  // Baseline of about a tire's width: a 0.25 m baseline reads the walls of
+  // the rut the tire packs (0.1 m cells) as a 35 degree slope and called a
+  // tire resting in its rut 10 cm buried.
+  const float e = 0.6F * kU;
   float g = Terrain::heightAt(wx, wz);
   float gx = (Terrain::heightAt(wx + e, wz) - Terrain::heightAt(wx - e, wz)) / (2.0F * e);
   float gz = (Terrain::heightAt(wx, wz + e) - Terrain::heightAt(wx, wz - e)) / (2.0F * e);
