@@ -60,6 +60,8 @@ unsigned gCyc = 0;
 unsigned gWorst = 0;
 unsigned gBuild = 0;
 unsigned gWorstBuild = 0;
+unsigned long long gSkyBuildC = 0, gSkyRenderC = 0, gFogC = 0, gDrawAllC = 0;
+int gProfN = 0;
 
 inline unsigned cyc() {
   unsigned c;
@@ -603,7 +605,11 @@ struct SkyCam {
   float tanY, tanX;
 };
 // point on the plane at depth d (along f), at camera-plane offsets x (right), y (up)
+float gSkyK = 1.0F;  // layer depth scale: later layers sit nearer (no z-fighting)
 inline V3 skyPt(const SkyCam& c, float d, float x, float y) {
+  d *= gSkyK;
+  x *= gSkyK;
+  y *= gSkyK;
   return V3(c.e[0] + c.f[0] * d + c.r[0] * x + c.u[0] * y, c.e[1] + c.f[1] * d + c.r[1] * x + c.u[1] * y,
             c.e[2] + c.f[2] * d + c.r[2] * x + c.u[2] * y);
 }
@@ -663,32 +669,69 @@ void skyBand(B& b, const SkyCam& c, float y0, float y1, const SC& c0, const SC& 
   skyQuad(b, skyPt(c, d, -X, y0), skyPt(c, d, X, y0), skyPt(c, d, X, y1), skyPt(c, d, -X, y1), c0, c0, c1, c1);
 }
 
-void skyMountains(B& b, const SkyCam& c, float yH, float seed, float heightAng, const SC& body, float hazeMix,
+// Mountain ridge heights by world azimuth, tabulated once (radians of
+// elevation at the ridge, 0..heightAng).
+constexpr int kRidgeN = 512;
+float gRidge[2][kRidgeN];
+bool gRidgeInit = false;
+void initRidges() {
+  static const float seed[2] = {1.7F, 4.2F};
+  static const float hang[2] = {0.20F, 0.115F};
+  for (int r = 0; r < 2; r++)
+    for (int i = 0; i < kRidgeN; i++) gRidge[r][i] = skyRidge(6.2831853F * i / kRidgeN, seed[r]) * tanf(hang[r]);
+  gRidgeInit = true;
+}
+inline float ridgeAt(int r, float az) {
+  float u = az * (kRidgeN / 6.2831853F);
+  int i = static_cast<int>(floorf(u));
+  float t = u - static_cast<float>(i);
+  i %= kRidgeN;
+  if (i < 0) i += kRidgeN;
+  int j = (i + 1) % kRidgeN;
+  return gRidge[r][i] + (gRidge[r][j] - gRidge[r][i]) * t;
+}
+inline float fastAtan(float t) {  // |err| < 0.005 rad
+  float a = t < 0.0F ? -t : t;
+  float r;
+  if (a <= 1.0F) {
+    r = a / (1.0F + 0.28F * a * a);
+  } else {
+    r = 1.5707963F - a / (a * a + 0.28F);
+  }
+  return t < 0.0F ? -r : r;
+}
+
+// Silhouette strip of one mountain range, x columns across the backdrop
+// plane, ridge from the azimuth table. All sky pieces sit on the SAME plane
+// (depth d) and are drawn in painter's order: equal depth passes GEQUAL, so
+// Each layer is drawn on its own plane, 4% nearer than the previous one
+// (gSkyK), so later layers win by a wide depth margin. Layers 0.1% apart
+// z-fought and showed as pale vertical bars; equal planes z-fought too.
+void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int range, const SC& body, float hazeMix,
                   float d) {
-  const int N = 40;
-  float X = kSkyD * c.tanX * 1.3F;
-  float step = 2.0F * X / N;
+  const int N = 32;
+  const float X = d * c.tanX * 1.3F;
+  const float step = 2.0F * X / N;
+  const float hmax = range == 0 ? tanf(0.20F) : tanf(0.115F);
   SC top = mixSC(body, kSHaze, hazeMix);
   SC foot = mixSC(body, kSHaze, hazeMix + 0.6F);
   float px[N + 1], py[N + 1];
+  SC pc[N + 1];
+  const float inv = 1.0F / (d * hl);
   for (int i = 0; i <= N; i++) {
     float x = -X + step * i;
-    // world azimuth of the view ray through this column
-    float dx = c.f[0] * kSkyD + c.r[0] * x, dz = c.f[2] * kSkyD + c.r[2] * x;
-    float az = atan2f(dx, dz);
-    float h = skyRidge(az, seed) * tanf(heightAng) * kSkyD;
+    float h = ridgeAt(range, yaw + fastAtan(x * inv));
     px[i] = x;
-    py[i] = yH + h;
+    // ridge elevation is an angle above the horizontal; on the plane that
+    // is h * d / hl in the up direction (ignores roll, which is zero)
+    py[i] = yH + h * d;
+    float rel = h / hmax;
+    pc[i] = rel > 0.6F ? mixSC(top, kSSnow, (rel - 0.6F) * 2.2F * (1.0F - hazeMix)) : top;
   }
-  float yBase = yH - kSkyD * c.tanY * 0.6F;
+  float yBase = yH - d * c.tanY * 0.6F;
   for (int i = 0; i < N; i++) {
-    SC t0 = top, t1 = top;
-    float rel0 = (py[i] - yH) / (tanf(heightAng) * kSkyD);
-    float rel1 = (py[i + 1] - yH) / (tanf(heightAng) * kSkyD);
-    if (rel0 > 0.6F) t0 = mixSC(top, kSSnow, (rel0 - 0.6F) * 2.2F * (1.0F - hazeMix));
-    if (rel1 > 0.6F) t1 = mixSC(top, kSSnow, (rel1 - 0.6F) * 2.2F * (1.0F - hazeMix));
     skyQuad(b, skyPt(c, d, px[i], yBase), skyPt(c, d, px[i + 1], yBase), skyPt(c, d, px[i + 1], py[i + 1]),
-            skyPt(c, d, px[i], py[i]), foot, foot, t1, t0);
+            skyPt(c, d, px[i], py[i]), foot, foot, pc[i + 1], pc[i]);
   }
 }
 
@@ -702,17 +745,20 @@ void skyDisc(B& b, const SkyCam& c, float cx, float cy, float rx, float ry, cons
   }
 }
 
-// Opaque cloud puff: fan of triangles, flat-ish bottom, white top fading to
-// a light blue-grey underside. Small triangles, all on the sky plane.
-void skyPuff(B& b, const SkyCam& c, float cx, float cy, float rx, float ry, const SC& top, const SC& bot, float d) {
-  const int n = 14;
-  for (int i = 0; i < n; i++) {
-    float a0 = 6.2831853F * i / n, a1 = 6.2831853F * (i + 1) / n;
-    float s0 = sinf(a0), s1 = sinf(a1);
-    float y0 = cy + s0 * ry * (s0 < 0 ? 0.45F : 1.0F);
-    float y1 = cy + s1 * ry * (s1 < 0 ? 0.45F : 1.0F);
-    SC c0 = s0 < 0 ? bot : top, c1 = s1 < 0 ? bot : top;
-    skyTri(b, skyPt(c, d, cx, cy), skyPt(c, d, cx + cosf(a0) * rx, y0), skyPt(c, d, cx + cosf(a1) * rx, y1), top, c0, c1);
+// Low-poly cloud bank: flat-ish bottom, lumpy top, white top and a light
+// blue-grey underside. w, h in plane units.
+void skyBank(B& b, const SkyCam& c, float cx, float cy, float w, float h, float d) {
+  static const float px[12] = {-1.00F, -0.62F, -0.30F, 0.05F, 0.38F, 0.72F, 1.00F, 0.80F, 0.30F, -0.25F, -0.75F, -0.95F};
+  static const float py[12] = {-0.30F, -0.40F, -0.36F, -0.42F, -0.38F, -0.40F, -0.25F, 0.40F, 1.00F, 0.62F, 0.85F, 0.22F};
+  static const SC top = {255.0F, 255.0F, 255.0F, 128.0F};
+  static const SC mid = {240.0F, 244.0F, 252.0F, 128.0F};
+  static const SC bot = {196.0F, 208.0F, 232.0F, 128.0F};
+  V3 pv[12];
+  for (int i = 0; i < 12; i++) pv[i] = skyPt(c, d, cx + px[i] * w, cy + py[i] * h);
+  V3 m = skyPt(c, d, cx, cy + 0.1F * h);
+  for (int i = 0; i < 12; i++) {
+    int j = (i + 1) % 12;
+    skyTri(b, m, pv[i], pv[j], mid, py[i] < 0.0F ? bot : top, py[j] < 0.0F ? bot : top);
   }
 }
 
@@ -756,7 +802,9 @@ void buildSky() {
   // horizon: where the view ray is horizontal. Elevation angle of forward.
   float pitch = asinf(c.f[1] > 1.0F ? 1.0F : (c.f[1] < -1.0F ? -1.0F : c.f[1]));
   float yH = -tanf(pitch) * d;
-  // gradient
+  if (!gRidgeInit) initRidges();
+  gSkyK = 1.0F;
+  // gradient (one plane, painter's order from here on)
   B& bb = gB[Body];
   float yMid = yH + tanf(0.30F) * d;
   float yZen = yH + tanf(1.1F) * d;
@@ -764,47 +812,47 @@ void buildSky() {
   skyBand(bb, c, yH, yMid, kSHaze, kSMid, X);
   skyBand(bb, c, yMid, yZen, kSMid, kSZenith, X);
   skyBand(bb, c, yZen, Y + d, kSZenith, kSZenith, X);
-
-  B& sb = gB[Shadow];
-  // sun
+  // yaw of the view and horizontal length of forward
+  float hl = sqrtf(c.f[0] * c.f[0] + c.f[2] * c.f[2]);
+  if (hl < 0.05F) hl = 0.05F;
+  float yaw = atan2f(c.f[0], c.f[2]);
+  gSkyK = 0.96F;
+  // sun disc: placed low in the sky toward the light's azimuth so it is
+  // actually seen (the lighting sun is ~55 deg up, out of most views)
   {
+    const float saz = atan2f(-0.459F, 0.408F), sel = 0.34F;
     float sx, sy;
-    if (skyOffset(c, -0.459F, 0.816F, 0.408F, d, sx, sy)) {
-      SC glow = kSSun;
-      glow.a = 30.0F;
-      SC none = kSSun;
-      none.a = 0.0F;
-      skyDisc(sb, c, sx, sy, d * 0.20F, d * 0.20F, glow, none, d * 0.999F, 18);
-      SC core = kSSun;
-      core.a = 120.0F;
-      skyDisc(sb, c, sx, sy, d * 0.035F, d * 0.035F, core, core, d * 0.999F, 16);
+    if (skyOffset(c, sinf(saz) * cosf(sel), sinf(sel), cosf(saz) * cosf(sel), d, sx, sy)) {
+      SC halo = {222.0F, 230.0F, 246.0F, 128.0F};  // opaque, same plane
+      SC core = {255.0F, 250.0F, 222.0F, 128.0F};
+      skyDisc(bb, c, sx, sy, d * 0.085F, d * 0.085F, core, halo, d, 16);
+      skyDisc(bb, c, sx, sy, d * 0.040F, d * 0.040F, core, core, d, 16);
     }
   }
-  // clouds: opaque flat-bottomed puffs in the Body batch (after the
-  // mountains would cover them, so drawn as part of the far range layer:
-  // placed slightly nearer than the gradient, farther than the mountains).
-  // Blended discs in the Shadow batch rendered as pale vertical bars.
+  gSkyK = 0.92F;
+  // cloud banks above the mountain line (far ridge tops out at 0.20 rad)
   {
-    static const float caz[5] = {0.4F, 1.9F, 3.3F, 4.6F, 5.6F};
-    static const float cel[5] = {0.42F, 0.30F, 0.55F, 0.36F, 0.48F};
-    static const float cs[5] = {1.0F, 0.7F, 1.2F, 0.8F, 0.9F};
-    SC cc = {250.0F, 251.0F, 255.0F, 128.0F};
-    SC cb = {226.0F, 232.0F, 246.0F, 128.0F};
-    for (int i = 0; i < 5; i++) {
+    static const float caz[7] = {0.3F, 1.2F, 2.1F, 2.9F, 3.8F, 4.7F, 5.5F};
+    static const float cel[7] = {0.33F, 0.27F, 0.38F, 0.30F, 0.36F, 0.28F, 0.41F};
+    static const float cw[7] = {0.22F, 0.15F, 0.26F, 0.17F, 0.24F, 0.16F, 0.20F};
+    for (int i = 0; i < 7; i++) {
       float dx = sinf(caz[i]) * cosf(cel[i]), dy = sinf(cel[i]), dz = cosf(caz[i]) * cosf(cel[i]);
       float x, y;
       if (!skyOffset(c, dx, dy, dz, d, x, y)) continue;
-      float s = cs[i] * d;
-      skyPuff(bb, c, x, y, 0.13F * s, 0.030F * s, cc, cb, d * 0.999F);
-      skyPuff(bb, c, x + 0.06F * s, y + 0.010F * s, 0.07F * s, 0.026F * s, cc, cb, d * 0.999F);
-      skyPuff(bb, c, x - 0.07F * s, y + 0.004F * s, 0.06F * s, 0.020F * s, cc, cb, d * 0.999F);
+      float w = cw[i] * d, h = cw[i] * 0.30F * d;
+      if (x + w < -X || x - w > X) continue;
+      skyBank(bb, c, x, y, w, h, d);
+      skyBank(bb, c, x + 0.45F * w, y + 0.25F * h, 0.55F * w, 0.8F * h, d);
     }
   }
-  // mountains
-  skyMountains(bb, c, yH, 1.7F, 0.20F, kSFarM, 0.40F, d * 0.998F);
-  skyMountains(bb, c, yH, 4.2F, 0.115F, kSNearM, 0.08F, d * 0.996F);
+  // mountains (far, then near)
+  gSkyK = 0.88F;
+  skyMountains(bb, c, yH, yaw, hl, 0, kSFarM, 0.40F, d);
+  gSkyK = 0.84F;
+  skyMountains(bb, c, yH, yaw, hl, 1, kSNearM, 0.08F, d);
+  gSkyK = 1.0F;
   gSkyE[0] = bb.n;
-  gSkyE[1] = sb.n;
+  gSkyE[1] = gB[Shadow].n;
 }
 }  // namespace
 #endif
@@ -834,7 +882,9 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   // The ground (and lines) chains must be done before StaPip's programs go
   // back into VU1 micro memory over theirs.
 #ifndef RACER_NO_SKY
+  unsigned skyB0 = cyc();
   buildSky();  // appended after the machines, drawn first (depth farther than everything)
+  gSkyBuildC += cyc() - skyB0;
 #endif
   tyra_prof_wait_vif1();
   stapip->core.reinitVU1Programs();
@@ -842,6 +892,7 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   // Sky first: opaque gradient + mountains (Body range), then blended sun
   // glow and clouds (Shadow range). Depth test stays standard: the sky is
   // far behind the terrain, so anything drawn later wins.
+  unsigned skyR0 = cyc();
   for (int q = 0; q < 2; q++) {
     B& b = gB[q == 0 ? Body : Shadow];
     int s0 = gSkyS[q], n = gSkyE[q] - gSkyS[q];
@@ -857,6 +908,7 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     b.bag.vertices = sv;
     b.color.many = sc;
   }
+  gSkyRenderC += cyc() - skyR0;
 #endif
   // Shadow first (blended over the ground), then the machine.
   const int order[kBatches] = {Shadow, Body, Tread, Paint};
@@ -873,7 +925,11 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     // distance from the camera (StaPip writes no GS fog F). Only batches
     // that reach past the fog start pay for it; the batch is rebuilt or
     // recopied from the cache every frame, so this never accumulates.
-    if (order[k] != Shadow) fogBatch(b.v, b.c, bn);
+    {
+      unsigned f0 = cyc();
+      if (order[k] != Shadow) fogBatch(b.v, b.c, bn);
+      gFogC += cyc() - f0;
+    }
 #endif
     Gfx::syncRange(b.v, sizeof(Vec4) * bn);
     Gfx::syncRange(b.c, sizeof(Color) * bn);
@@ -895,6 +951,16 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   Lines::invalidateProgram();
   gCyc = cyc() - t0;
   if (gCyc > gWorst) gWorst = gCyc;
+#if defined(RACER_TEST_DOZER) || defined(RACER_SKY_PROF)
+  gDrawAllC += gCyc;
+  if (++gProfN == 240) {
+    const float k = 1000.0F / 294912000.0F / 240.0F;
+    printf("SKYPROF avg ms/frame: skyBuild=%.3f skyRender=%.3f machineFog=%.3f drawAll=%.3f build(last)=%.3f\n",
+           gSkyBuildC * k, gSkyRenderC * k, gFogC * k, gDrawAllC * k, gBuild * 1000.0F / 294912000.0F);
+    gProfN = 0;
+    gSkyBuildC = gSkyRenderC = gFogC = gDrawAllC = 0;
+  }
+#endif
 }
 
 namespace {
