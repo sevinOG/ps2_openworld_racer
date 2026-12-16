@@ -117,8 +117,10 @@ void RacerGame::updateInDozer(float dt) {
 void RacerGame::updateDozerCamera(float dt) {
   const Dozer& D = dozer;
   if (firstPerson) {
-    Vec4 eye = D.trackPoint(-0.3F, 2.55F, 0.0F);
-    float pitch = -0.28F;
+    // C1: eye at the cab roof line, pitched less down, so the blade sits in
+    // the lower third and the ground ahead of it is visible.
+    Vec4 eye = D.trackPoint(-0.3F, 2.85F, 0.0F);
+    float pitch = -0.08F;
     float cp = cosf(pitch);
     camPos = eye;
     camLook = Vec4(eye.x + sinf(D.yaw) * cp * 4.0F, eye.y + sinf(pitch) * 4.0F, eye.z + cosf(D.yaw) * cp * 4.0F);
