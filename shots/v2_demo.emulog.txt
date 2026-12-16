@@ -1,0 +1,199 @@
+[    0.0392] Couldn't find translation for system language C, using en instead
+[    0.0396] Loaded translation file for language en-US
+[    0.0774] PCSX2 v2.8.2
+[    0.0774] Savestate version: 0x9a590000
+[    0.0774] 
+[    0.0774] 
+[    0.0774] Host Machine Init:
+[    0.0775]   Operating System = Debian GNU/Linux 13
+[    0.0775]   Available RAM    = 13575 MB (13.26 GB)
+[    0.0775]   Physical RAM     = 16002 MB (15.63 GB)
+[    0.0775] 
+[    0.0775]   Processor        = Intel Xeon
+[    0.0775]   Core Count       = 8 cores
+[    0.0775]   Thread Count     = 8 threads
+[    0.0775]   Cluster Count    = 1 clusters
+[    0.0775] CPU Extensions Detected:
+[    0.0775]   AVX AVX2 AVX512F
+[    0.0775] 
+[    0.0835] SDLInputSource: Using Controller DB from resources.
+[    0.0983] SDLInputSource: 759 gamepad mappings are loaded.
+[    0.2185] Loading BIOS...
+[    0.2186] BIOS Found: USA     v02.30(20/02/2008)  Console 20080220-175343
+[    0.2230] BIOS rom1 module not found, skipping...
+[    0.2230] BIOS rom2 module not found, skipping...
+[    0.2230] Opening CDVD...
+[    0.2266] Disc changed to .
+[    0.2267]   Name: racer_demo [?]
+[    0.2267]   Serial: racer_demo
+[    0.2267]   Version: 
+[    0.2267]   CRC: FAACB134
+[    0.2267] Applying settings...
+[    0.2270] GameDB: Has not been initialized yet, initializing...
+[    0.2775] GameDB: 12841 games on record (loaded in 50.46ms)
+[    0.2798] Reopening memory cards...
+[    0.2798] McdSlot 0 [File]: Mcd001.ps2 [8 MB, Formatted]
+[    0.2799] McdSlot 1 [File]: Mcd002.ps2 [8 MB, UNFORMATTED]
+[    0.2806] HLE Host: Set 'host:' root path to: /workspace/v2_out
+[    0.2807] EE/iR5900 Recompiler Reset
+[    0.6225] Opening GS...
+[    0.6234] (CreateVulkanInstance) vkCreateInstance failed:  (-9: VK_ERROR_INCOMPATIBLE_DRIVER)
+[    0.6351] (GetRefreshRateFromXRandR) Modeline is invalid: 0/0/0
+[    0.6351] Surface refresh rate: 60 Hz
+[    0.6353] Loading EGL from libEGL.so...
+[    0.6355] Loading EGL from libEGL.so.1...
+[    0.6603] GLAD EGL Version: 1.0
+[    0.6603] Using EGL platform EGL_EXT_platform_x11.
+[    0.6625] eglInitialize() version: 1.5
+[    0.6626] GLAD EGL Version: 1.5
+[    0.6626] eglCreateContext() failed: 0x3009
+[    0.6773] Got GL version 4.5
+[    0.6773] Negative swap interval/tear-control is NOT supported
+[    0.6799] GL_VENDOR: Mesa
+[    0.6799] GL_VERSION: 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1
+[    0.6799] GL_RENDERER: llvmpipe (LLVM 19.1.7, 256 bits)
+[    0.6799] GL_SHADING_LANGUAGE_VERSION: 4.50
+[    0.6800] GL: Using hardware for point expansion, vertex expanding for line expansion and vertex expanding for sprite expansion.
+[    0.6823] 1 program binary formats supported by driver
+[    0.6824] Read 157 entries from '/home/box/.config/PCSX2/cache/gl_programs.idx'
+[    0.8559] OpenGL Graphics Driver Info:
+[    0.8559] OpenGL Context:
+[    0.8559] 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1
+[    0.8559] Mesa llvmpipe (LLVM 19.1.7, 256 bits)
+[    0.8559] GLSL: 4.50
+[    0.8607] Opening SPU2...
+[    0.8617] Creating Null audio stream, sample rate = 48000, expansion = Disabled, buffer = 50, latency = 20, stretching enabled, driver = , device = 
+[    0.8617] Initializing Pad...
+[    0.8617] Initializing SIO2...
+[    0.8617] Initializing SIO0...
+[    0.8617] Opening DEV9...
+[    0.8657] Opening USB...
+[    0.8657] Opening FW...
+[    0.8699] VM subsystems initialized in 651.91 ms
+[    0.8705] Failed to inhibit screen saver.
+[    0.8707] Failed to inhibit screen saver.
+[    0.8902] # Initialize memory (rev:4.00, ctm:196Mhz, cpuclk:147Mhz detected)
+[    0.9181] 
+[    0.9181] PlayStation 2 ======== Hard reset boot
+[    0.9184]  ROMGEN=2008-0220, IOP info (CPUID=1f, CACH_CONFIG=14000200, 2MB, IOP mode)
+[    0.9185]  <20080220-175343,ROMconf,PS20230WC20080220.bin:11824>
+[    0.9217] # Total accessable memory size: 32 MB (B:2:8:0) (400:2:7c30)
+[    0.9229] # TLB spad=0 kernel=1:12 default=13:30 extended=31:38
+[    1.0040] # Initialize Start.
+[    1.0056] # Initialize GS ...
+[    1.0056] # Initialize INTC ...
+[    1.0056] # Initialize TIMER ...
+[    1.0060] # Initialize DMAC ...
+[    1.0064] # Initialize VU1 ...
+[    1.0067] # Initialize VIF1 ...
+[    1.0107] # Initialize GIF ...
+[    1.0107] # Initialize VU0 ...
+[    1.0108] # Initialize VIF0 ...
+[    1.0111] # Initialize IPU ...
+[    1.0115] # Initialize FPU ...
+[    1.0115] # Initialize User Memory ...
+[    1.0476] # Initialize Scratch Pad ...
+[    1.0477] # Initialize Done.
+[    1.0484] 
+[    1.0485] EE DECI2 Manager version 0.06 Sep  5 2006 12:57:08
+[    1.0485]   CPUID=2e20, BoardID=0, ROMGEN=2008-0220, 32M
+[    1.0485] 
+[    1.0537] ELF Loading: host:racer_demo.elf, Game CRC = FAACB134, EntryPoint = 0x00100000
+[    1.0588] 
+[    1.0588] IOP Realtime Kernel Ver.0.9.1
+[    1.0589]     Copyright 1999 (C) Sony Computer Entertainment Inc. 
+[    1.0593] Reboot service module.(99/11/10)
+[    1.0611] cdvd driver module version 0.1.1 (C)SCEI
+[    1.0615] Load File service.(99/11/05)
+[    1.0615] Multi Threaded Fileio module.(99/11/15) 
+[    1.0615] iop heap service (99/11/03)
+[    1.0878] loadelf: fname host:racer_demo.elf secname all
+[    1.0879] loadelf version 3.30
+[    1.0882] Input ELF format filename = host:racer_demo.elf
+[    1.0904] 1 00100000 002af750 ...........................................
+[    1.0904] Loaded, host:racer_demo.elf
+[    1.0904] start address 0x100000
+[    1.0904] gp address 00000000
+[    1.0909] # Restart Without Memory Clear.
+[    1.1040] # Initialize GS ...
+[    1.1040] # Initialize INTC ...
+[    1.1040] # Initialize TIMER ...
+[    1.1040] # Initialize DMAC ...
+[    1.1040] # Initialize VU1 ...
+[    1.1041] # Initialize VIF1 ...
+[    1.1041] # Initialize GIF ...
+[    1.1041] # Initialize VU0 ...
+[    1.1041] # Initialize VIF0 ...
+[    1.1041] # Initialize IPU ...
+[    1.1042] # Initialize FPU ...
+[    1.1042] # Initialize Scratch Pad ...
+[    1.1042] # Restart Without Memory Clear Done.
+[    1.1042] ELF host:racer_demo.elf with entry point at 0x00100000 is executing.
+[    1.1043] ELF changed, active CRC FAACB134 (host:racer_demo.elf)
+[    1.1045] Applying core settings...
+[    1.1047] Updating CPU configuration...
+[    1.1301] EE/iR5900 Recompiler Reset
+[    1.1586] read/write allocate memory 4000
+[    1.1587] open name rom0:ROMVER flag 1 data 41378
+[    1.1589] open fd = 2
+[    1.1647] Get Reboot Request From EE
+[    1.1738] 
+[    1.1738] PlayStation 2 ======== Soft reboot
+[    1.1787] 
+[    1.1787] IOP Realtime Kernel Ver.0.9.1
+[    1.1787]     Copyright 1999 (C) Sony Computer Entertainment Inc. 
+[    1.1791] Reboot service module.(99/11/10)
+[    1.1805] cdvd driver module version 0.1.1 (C)SCEI
+[    1.1808] Load File service.(99/11/05)
+[    1.1808] Multi Threaded Fileio module.(99/11/15) 
+[    1.1809] iop heap service (99/11/03)
+[    1.2064] read/write allocate memory 4000
+[    1.2066] LOG: IRX: Loading iomanX...
+[    1.2079] LOG: IRX: iomanX loaded!
+[    1.2080] LOG: IRX: Loading fileXio...
+[    1.2086] IOX/File_Manager_Rpc: fileXio: fileXio RPC Server v1.00
+[    1.2086] Copyright (c) 2003 adresd
+[    1.2087] LOG: IRX: fileXio_irx loaded!
+[    1.2089] LOG: IRX: Loading sio2man...
+[    1.2097] LOG: IRX: Sio2man loaded!
+[    1.2099] LOG: IRX: Loading padman...
+[    1.2208] Pad Driver for OSD
+[    1.2210] LOG: IRX: Padman loaded!
+[    1.2213] LOG: Path3 initialized
+[    1.2219] open name rom0:ROMVER flag 1 data 41378
+[    1.2221] open fd = 2
+[    1.2223] UpdateVSyncRate: Mode Changed to NTSC.
+[    1.2224] UpdateVSyncRate: Mode Changed to NTSC.
+[    1.2226] LOG: Framebuffers, zBuffer set and allocated!
+[    1.2230] LOG: Drawing environment initialized!
+[    1.2232] LOG: Renderer core initialized!
+[    1.2233] LOG: Renderer texture initialized!
+[    1.2235] LOG: Clut set!
+[    1.2238] LOG: Frustum planes initialized!
+[    1.2242] LOG: RendererCore3D initialized!
+[    1.2721] LOG: Initializing pad
+[    1.2724] LOG: Pad state changed
+[    1.2726] Curent pad(0,0) status: EXECCMD
+[    1.4708] Pad: DS2 Config Finished - P1/S1 - AL: Off - AB: Usable - VS: Disabled - VL: Disabled - RB: D (0x00000000)
+[    1.5045] LOG: Pad is ready!
+[    1.5049] LOG: Enabling dual shock functions.
+[    1.5051] LOG: Pad state changed
+[    1.5051] Curent pad(0,0) status: EXECCMD
+[    1.5709] Pad: DS2 Config Finished - P1/S1 - AL: On - AB: Locked - VS: Disabled - VL: Disabled - RB: D (0x00000000)
+[    1.7712] Pad: DS2 Config Finished - P1/S1 - AL: On - AB: Locked - VS: Disabled - VL: Disabled - RB: D (0x00000000)
+[    1.8047] LOG: Pad is ready!
+[    1.8053] LOG: Pad has pressure sensitive buttons? 1
+[    1.8055] LOG: Pad state changed
+[    1.8056] Curent pad(0,0) status: EXECCMD
+[    2.0715] Pad: DS2 Config Finished - P1/S1 - AL: On - AB: Locked - VS: Disabled - VL: Disabled - RB: D+A+P (0x0003FFFF)
+[    2.2717] Pad: DS2 Config Finished - P1/S1 - AL: On - AB: Locked - VS: Disabled - VL: Disabled - RB: D+A+P (0x0003FFFF)
+[    2.3053] LOG: Pad is ready!
+[    2.3056] LOG: # of actuators: 2
+[    2.3059] LOG: padSetActAlign: 1
+[    2.3060] LOG: Pad state changed
+[    2.3060] Curent pad(0,0) status: EXECCMD
+[    2.3718] Pad: DS2 Config Finished - P1/S1 - AL: On - AB: Locked - VS: Normal - VL: Normal - RB: D+A+P (0x0003FFFF)
+[    2.3902] LOG: Pad is ready!
+[    2.3904] LOG: Pad initialized!
+[    2.3943] LOG: StaPipQBufferRenderer initialized
+[    2.5318] LINES vu program 992 words at 546 does not fit under 994, EE clip
