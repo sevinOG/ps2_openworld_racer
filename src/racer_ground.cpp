@@ -1010,7 +1010,12 @@ void GroundRenderer::buildEditDetail(int fcx, int fcz) {
     editDetailChainDirty = true;
     return;
   }
-  for (int s = 0; s < kEditChunkSlots; s++) {
+  // Start at a rotating slot so the stale-grid budget reaches every chunk
+  // in turn (from slot 0 the same few chunks took it while the slump ran).
+  static unsigned sRot = 0;
+  sRot += 5;
+  for (int t = 0; t < kEditChunkSlots; t++) {
+    const int s = static_cast<int>((static_cast<unsigned>(t) + sRot) % static_cast<unsigned>(kEditChunkSlots));
     const EditChunk& e = editChunks[s];
     if (e.cx == 0x7fffffff) continue;
     if (editChunkDrawnRing(e.cx, e.cz)) emitEditChunk(e.cx, e.cz, 0);
@@ -2154,9 +2159,23 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   // edge or in the outer LOD (the draw signature covers the rest).
   bool focusMatters = (fcx != editBuiltFx || fcz != editBuiltFz) &&
                       (editNearOuter(fcx, fcz) || editNearOuter(editBuiltFx, editBuiltFz));
-  if (editDetailDirty || changedN > 0 || changedAll || sig != editBuiltSig || focusMatters) {
+  // Perf (integration dec16b): height/colour-only changes (the dozer's slump
+  // keeps bumping chunk versions every frame for up to 22 s after a pass)
+  // rebuild the edited-chunk mesh at most every 4th frame, and so does the
+  // stale-grid catch-up (6 grids per build: with the slump re-staling the
+  // pass every frame it ran every frame, 1.2-1.8 ms on the away bench). The
+  // pending flag and the invalidation box are kept, so the mesh catches up
+  // within 3 frames. Edited chunks are the coarse ring / outer LOD (the fine
+  // patches near the camera are rebuilt separately); a draw-set or focus
+  // change still rebuilds at once.
+  const bool editMust = changedAll || sig != editBuiltSig || focusMatters;
+  const bool editSoft = editDetailDirty || changedN > 0 || staleWaiting;
+  if (editMust || (editSoft && frame - editBuiltFrame >= 4u)) {
     V1T(7, buildEditDetail(fcx, fcz));
     editBuiltSig = sig;
+    editBuiltFrame = frame;
+  } else if (editSoft) {
+    editDetailDirty = true;
   }
 #ifdef RACER_TYRA_DRAW
   // The pre-chain path: one deferred StaPip submission per frame.

@@ -303,6 +303,7 @@ private:
   int editFcx = 0x7fffffff, editFcz = 0x7fffffff;
   int editBuiltFx = 0x7fffffff, editBuiltFz = 0x7fffffff;
   unsigned editBuiltSig = 0;
+  unsigned editBuiltFrame = 0;  // frame of the last buildEditDetail (soft-trigger throttle)
   bool gvNbValid = false;  // emitEditChunk passes neighbour bits to editGridVertex
   bool gvNb[4] = {};
   Tyra::Vec4 eyePos, eyeLook;
