@@ -5226,6 +5226,9 @@ void RacerGame::loop() {
   engine->renderer.renderer3D.usePipeline(stapip);
 #ifndef RACER_EXCAV_WIRE
   Solid::init();
+#ifdef RACER_V4_SPRAY
+  Solid::setZBufferAddress(engine->renderer.core.gs.zBuffer.address);
+#endif
   Solid::begin(camPos);
   Solid::setActiveSlot(inExcav ? Solid::kCacheExcav : inDozer ? Solid::kCacheDozer : inSkid ? Solid::kCacheSkid :
                        inLoader ? Solid::kCacheLoader : inGrader ? Solid::kCacheGrader : inCrane ? Solid::kCacheCrane :

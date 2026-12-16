@@ -49,6 +49,14 @@ void tri(int b, const V3& p0, const V3& p1, const V3& p2, const Tyra::Color& col
 void quad(int b, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const Tyra::Color& col);
 void quadUV(int b, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv,
             const Tyra::Color& col);
+#ifdef RACER_V4_SPRAY
+// V4 spray: textured triangle into the spray batch (uv 0..1, colour tints,
+// alpha 128 = opaque). Drawn by drawAll after the machines.
+void setZBufferAddress(unsigned pageAddr);
+void sprayBegin();
+void sprayTri(const V3& p0, const V3& p1, const V3& p2, float u0, float v0, float u1, float v1, float u2,
+              float v2, const Tyra::Color& col);
+#endif
 void triRaw(int b, const V3& p0, const V3& p1, const V3& p2, const Tyra::Color& c0, const Tyra::Color& c1,
             const Tyra::Color& c2);
 // Smooth (Gouraud) variants, lit per vertex from outward unit normals n[]
