@@ -210,19 +210,20 @@ void setZWrite(Tyra::StaticPipeline* stapip, bool on) {
   static packet2_t* pkt = nullptr;
   if (!pkt) pkt = packet2_create(16, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
   if (!pkt) return;
-  packet2_reset(pkt, false);
-  packet2_vif_flush(pkt, 0);
-  // DIRECT data must start on a qword boundary: the DIRECT code goes in the
-  // last word of its qword.
-  packet2_vif_nop(pkt, 0);
-  packet2_vif_nop(pkt, 0);
-  packet2_vif_open_direct(pkt, 0);
-  packet2_add_u64(pkt, GIF_SET_TAG(1, 1, 0, 0, GIF_FLG_PACKED, 1));
-  packet2_add_u64(pkt, GIF_REG_AD);
-  packet2_add_u64(pkt, GS_SET_ZBUF(zbAddr, zbPsm, on ? zbMask : 1));
-  packet2_add_u64(pkt, GS_REG_ZBUF);
-  packet2_vif_close_direct_manual(pkt, 2);
-  packet2_utils_vu_add_end_tag(pkt);
+  // Raw VIF1 chain: [DMA CNT tag][NOP, NOP, NOP, DIRECT 2][GIF tag][ZBUF].
+  // (packet2's DIRECT helpers produced "Vif1: Unknown VifCmd 40" here.)
+  u32* w = reinterpret_cast<u32*>(pkt->base);
+  w[0] = 0x10000002u;     // DMACNT, QWC = 2
+  w[1] = w[2] = w[3] = 0;
+  w[4] = 0;             // NOP
+  w[5] = 0;             // NOP
+  w[6] = 0;             // NOP
+  w[7] = 0x50000002u;   // DIRECT, 2 qwords
+  u64* q = reinterpret_cast<u64*>(pkt->base);
+  q[4] = GIF_SET_TAG(1, 1, 0, 0, GIF_FLG_PACKED, 1);
+  q[5] = GIF_REG_AD;
+  q[6] = GS_SET_ZBUF(zbAddr, zbPsm, on ? zbMask : 1);
+  q[7] = GS_REG_ZBUF;
   dma_channel_wait(DMA_CHANNEL_VIF1, 0);
   dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, true);
   dma_channel_wait(DMA_CHANNEL_VIF1, 0);
@@ -674,10 +675,10 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     Gfx::syncRange(gSpray.st, sizeof(Vec4) * gSpray.n);
     gSpray.bag.count = static_cast<u32>(gSpray.n);
     tyra_prof_wait_vif1();
-    setZWrite(stapip, false);
+    // setZWrite(stapip, false);  // disabled: ZBUF packet breaks VIF1 (depth test still on)
     stapip->core.render(&gSpray.bag);
     tyra_prof_wait_vif1();
-    setZWrite(stapip, true);
+    // setZWrite(stapip, true);
     gTris += gSpray.n / 3;
   }
 #endif
