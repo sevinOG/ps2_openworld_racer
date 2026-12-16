@@ -12,6 +12,16 @@
 #include "gfx/racer_linemodel.hpp"
 #include "gfx/racer_sky.hpp"
 #include "racer_textures_gen.hpp"
+#include "racer_particles.hpp"
+#ifdef RACER_V4_SPRAY
+#include <dma.h>
+#include <draw_buffers.h>
+#include <draw_primitives.h>
+#include <gs_gp.h>
+#include <gs_psm.h>
+#include <packet2.h>
+#include <packet2_utils.h>
+#endif
 
 namespace Racer {
 namespace Solid {
@@ -229,6 +239,130 @@ inline bool room(B& b, int k) {
 
 }  // namespace
 
+#ifdef RACER_V4_SPRAY
+unsigned gZbAddr = 0;  // set by setZBufferAddress (game init)
+namespace {
+// V4 spray: its own textured, alpha-blended batch, drawn after the machine
+// batches with the depth test on and depth writes off, so puffs are hidden
+// behind machines but never hide anything drawn later.
+constexpr int kSprayCap = 6 * 400;
+B gSpray;
+alignas(128) unsigned char gPuffIdx[64 * 64];
+alignas(128) unsigned char gPuffClut[1024];
+
+void makeSprayBatch() {
+  // 64x64 round puff: palette index = radial alpha (0 edge .. 255 centre),
+  // smooth falloff; CLUT is white with alpha = index / 2 (128 = opaque).
+  for (int y = 0; y < 64; y++)
+    for (int x = 0; x < 64; x++) {
+      float dx = (x + 0.5F - 32.0F) / 31.0F, dy = (y + 0.5F - 32.0F) / 31.0F;
+      float d = sqrtf(dx * dx + dy * dy);
+      float a = d >= 1.0F ? 0.0F : 1.0F - d;
+      a = a * a * (3.0F - 2.0F * a);          // smoothstep
+      a = a * (0.55F + 0.45F * a);            // softer shoulder
+      gPuffIdx[y * 64 + x] = static_cast<unsigned char>(a * 255.0F + 0.5F);
+    }
+  for (int i = 0; i < 256; i++) {
+    gPuffClut[i * 4 + 0] = 255;
+    gPuffClut[i * 4 + 1] = 255;
+    gPuffClut[i * 4 + 2] = 255;
+    gPuffClut[i * 4 + 3] = static_cast<unsigned char>((i * 128 + 127) / 255);
+  }
+  for (int i = 0; i < 256; i += 32)  // PS2 CSM1 order
+    for (int j = 8; j < 16; j++)
+      for (int k = 0; k < 4; k++) {
+        unsigned char t = gPuffClut[(i + j) * 4 + k];
+        gPuffClut[(i + j) * 4 + k] = gPuffClut[(i + j + 8) * 4 + k];
+        gPuffClut[(i + j + 8) * 4 + k] = t;
+      }
+  Tyra::TextureBuilderData d;
+  d.width = 64;
+  d.height = 64;
+  d.bpp = Tyra::bpp8;
+  d.gsComponents = TEXTURE_COMPONENTS_RGBA;
+  d.data = gPuffIdx;
+  d.clutWidth = 16;
+  d.clutHeight = 16;
+  d.clutBpp = Tyra::bpp32;
+  d.clutGsComponents = TEXTURE_COMPONENTS_RGBA;
+  d.clut = gPuffClut;
+  B& b = gSpray;
+  b.v = static_cast<Vec4*>(memalign(128, sizeof(Vec4) * kSprayCap));
+  b.c = static_cast<Color*>(memalign(128, sizeof(Color) * kSprayCap));
+  b.st = static_cast<Vec4*>(memalign(128, sizeof(Vec4) * kSprayCap));
+  b.info.model = &gModel;
+  b.info.shadingType = Tyra::TyraShadingGouraud;
+  b.info.textureMappingType = Tyra::TyraLinear;
+  b.info.blendingEnabled = true;
+  b.info.fullClipChecks = false;
+  b.info.frustumCulling = Tyra::PipelineInfoBagFrustumCulling_None;
+  b.info.zTestType = Tyra::PipelineZTest_Standard;
+  b.color.single = nullptr;
+  b.color.many = b.c;
+  b.bag.info = &b.info;
+  b.bag.color = &b.color;
+  b.bag.vertices = b.v;
+  b.bag.lighting = nullptr;
+  b.tex.texture = new Tyra::Texture(&d);
+  b.tex.coordinates = b.st;
+  b.bag.texture = &b.tex;
+  b.n = 0;
+  b.cap = kSprayCap;
+}
+
+// GIF ZBUF write via VIF1 DIRECT: mask 1 = no depth writes.
+void setZWrite(Tyra::StaticPipeline* stapip, bool on) {
+  (void)stapip;
+  const unsigned zbAddr = gZbAddr >> 11, zbPsm = GS_ZBUF_32, zbMask = 0;
+  static packet2_t* pkt = nullptr;
+  if (!pkt) pkt = packet2_create(16, P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+  if (!pkt) return;
+  // Raw VIF1 chain: [DMA CNT tag][NOP, NOP, NOP, DIRECT 2][GIF tag][ZBUF].
+  // (packet2's DIRECT helpers produced "Vif1: Unknown VifCmd 40" here.)
+  u32* w = reinterpret_cast<u32*>(pkt->base);
+  w[0] = 0x10000002u;     // DMACNT, QWC = 2
+  w[1] = w[2] = w[3] = 0;
+  w[4] = 0;             // NOP
+  w[5] = 0;             // NOP
+  w[6] = 0;             // NOP
+  w[7] = 0x50000002u;   // DIRECT, 2 qwords
+  u64* q = reinterpret_cast<u64*>(pkt->base);
+  q[4] = GIF_SET_TAG(1, 1, 0, 0, GIF_FLG_PACKED, 1);
+  q[5] = GIF_REG_AD;
+  q[6] = GS_SET_ZBUF(zbAddr, zbPsm, on ? zbMask : 1);
+  q[7] = GS_REG_ZBUF;
+  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+  dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, true);
+  dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+}
+}  // namespace
+
+void setZBufferAddress(unsigned pageAddr) { gZbAddr = pageAddr; }
+
+void sprayBegin() { gSpray.n = 0; }
+
+void sprayTri(const V3& p0, const V3& p1, const V3& p2, float u0, float v0, float u1, float v1, float u2,
+              float v2, const Color& col) {
+  B& b = gSpray;
+  if (b.n + 3 > b.cap) return;
+  const V3* ps[3] = {&p0, &p1, &p2};
+  const float us[3] = {u0, u1, u2}, vs[3] = {v0, v1, v2};
+  for (int k = 0; k < 3; k++) {
+    b.v[b.n + k].x = ps[k]->x;
+    b.v[b.n + k].y = ps[k]->y;
+    b.v[b.n + k].z = ps[k]->z;
+    b.v[b.n + k].w = 1.0F;
+    b.c[b.n + k] = col;
+    Vec4& t = b.st[b.n + k];
+    t.x = us[k];
+    t.y = vs[k];
+    t.z = 1.0F;
+    t.w = 0.0F;
+  }
+  b.n += 3;
+}
+#endif  // RACER_V4_SPRAY
+
 void init() {
   if (gInit) return;
   gModel = Tyra::M4x4::Identity;
@@ -265,11 +399,17 @@ void init() {
     b.n = 0;
     b.cap = kCap[i];
   }
+#ifdef RACER_V4_SPRAY
+  makeSprayBatch();
+#endif
   gInit = true;
 }
 
 void begin(const Vec4& eye) {
   gEye = eye;
+#ifdef RACER_V4_SPRAY
+  gSpray.n = 0;
+#endif
   for (int i = 0; i < kBatches; i++) gB[i].n = 0;
   gActValid = false;
   gClipOn = false;
@@ -1041,6 +1181,22 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     stapip->core.render(&b.bag);
     gTris += b.n / 3;
   }
+#ifdef RACER_V4_SPRAY
+  // Spray after the machines: depth tested, no depth writes.
+  Particles::updateAndDraw();
+  if (gSpray.n > 0) {
+    Gfx::syncRange(gSpray.v, sizeof(Vec4) * gSpray.n);
+    Gfx::syncRange(gSpray.c, sizeof(Color) * gSpray.n);
+    Gfx::syncRange(gSpray.st, sizeof(Vec4) * gSpray.n);
+    gSpray.bag.count = static_cast<u32>(gSpray.n);
+    tyra_prof_wait_vif1();
+    // setZWrite(stapip, false);  // disabled: ZBUF packet breaks VIF1 (depth test still on)
+    stapip->core.render(&gSpray.bag);
+    tyra_prof_wait_vif1();
+    // setZWrite(stapip, true);
+    gTris += gSpray.n / 3;
+  }
+#endif
   stapip->core.endRender();
   tyra_prof_wait_vif1();
   gMisses = 0;

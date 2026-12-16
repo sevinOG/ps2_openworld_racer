@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "racer_terrain.hpp"
+#include "racer_particles.hpp"
 
 namespace Racer {
 namespace Solid {
@@ -481,20 +482,104 @@ bool isFar(const Tyra::Vec4& o, float metres) {
   return dx * dx + dy * dy + dz * dz > d * d;
 }
 
+namespace {
+// v4-perf: heightAt() is exactly generator() when none of the four chunks
+// around the point is edited (same test as Terrain::heightAt), so the dug-cut
+// term (generator - height) is 0 there and generator() need not run again.
+inline bool shadowGenOnly(float x, float z) {
+  if (!Terrain::anyEdits()) return true;
+  float fx = x / Terrain::kCell - 0.5F;
+  float fz = z / Terrain::kCell - 0.5F;
+  int ix = static_cast<int>(floorf(fx));
+  int iz = static_cast<int>(floorf(fz));
+  return !Terrain::chunkEdited(ix, iz) && !Terrain::chunkEdited(ix + 1, iz) &&
+         !Terrain::chunkEdited(ix, iz + 1) && !Terrain::chunkEdited(ix + 1, iz + 1);
+}
+inline float shadowLift(float gx, float gz) {
+  float lift = 0.06F * sqrtf(1.0F + gx * gx + gz * gz);
+  return lift > 0.16F ? 0.16F : lift;
+}
+}  // namespace
+
 void shadow(const Frame& F, float hf, float hr) {
-  const int G = gLow ? 3 : 5;
-  V3 p[5][5];
-  Color c[5][5];
+  // V4: contact shadow. Same footprint outline, but a 7x7 grid (5x5 far)
+  // with a terrain-normal lift so it hugs slopes and dug cuts without
+  // poking through, a darker core right under the tracks / tyres, and a
+  // soft rim. Alpha is also raised where the ground under the machine was
+  // dug below the generated surface (shadowed cut floors).
+  //
+  // v4-perf (same look): every terrain sample is a generator() call (7 sin/cos
+  // + 3 exp) or four column reads, and the old grid took 6 per vertex plus a
+  // generator() for the cut, ~300 a frame for a moving machine.
+  //  - Vertices inside the footprint (the only ones with alpha) keep the exact
+  //    +-0.25 slope samples. The outer ring is alpha 0, so its slope lift comes
+  //    from its grid neighbours' heights (already sampled) instead.
+  //  - The far (5x5) grid takes every slope from the grid.
+  //  - generator() for the cut term only runs where heightAt() was not
+  //    already the generator (edited chunks nearby).
+  const int G = gLow ? 5 : 7;
+#ifdef RACER_V4_SPRAY
+  Particles::ground(F.p(0.0F, 0.0F, 0.0F), F.f, hf * F.k, hr * F.k);
+#endif
+  V3 p[7][7];
+  Color c[7][7];
+  float ab[7];
+  for (int i = 0; i < G; i++) ab[i] = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
+  // Pass 1: positions and ground heights.
   for (int i = 0; i < G; i++) {
     for (int j = 0; j < G; j++) {
-      float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
-      float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
-      V3 q = F.p(a * hf, 0.0F, b * hr);
-      q.y = Terrain::heightAt(q.x, q.z) + 0.07F;
+      V3 q = F.p(ab[i] * hf, 0.0F, ab[j] * hr);
+      q.y = Terrain::heightAt(q.x, q.z);
       p[i][j] = q;
-      float rr = a * a + b * b;
-      float al = rr >= 1.0F ? 0.0F : 52.0F * (1.0F - rr);
-      if (G == 3 && i == 1 && j == 1) al = 40.0F;
+    }
+  }
+  // Pass 2: lift, alpha.
+  const float e = 0.25F;
+  for (int i = 0; i < G; i++) {
+    for (int j = 0; j < G; j++) {
+      const float a = ab[i], b = ab[j];
+      V3& q = p[i][j];
+      const float rr = sqrtf(a * a + b * b);
+      float gx, gz;
+      if (rr < 1.0F && !gLow) {
+        float hx = Terrain::heightAt(q.x + e, q.z) - Terrain::heightAt(q.x - e, q.z);
+        float hz = Terrain::heightAt(q.x, q.z + e) - Terrain::heightAt(q.x, q.z - e);
+        gx = hx / (2.0F * e);
+        gz = hz / (2.0F * e);
+      } else {
+        // World-space gradient from the grid: heights along the frame's
+        // forward (i) and right (j) grid lines, turned back into x / z.
+        const int i0 = i > 0 ? i - 1 : i, i1 = i + 1 < G ? i + 1 : i;
+        const int j0 = j > 0 ? j - 1 : j, j1 = j + 1 < G ? j + 1 : j;
+        const V3& fa = p[i0][j];
+        const V3& fb = p[i1][j];
+        const V3& ra = p[i][j0];
+        const V3& rb = p[i][j1];
+        // Solve [du dh] for the two horizontal steps (fb-fa) and (rb-ra).
+        const float ux = fb.x - fa.x, uz = fb.z - fa.z, uh = fb.y - fa.y;
+        const float vx = rb.x - ra.x, vz = rb.z - ra.z, vh = rb.y - ra.y;
+        const float det = ux * vz - uz * vx;
+        if (det * det > 1.0e-12F) {
+          const float inv = 1.0F / det;
+          gx = (uh * vz - uz * vh) * inv;
+          gz = (ux * vh - uh * vx) * inv;
+        } else {
+          gx = gz = 0.0F;
+        }
+      }
+      const float lift = shadowLift(gx, gz);
+      const float ground = q.y;
+      q.y = ground + lift;
+      float al = 0.0F;
+      if (rr < 1.0F) {
+        float t = 1.0F - rr;
+        al = 70.0F * t * (0.55F + 0.45F * t);  // darker core, soft edge
+        if (!shadowGenOnly(q.x, q.z)) {
+          float cut = Terrain::generator(q.x, q.z) - ground;
+          if (cut > 0.15F) al += 14.0F * (cut > 1.0F ? 1.0F : cut);
+        }
+      }
+      if (G == 5 && i == 2 && j == 2 && al < 44.0F) al = 44.0F;
       c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
     }
   }
