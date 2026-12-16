@@ -61,6 +61,8 @@ unsigned gWorst = 0;
 unsigned gBuild = 0;
 unsigned gWorstBuild = 0;
 unsigned long long gSkyBuildC = 0, gSkyRenderC = 0, gFogC = 0, gDrawAllC = 0;
+unsigned long long gLightC = 0;
+unsigned gLightN = 0;
 int gProfN = 0;
 
 inline unsigned cyc() {
@@ -133,10 +135,62 @@ float lightN(const V3& n) {
 }
 
 
+// One normal + one sqrt for both the light term and the face ny (V3 used
+// to call faceNy and lightOf separately, computing the normal twice).
+float lightOfNy(const Vec4& p0, const Vec4& p1, const Vec4& p2, float& nyOut) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) {
+    nyOut = 0.0F;
+    return 0.7F;
+  }
+  float il = 1.0F / sqrtf(l2);
+  nx *= il;
+  ny *= il;
+  nz *= il;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  nyOut = ny;
+  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  if (d < 0.0F) d = 0.0F;
+  return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
+}
+float lightFNy(const V3& p0, const V3& p1, const V3& p2, float& nyOut) {
+  float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+  float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+  float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+  float l2 = nx * nx + ny * ny + nz * nz;
+  if (l2 < 1e-12F) {
+    nyOut = 0.0F;
+    return 0.7F;
+  }
+  float il = 1.0F / sqrtf(l2);
+  nx *= il;
+  ny *= il;
+  nz *= il;
+  if (nx * (gEye.x - p0.x) + ny * (gEye.y - p0.y) + nz * (gEye.z - p0.z) < 0.0F) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  nyOut = ny;
+  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  if (d < 0.0F) d = 0.0F;
+  return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
+}
+
 // V3 lighting: warmer sun on lit faces, cooler blue sky fill in shade, and
 // a cheap baked-style occlusion: faces turned down (undersides, recesses
 // under the chassis / bucket) lose some sky fill.
 inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
+#if defined(RACER_LIGHT_PROF)
+  unsigned lp0 = cyc();
+#endif
   float d = (l - 0.36F - 0.08F * (ny + 1.0F) * 0.5F) / 0.62F;  // sun term 0..1
   if (d < 0.0F) d = 0.0F;
   if (d > 1.0F) d = 1.0F;
@@ -145,12 +199,16 @@ inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
   fr = l * ao * (1.0F + 0.07F * d - 0.10F * amb);
   fg = l * ao * (1.0F + 0.01F * d - 0.03F * amb);
   fb = l * ao * (1.0F - 0.10F * d + 0.10F * amb);
+#if defined(RACER_LIGHT_PROF)
+  gLightC += cyc() - lp0;
+  gLightN++;
+#endif
 }
 
 float gFaceNy = 0.0F;  // set by the flat-face writers before lit()/setC()
-inline Color lit(const Color& c, float l, float maxV) {
+inline Color lit(const Color& c, float l, float nyF, float maxV) {
   float fr, fg, fb;
-  shadeRGB(l, gFaceNy, fr, fg, fb);
+  shadeRGB(l, nyF, fr, fg, fb);
   float r = c.r * fr, g = c.g * fg, b = c.b * fb;
   return Color(r > maxV ? maxV : r, g > maxV ? maxV : g, b > maxV ? maxV : b, 128.0F);
 }
@@ -247,8 +305,8 @@ int lastNearClipped() { return gNearCut; }
 void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 3)) return;
-  gFaceNy = faceNy(p0, p1, p2);
-  Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
+  float nyF;
+  Color c = lit(col, lightOfNy(p0, p1, p2, nyF), nyF, 255.0F);
   b.v[b.n] = p0;
   b.v[b.n + 1] = p1;
   b.v[b.n + 2] = p2;
@@ -261,8 +319,8 @@ void tri(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Color& co
 void quad(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& p3, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 6)) return;
-  gFaceNy = faceNy(p0, p1, p2);
-  Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
+  float nyF;
+  Color c = lit(col, lightOfNy(p0, p1, p2, nyF), nyF, 255.0F);
   const Vec4* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
   for (int k = 0; k < 6; k++) {
     b.v[b.n + k] = *p[k];
@@ -276,8 +334,8 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
   // Texture modulate: 128 is the texel as is.
-  gFaceNy = faceNy(p0, p1, p2);
-  Color c = lit(col, lightOf(p0, p1, p2), 255.0F);
+  float nyF;
+  Color c = lit(col, lightOfNy(p0, p1, p2, nyF), nyF, 255.0F);
   const Vec4* p[6] = {&p0, &p1, &p2, &p0, &p2, &p3};
   const int ix[6] = {0, 1, 2, 0, 2, 3};
   for (int k = 0; k < 6; k++) {
@@ -288,9 +346,25 @@ void quadUV(int bi, const Vec4& p0, const Vec4& p1, const Vec4& p2, const Vec4& 
   b.n += 6;
 }
 
-inline void setC(Color& d, const Color& c, float l) {
+// Flat face: all vertices share one light, so shade once.
+inline void setCFlat(Color* d, int n, const Color& c, float l, float nyF) {
   float fr, fg, fb;
-  shadeRGB(l, gFaceNy, fr, fg, fb);
+  shadeRGB(l, nyF, fr, fg, fb);
+  float r = c.r * fr, g = c.g * fg, b = c.b * fb;
+  r = r > 255.0F ? 255.0F : r;
+  g = g > 255.0F ? 255.0F : g;
+  b = b > 255.0F ? 255.0F : b;
+  for (int k = 0; k < n; k++) {
+    d[k].r = r;
+    d[k].g = g;
+    d[k].b = b;
+    d[k].a = 128.0F;
+  }
+}
+
+inline void setC(Color& d, const Color& c, float l, float nyF) {
+  float fr, fg, fb;
+  shadeRGB(l, nyF, fr, fg, fb);
   float r = c.r * fr, g = c.g * fg, b = c.b * fb;
   d.r = r > 255.0F ? 255.0F : r;
   d.g = g > 255.0F ? 255.0F : g;
@@ -328,20 +402,20 @@ float lightF(const V3& p0, const V3& p1, const V3& p2) {
 void tri(int bi, const V3& p0, const V3& p1, const V3& p2, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 3)) return;
-  gFaceNy = faceNyV(p0, p1, p2);
-  float l = lightF(p0, p1, p2);
+  float nyF;
+  float l = lightFNy(p0, p1, p2, nyF);
   put(b.v[b.n], p0);
   put(b.v[b.n + 1], p1);
   put(b.v[b.n + 2], p2);
-  for (int k = 0; k < 3; k++) setC(b.c[b.n + k], col, l);
+  setCFlat(b.c + b.n, 3, col, l, nyF);
   b.n += 3;
 }
 
 void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const Color& col) {
   B& b = gB[bi];
   if (!room(b, 6)) return;
-  gFaceNy = faceNyV(p0, p1, p2);
-  float l = lightF(p0, p1, p2);
+  float nyF;
+  float l = lightFNy(p0, p1, p2, nyF);
   Vec4* v = b.v + b.n;
   put(v[0], p0);
   put(v[1], p1);
@@ -349,15 +423,15 @@ void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const 
   put(v[3], p0);
   put(v[4], p2);
   put(v[5], p3);
-  for (int k = 0; k < 6; k++) setC(b.c[b.n + k], col, l);
+  setCFlat(b.c + b.n, 6, col, l, nyF);
   b.n += 6;
 }
 
 void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv, const Color& col) {
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
-  gFaceNy = faceNyV(p0, p1, p2);
-  float l = lightF(p0, p1, p2);
+  float nyF;
+  float l = lightFNy(p0, p1, p2, nyF);
   Vec4* v = b.v + b.n;
   put(v[0], p0);
   put(v[1], p1);
@@ -367,7 +441,7 @@ void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, cons
   put(v[5], p3);
   static const int ix[6] = {0, 1, 2, 0, 2, 3};
   for (int k = 0; k < 6; k++) {
-    setC(b.c[b.n + k], col, l);
+    if (k == 0) setCFlat(b.c + b.n, 6, col, l, nyF);
     Vec4& t = b.st[b.n + k];
     t.x = uv[ix[k] * 2];
     t.y = uv[ix[k] * 2 + 1];
@@ -399,8 +473,7 @@ void triN(int bi, const V3* p, const V3* n, const Color& col) {
   if (!room(b, 3)) return;
   for (int k = 0; k < 3; k++) {
     put(b.v[b.n + k], p[k]);
-    gFaceNy = n[k].y;
-    setC(b.c[b.n + k], col, lightN(n[k]));
+    setC(b.c[b.n + k], col, lightN(n[k]), n[k].y);
   }
   b.n += 3;
 }
@@ -413,8 +486,7 @@ void quadN(int bi, const V3* p, const V3* n, const Color& col) {
   for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
-    gFaceNy = n[ix[k]].y;
-    setC(b.c[b.n + k], col, l[ix[k]]);
+    setC(b.c[b.n + k], col, l[ix[k]], n[ix[k]].y);
   }
   b.n += 6;
 }
@@ -427,8 +499,7 @@ void quadUVN(int bi, const V3* p, const V3* n, const float* uv, const Color& col
   for (int k = 0; k < 4; k++) l[k] = lightN(n[k]);
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
-    gFaceNy = n[ix[k]].y;
-    setC(b.c[b.n + k], col, l[ix[k]]);
+    setC(b.c[b.n + k], col, l[ix[k]], n[ix[k]].y);
     Vec4& t = b.st[b.n + k];
     t.x = uv[ix[k] * 2];
     t.y = uv[ix[k] * 2 + 1];
@@ -562,13 +633,20 @@ void fogBatch(Vec4* v, Color* c, int n) {
     }
   }
   if (!any) return;
-  for (int i = 0; i < n; i++) {
-    float dx = v[i].x - e.x, dy = v[i].y - e.y, dz = v[i].z - e.z;
-    float f = Sky::fogAmount(sqrtf(dx * dx + dy * dy + dz * dz)) * 0.85F;
-    if (f <= 0.0F) continue;
-    c[i].r += (hr - c[i].r) * f;
-    c[i].g += (hg - c[i].g) * f;
-    c[i].b += (hb - c[i].b) * f;
+  // One fog value per triangle (its centroid): machine triangles are small
+  // against the fog range, and flat faces share one colour anyway.
+  for (int i = 0; i + 2 < n; i += 3) {
+    float dx = (v[i].x + v[i + 1].x + v[i + 2].x) * (1.0F / 3.0F) - e.x;
+    float dy = (v[i].y + v[i + 1].y + v[i + 2].y) * (1.0F / 3.0F) - e.y;
+    float dz = (v[i].z + v[i + 1].z + v[i + 2].z) * (1.0F / 3.0F) - e.z;
+    float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= start2) continue;
+    float f = Sky::fogAmount(sqrtf(d2)) * 0.85F;
+    for (int k = 0; k < 3; k++) {
+      c[i + k].r += (hr - c[i + k].r) * f;
+      c[i + k].g += (hg - c[i + k].g) * f;
+      c[i + k].b += (hb - c[i + k].b) * f;
+    }
   }
 }
 }  // namespace
@@ -816,19 +894,6 @@ void buildSky() {
   float hl = sqrtf(c.f[0] * c.f[0] + c.f[2] * c.f[2]);
   if (hl < 0.05F) hl = 0.05F;
   float yaw = atan2f(c.f[0], c.f[2]);
-  gSkyK = 0.96F;
-  // sun disc: placed low in the sky toward the light's azimuth so it is
-  // actually seen (the lighting sun is ~55 deg up, out of most views)
-  {
-    const float saz = atan2f(-0.459F, 0.408F), sel = 0.34F;
-    float sx, sy;
-    if (skyOffset(c, sinf(saz) * cosf(sel), sinf(sel), cosf(saz) * cosf(sel), d, sx, sy)) {
-      SC halo = {222.0F, 230.0F, 246.0F, 128.0F};  // opaque, same plane
-      SC core = {255.0F, 250.0F, 222.0F, 128.0F};
-      skyDisc(bb, c, sx, sy, d * 0.085F, d * 0.085F, core, halo, d, 16);
-      skyDisc(bb, c, sx, sy, d * 0.040F, d * 0.040F, core, core, d, 16);
-    }
-  }
   gSkyK = 0.92F;
   // cloud banks above the mountain line (far ridge tops out at 0.20 rad)
   {
@@ -843,6 +908,19 @@ void buildSky() {
       if (x + w < -X || x - w > X) continue;
       skyBank(bb, c, x, y, w, h, d);
       skyBank(bb, c, x + 0.45F * w, y + 0.25F * h, 0.55F * w, 0.8F * h, d);
+    }
+  }
+  gSkyK = 0.90F;
+  // sun disc (drawn after the clouds so a bank never hides it): placed low in the sky toward the light's azimuth so it is
+  // actually seen (the lighting sun is ~55 deg up, out of most views)
+  {
+    const float saz = atan2f(-0.459F, 0.408F), sel = 0.34F;
+    float sx, sy;
+    if (skyOffset(c, sinf(saz) * cosf(sel), sinf(sel), cosf(saz) * cosf(sel), d, sx, sy)) {
+      SC halo = {222.0F, 230.0F, 246.0F, 128.0F};  // opaque, same plane
+      SC core = {255.0F, 250.0F, 222.0F, 128.0F};
+      skyDisc(bb, c, sx, sy, d * 0.085F, d * 0.085F, core, halo, d, 16);
+      skyDisc(bb, c, sx, sy, d * 0.040F, d * 0.040F, core, core, d, 16);
     }
   }
   // mountains (far, then near)
@@ -955,10 +1033,11 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   gDrawAllC += gCyc;
   if (++gProfN == 240) {
     const float k = 1000.0F / 294912000.0F / 240.0F;
-    printf("SKYPROF avg ms/frame: skyBuild=%.3f skyRender=%.3f machineFog=%.3f drawAll=%.3f build(last)=%.3f\n",
-           gSkyBuildC * k, gSkyRenderC * k, gFogC * k, gDrawAllC * k, gBuild * 1000.0F / 294912000.0F);
+    printf("SKYPROF avg ms/frame: skyBuild=%.3f skyRender=%.3f machineFog=%.3f shadeRGB=%.3f(%u calls) drawAll=%.3f build(last)=%.3f\n",
+           gSkyBuildC * k, gSkyRenderC * k, gFogC * k, gLightC * k, static_cast<unsigned>(gLightN / 240), gDrawAllC * k, gBuild * 1000.0F / 294912000.0F);
     gProfN = 0;
-    gSkyBuildC = gSkyRenderC = gFogC = gDrawAllC = 0;
+    gSkyBuildC = gSkyRenderC = gFogC = gDrawAllC = gLightC = 0;
+    gLightN = 0;
   }
 #endif
 }
