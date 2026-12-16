@@ -1080,7 +1080,9 @@ unsigned GroundRenderer::editDrawSig(int fcx, int fcz) const {
 
 bool GroundRenderer::fineChunkDrawn(int cx, int cz) const {
   for (int f = 0; f < kFineSlots; f++) {
-    if (fine[f].valid && fine[f].cx == cx && fine[f].cz == cz && fine[f].used == frame) return true;
+    // A slot still building its slices is drawn coarse meanwhile.
+    if (fine[f].valid && fine[f].cx == cx && fine[f].cz == cz && fine[f].used == frame && fine[f].buildRow < 0)
+      return true;
   }
   return false;
 }
@@ -1089,7 +1091,10 @@ bool GroundRenderer::fineChunkDrawn(int cx, int cz) const {
 // drawn from a grid (ring or outer), or it is a fine patch (which follows
 // the profile on an edge facing an edited coarse chunk).
 bool GroundRenderer::editProfileSide(int nx, int nz) const {
-  if (fineChunkDrawn(nx, nz)) return findEditChunk(nx, nz) != nullptr;
+  // V1: a fine neighbour follows this edited chunk's edge profile whether or
+  // not the neighbour itself is edited, so the grid edge keeps its profile
+  // too (snapping it straight opened a crack along the fine/coarse seam).
+  if (fineChunkDrawn(nx, nz)) return true;
   if (editChunkDrawnRing(nx, nz)) return true;
 #ifndef RACER_NO_OUTER_LOD
   if (findEditChunk(nx, nz) && editOuterDrawn(floorDiv2(nx), floorDiv2(nz))) return true;
