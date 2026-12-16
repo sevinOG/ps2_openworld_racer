@@ -127,6 +127,26 @@ void RacerGame::updateDozerCamera(float dt) {
     camYaw = D.yaw;
     return;
   }
+#ifdef RACER_TERRAIN_AWAY
+  if (scoopClock > 40.0F) {
+    // Look at the worked lane from behind the retreating dozer.
+    camLook = Vec4(dzStartX, Terrain::heightAt(dzStartX, dzStartZ), dzStartZ);
+    float dx = dozer.x - dzStartX, dz = dozer.z - dzStartZ;
+    float d = sqrtf(dx * dx + dz * dz);
+    if (d < 1.0F) d = 1.0F;
+#ifdef RACER_TERRAIN_FP
+    camPos = Vec4(dozer.x - dx / d * 3.0F, Terrain::heightAt(dozer.x, dozer.z) + 4.5F, dozer.z - dz / d * 3.0F);
+#else
+    camPos = Vec4(dozer.x + dx / d * 6.0F, Terrain::heightAt(dozer.x, dozer.z) + 10.0F, dozer.z + dz / d * 6.0F);
+#endif
+    static float sLast = -1.0F;
+    if (scoopClock - sLast > 1.0F) {
+      sLast = scoopClock;
+      printf("AWAY t=%.1f dist=%.1f dozer %.1f %.1f site %.1f %.1f\n", scoopClock, d, dozer.x, dozer.z, dzStartX, dzStartZ);
+    }
+    return;
+  }
+#endif
 #if defined(RACER_TEST_DOZER) && !defined(RACER_TEST_DOZERPASS)
   {
     if (testCamOverride) {
@@ -811,6 +831,18 @@ void backdragScan(const Dozer& D, const char* tag, float t) {
 
 void RacerGame::testDozerInput(float dt, DozerInput* in) {
   scoopClock += dt;
+#ifdef RACER_TERRAIN_AWAY
+  // terrain-track test only: after the first passes, blade up and reverse
+  // away from the worked lane.
+  if (scoopClock > 40.0F) {
+    in->trackL = in->trackR = -1.0F;
+    in->lift = 1.0F;
+    in->tilt = 0.0F;
+    in->ripper = 1.0F;
+    if (scoopClock > 40.0F && scoopClock < 40.1F) printf("AWAY start dozer %.1f %.1f\n", dozer.x, dozer.z);
+    return;
+  }
+#endif
   dzStepClock += dt;
   testPhaseClock += dt;
   Dozer& D = dozer;
