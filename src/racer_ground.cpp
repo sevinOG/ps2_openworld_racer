@@ -72,6 +72,29 @@ inline float clamp255(float v) { return v > 255.0F ? 255.0F : (v < 0.0F ? 0.0F :
 inline float grainAt(int gx, int gz) { return static_cast<float>(hash2(gx, gz) & 255) * (1.0F / 255.0F) - 0.5F; }
 constexpr float kGrainCoarse = 0.07F;
 constexpr float kGrainFine = 0.045F;
+// V2 tile-repeat breakup: smooth world-anchored value noise (lattice periods
+// 90 and 238 cells, ~11 and ~29 units, not multiples of the 8-unit texture
+// tile) added to the vertex light. It is a pure function of the world grid
+// point, so every ring, outer and fine/edit corner gets the same value and
+// LOD rings cannot seam; fine patches take it at their chunk corners only.
+inline float lfLattice(int gx, int gz, int period, int salt) {
+  int xi = gx >= 0 ? gx / period : -((period - 1 - gx) / period);
+  int zi = gz >= 0 ? gz / period : -((period - 1 - gz) / period);
+  float fx = static_cast<float>(gx - xi * period) * (1.0F / static_cast<float>(period));
+  float fz = static_cast<float>(gz - zi * period) * (1.0F / static_cast<float>(period));
+  fx = fx * fx * (3.0F - 2.0F * fx);
+  fz = fz * fz * (3.0F - 2.0F * fz);
+  float a = grainAt(xi + salt, zi), b = grainAt(xi + 1 + salt, zi);
+  float c = grainAt(xi + salt, zi + 1), d = grainAt(xi + 1 + salt, zi + 1);
+  return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz;
+}
+constexpr float kLowFreqA = 0.08F;
+constexpr float kLowFreqB = 0.07F;
+inline float lowFreqAt(int gx, int gz) {
+  return kLowFreqA * lfLattice(gx, gz, 90, 40009) + kLowFreqB * lfLattice(gx + 25, gz - 47, 238, 90001);
+}
+// Coarse grain at a corner: per-vertex hash grain plus the low-frequency term.
+inline float grainC(int gx, int gz) { return grainAt(gx, gz) * kGrainCoarse + lowFreqAt(gx, gz); }
 Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, bool natural) {
   float nx = -dhdx, nz = -dhdz;
   float inv = 1.0F / sqrtf(nx * nx + 1.0F + nz * nz);
@@ -94,7 +117,7 @@ Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, 
                clamp255(b * sun * (1.0F + cool * 0.20F)), 128.0F);
 }
 Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {
-  return litColorG(r, g, b, dhdx, dhdz, grainAt(gx, gz) * kGrainCoarse, natural);
+  return litColorG(r, g, b, dhdx, dhdz, grainC(gx, gz), natural);
 }
 Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain) {
   Color base = matColor(c, 1.0F);
@@ -102,7 +125,7 @@ Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain
   return litColorG(base.r, base.g, base.b, dhdx, dhdz, grain, natural);
 }
 Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz) {
-  return matColorLitG(c, dhdx, dhdz, grainAt(gx, gz) * kGrainCoarse);
+  return matColorLitG(c, dhdx, dhdz, grainC(gx, gz));
 }
 #endif
 
@@ -1322,10 +1345,10 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full, bool top
   Terrain::Column none;
   none.n = 0;
 #ifndef RACER_TERRAIN_WIRE
-  const float g00 = grainAt(s->cx * 16, s->cz * 16) * kGrainCoarse;
-  const float g10 = grainAt((s->cx + 1) * 16, s->cz * 16) * kGrainCoarse;
-  const float g01 = grainAt(s->cx * 16, (s->cz + 1) * 16) * kGrainCoarse;
-  const float g11 = grainAt((s->cx + 1) * 16, (s->cz + 1) * 16) * kGrainCoarse;
+  const float g00 = grainC(s->cx * 16, s->cz * 16);
+  const float g10 = grainC((s->cx + 1) * 16, s->cz * 16);
+  const float g01 = grainC(s->cx * 16, (s->cz + 1) * 16);
+  const float g11 = grainC((s->cx + 1) * 16, (s->cz + 1) * 16);
 #endif
   for (int j = cj0; j <= cj1; j++) {
     for (int i = ci0; i <= ci1; i++) {
