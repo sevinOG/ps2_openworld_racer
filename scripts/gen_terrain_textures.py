@@ -79,29 +79,30 @@ def rescale_mean(rgb, target):
 
 
 def snow(n=128):
-    # One tile = 8 world units (~6.6 m). Only low frequencies: fine grain
-    # turns to mush at PS2 resolution without mips. Soft drifts plus wind
-    # ripples at ~1.1-1.7 m, asymmetric so the dark (shadowed) side carries
-    # the pattern and highlights stay small (no blow-out on bright snow).
+    # One tile = 8 world units (~6.6 m). v2-tile-repeat: the tile carries
+    # only small, statistically even detail (isotropic grain at 1/8..1/32 of
+    # the tile plus a faint warped wind ripple) and everything below 4 cycles
+    # per tile is cut in the FFT, so no drift or blotch repeats every 8 units
+    # and the far ground has no grid. Large-scale variation comes from the
+    # vertex light instead (racer_ground lowFreqAt, world-anchored, not
+    # periodic). Contrast is low: the game CLUT doubles it again.
     rng = np.random.default_rng(101)
     y, x = np.mgrid[0:n, 0:n] / n
     def z(a):
         a = a - a.mean()
         return a / (a.std() + 1e-9)
-    drift = z(fbm(n, 2, 2, rng))
-    warp = fbm(n, 2, 2, rng) - 0.5
-    warp2 = fbm(n, 3, 2, rng) - 0.5
-    th = 2 * np.pi * (4 * y + 1 * x + 1.1 * warp)
-    rip = np.sin(th) + 0.35 * np.sin(2 * th)        # steeper lee side
-    th2 = 2 * np.pi * (2 * y - 5 * x + 0.8 * warp2)
-    rip2 = np.sin(th2)
-    p = 0.55 * z(rip) + 0.25 * z(rip2) + 0.6 * drift
-    p = z(p)
-    p = np.where(p > 0, 0.45 * p, p)
-    p = p - p.mean()
-    p = p / np.abs(p).max()                          # ~[-1, 0.5]
+    fine = z(fbm(n, 8, 3, rng, gain=0.55))
+    warp = fbm(n, 4, 2, rng) - 0.5
+    th = 2 * np.pi * (6 * y + 2 * x + 1.5 * warp)
+    rip = np.sin(th) + 0.35 * np.sin(2 * th)
+    p = fine + 0.35 * z(rip)
+    F = np.fft.fft2(p)
+    k = np.fft.fftfreq(n) * n
+    F[np.sqrt(k[None, :] ** 2 + k[:, None] ** 2) < 4] = 0
+    p = z(np.real(np.fft.ifft2(F)))
+    p = z(np.where(p > 0, 0.6 * p, p))               # small highlights
     base = np.array([226.0, 220.0, 236.0])
-    amp = np.array([0.11, 0.11, 0.075])              # shadows lean blue
+    amp = np.array([0.025, 0.025, 0.0175])           # shadows lean blue
     rgb = base[None, None, :] * (1 + p[..., None] * amp[None, None, :])
     return rescale_mean(np.clip(rgb, 0, 255), (226, 220, 236))
 
