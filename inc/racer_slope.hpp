@@ -153,4 +153,83 @@ inline float seatFollow(SeatFollow& f, float want, float dt, float floorDrop, fl
   }
   return f.y;
 }
+
+// machine-feel: a track frame's ground plane from five samples along each
+// track's centre line (least squares), not the four corner points. A corner
+// sample sat on the packing frontier (fresh snow one frame, the packed rut
+// the next) or on a 10 cm rut wall, and every step went straight into the
+// pose: the tracked machines bucked on flat snow. A sample more than
+// kTol above the fitted plane (a lump, a crest, a pile) still lifts it, so
+// the tracks never sink into something solid. The belly / side-midpoint
+// crest lift stays as before.
+inline SlopeFrame slopeTracksFit(float x, float z, float yaw, float halfLen, float halfWid) {
+  constexpr int kN = 5;
+  constexpr float kTolM = 0.03F;
+  const float kTol = kTolM * Terrain::kUnitsPerMetre;
+  float sy = sinf(yaw), cy = cosf(yaw);
+  float rx = cosf(yaw), rz = -sinf(yaw);
+  float hs[2][kN];
+  float sumH = 0.0F, sumFH = 0.0F, sumF2 = 0.0F, sumRH = 0.0F, sumR2 = 0.0F;
+  for (int side = 0; side < 2; side++) {
+    float r = side ? halfWid : -halfWid;
+    for (int i = 0; i < kN; i++) {
+      float f = (-1.0F + 2.0F * static_cast<float>(i) / (kN - 1)) * halfLen;
+      float h = Terrain::heightAt(x + sy * f + rx * r, z + cy * f + rz * r);
+      hs[side][i] = h;
+      sumH += h;
+      sumFH += f * h;
+      sumF2 += f * f;
+      sumRH += r * h;
+      sumR2 += r * r;
+    }
+  }
+  float y = sumH / (2.0F * kN);
+  float gf = sumF2 > 1.0e-6F ? sumFH / sumF2 : 0.0F;  // rise per unit forward
+  float gr = sumR2 > 1.0e-6F ? sumRH / sumR2 : 0.0F;  // rise per unit right
+  float lift = 0.0F;
+  for (int side = 0; side < 2; side++) {
+    float r = side ? halfWid : -halfWid;
+    for (int i = 0; i < kN; i++) {
+      float f = (-1.0F + 2.0F * static_cast<float>(i) / (kN - 1)) * halfLen;
+      float ex = hs[side][i] - (y + gf * f + gr * r) - kTol;
+      if (ex > lift) lift = ex;
+    }
+  }
+  SlopeFrame s;
+  s.y = y + lift;
+  s.pitch = atanf(gf);
+  s.roll = atanf(-gr);
+  s.ny = slopeNy(s.pitch, s.roll);
+  slopeCrestLift(x, z, yaw, halfLen, halfWid, s.y, s.pitch, s.roll);
+  return s;
+}
+
+// machine-feel: a planted track frame's seat. Height through seatFollow
+// (critically damped, the plane's own vertical speed fed forward, so a
+// steady grade has no lag); pitch and roll through a short follow with
+// their rate fed forward the same way. dt < 0 (placing) snaps.
+struct TrackSeat {
+  SeatFollow h, p, r;
+  bool init = false;
+};
+
+inline void trackSeat(TrackSeat& t, const SlopeFrame& s, float dt, float& baseY, float& pitch, float& roll) {
+  const float kU = Terrain::kUnitsPerMetre;
+  if (dt <= 0.0F || !t.init) {
+    t.h = SeatFollow();
+    t.p = SeatFollow();
+    t.r = SeatFollow();
+    t.h.y = t.h.want = s.y;
+    t.p.y = t.p.want = s.pitch;
+    t.r.y = t.r.want = s.roll;
+    t.init = true;
+    baseY = s.y;
+    pitch = s.pitch;
+    roll = s.roll;
+    return;
+  }
+  baseY = seatFollow(t.h, s.y, dt, 0.04F * kU, 0.25F * kU, 11.0F);
+  pitch = seatFollow(t.p, s.pitch, dt, 0.05F, 0.25F, 13.0F);
+  roll = seatFollow(t.r, s.roll, dt, 0.05F, 0.25F, 13.0F);
+}
 }  // namespace Racer

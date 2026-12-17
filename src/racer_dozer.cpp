@@ -108,11 +108,17 @@ void Dozer::buildPose() {
 // leaves them in the air over a crest. A crest under the middle lifts the
 // plane so the belly stays on the snow.
 void Dozer::seatOnGround(float dt) {
+#ifdef RACER_DOZER_LEGACY_SEAT
   (void)dt;
   SlopeFrame s = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
   baseY = s.y;
   pitch = s.pitch;
   roll = s.roll;
+#else
+  // machine-feel: fitted track plane, followed (see trackSeat).
+  SlopeFrame s = slopeTracksFit(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
+  trackSeat(seat, s, dt, baseY, pitch, roll);
+#endif
 }
 
 void Dozer::packUnderTracks() {

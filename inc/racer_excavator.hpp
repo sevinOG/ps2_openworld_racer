@@ -14,6 +14,7 @@
 // metre). Yaw as the car's: forward is (sin yaw, 0, cos yaw).
 
 #include <tyra>
+#include "racer_slope.hpp"
 
 namespace Racer {
 
@@ -111,6 +112,7 @@ class Excavator {
   float groundV = 0.0F;  // hill-sweep: speed over the ground along the heading, m/s
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F;         // bottom of the tracks (world units)
+  TrackSeat seat;  // machine-feel: followed seat height / pitch / roll
   float pitch = 0.0F, roll = 0.0F;
   int loadG = 0, loadSoilG = 0;
   float loadM3 = 0.0F, loadSoilM3 = 0.0F;

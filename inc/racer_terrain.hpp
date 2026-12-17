@@ -235,6 +235,9 @@ int lostG();  // grams that could be placed nowhere (should stay 0)
 // Packs the top snow span to dens if that is at least minStep denser
 // (minStep > 1 lets compaction saturate instead of creeping).
 int pack(int ix, int iz, unsigned short dens, unsigned short minStep = 1);
+// machine-feel: pack once, the top dropping at most maxDropM (a column
+// already packed is left alone). Returns the drop in millimetres.
+int packCapped(int ix, int iz, unsigned short dens, unsigned short minStep, float maxDropM);
 
 // Chunk streaming. service() runs once a frame: it fills the pending chunk
 // a slice at a time and brings evicted chunks within `restoreR` of the

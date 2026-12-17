@@ -168,11 +168,9 @@ void SkidSteer::buildPose() {
 // hill-sweep: planted on the plane through the four track ends (slopeTracks,
 // crest lift included), not low-passed, like the dozer on hill-sweep.
 void SkidSteer::seatOnGround(float dt) {
-  (void)dt;
-  SlopeFrame sf = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
-  baseY = sf.y;
-  pitch = sf.pitch;
-  roll = sf.roll;
+  // machine-feel: fitted track plane, followed (see trackSeat).
+  SlopeFrame sf = slopeTracksFit(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
+  trackSeat(seat, sf, dt, baseY, pitch, roll);
 }
 
 // Arms at or above travel height (not lowered to dig, armH >= 0): the

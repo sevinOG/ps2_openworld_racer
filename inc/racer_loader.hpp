@@ -125,6 +125,7 @@ class WheelLoader {
   float roll = 0.0F, rollRate = 0.0F;
   float axleRoll = 0.0F;
   float wheelLoadN[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float wheelLoadF[4] = {0.0F, 0.0F, 0.0F, 0.0F};  // machine-feel: low-passed, for packing
   int packSinkMilli = 0;
   // Parked with the brake on, the tire patches do not slide: the ground is
   // read where they stopped, not where a pitching body would put them.
