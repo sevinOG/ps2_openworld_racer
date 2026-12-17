@@ -164,7 +164,7 @@ inline float seatFollow(SeatFollow& f, float want, float dt, float floorDrop, fl
 // crest lift stays as before.
 inline SlopeFrame slopeTracksFit(float x, float z, float yaw, float halfLen, float halfWid) {
   constexpr int kN = 5;
-  constexpr float kTolM = 0.03F;
+  constexpr float kTolM = 0.015F;
   const float kTol = kTolM * Terrain::kUnitsPerMetre;
   float sy = sinf(yaw), cy = cosf(yaw);
   float rx = cosf(yaw), rz = -sinf(yaw);
@@ -228,7 +228,7 @@ inline void trackSeat(TrackSeat& t, const SlopeFrame& s, float dt, float& baseY,
     roll = s.roll;
     return;
   }
-  baseY = seatFollow(t.h, s.y, dt, 0.04F * kU, 0.25F * kU, 11.0F);
+  baseY = seatFollow(t.h, s.y, dt, 0.02F * kU, 0.25F * kU, 11.0F);
   pitch = seatFollow(t.p, s.pitch, dt, 0.05F, 0.25F, 13.0F);
   roll = seatFollow(t.r, s.roll, dt, 0.05F, 0.25F, 13.0F);
 }
