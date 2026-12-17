@@ -956,7 +956,11 @@ void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int rang
   const float inv = 1.0F / (d * hl);
   for (int i = 0; i <= N; i++) {
     float x = -X + step * i;
-    float h = ridgeAt(range, yaw + fastAtan(x * inv));
+    // Azimuth of the ray through plane offset x is yaw MINUS the offset
+    // angle: the camera's screen right is (-fz, fx), i.e. yaw - 90 deg.
+    // With + the ranges were mirrored left-right and slid the wrong way
+    // when the camera turned.
+    float h = ridgeAt(range, yaw - fastAtan(x * inv));
     px[i] = x;
     // ridge elevation is an angle above the horizontal; on the plane that
     // is h * d / hl in the up direction (ignores roll, which is zero)
