@@ -77,21 +77,30 @@ constexpr float kGrainFine = 0.045F;
 // tile) added to the vertex light. It is a pure function of the world grid
 // point, so every ring, outer and fine/edit corner gets the same value and
 // LOD rings cannot seam; fine patches take it at their chunk corners only.
-inline float lfLattice(int gx, int gz, int period, int salt) {
-  int xi = gx >= 0 ? gx / period : -((period - 1 - gx) / period);
-  int zi = gz >= 0 ? gz / period : -((period - 1 - gz) / period);
-  float fx = static_cast<float>(gx - xi * period) * (1.0F / static_cast<float>(period));
-  float fz = static_cast<float>(gz - zi * period) * (1.0F / static_cast<float>(period));
+inline float lfLattice(int gx, int gz, float invPeriod, int salt) {
+  // Float floor via a positive bias (no integer divide on the EE): grid
+  // points stay well inside +-4096 lattice cells.
+  float xf = static_cast<float>(gx) * invPeriod + 4096.0F;
+  float zf = static_cast<float>(gz) * invPeriod + 4096.0F;
+  int xi = static_cast<int>(xf), zi = static_cast<int>(zf);
+  float fx = xf - static_cast<float>(xi), fz = zf - static_cast<float>(zi);
   fx = fx * fx * (3.0F - 2.0F * fx);
   fz = fz * fz * (3.0F - 2.0F * fz);
   float a = grainAt(xi + salt, zi), b = grainAt(xi + 1 + salt, zi);
   float c = grainAt(xi + salt, zi + 1), d = grainAt(xi + 1 + salt, zi + 1);
-  return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz;
+  float top = a + (b - a) * fx;
+  return top + ((c + (d - c) * fx) - top) * fz;
 }
 constexpr float kLowFreqA = 0.08F;
 constexpr float kLowFreqB = 0.07F;
 inline float lowFreqAt(int gx, int gz) {
-  return kLowFreqA * lfLattice(gx, gz, 90, 40009) + kLowFreqB * lfLattice(gx + 25, gz - 47, 238, 90001);
+#ifdef RACER_V2_NO_LF
+  (void)gx; (void)gz;
+  return 0.0F;
+#else
+  return kLowFreqA * lfLattice(gx, gz, 1.0F / 90.0F, 40009) +
+         kLowFreqB * lfLattice(gx + 25, gz - 47, 1.0F / 238.0F, 90001);
+#endif
 }
 // Coarse grain at a corner: per-vertex hash grain plus the low-frequency term.
 inline float grainC(int gx, int gz) { return grainAt(gx, gz) * kGrainCoarse + lowFreqAt(gx, gz); }
