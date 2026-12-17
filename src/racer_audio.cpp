@@ -62,6 +62,8 @@ struct Sample {
 Sample gSmp[SCount];
 
 constexpr int kLoopLen = 4096;
+constexpr int kWindLen = 57344;  // 2.6 s ambience loop (phase is 16.16 in 32 bits: len must stay < 65536)
+constexpr int kWindXf = 4096;
 constexpr int kTrackLen = 4096;
 constexpr int kStepLen = 3000;
 constexpr int kDumpLen = 9000;
@@ -71,7 +73,8 @@ constexpr int kBeepLen = 9922;   // 0.45 s, half on / half off
 constexpr int kStartLen = 33075; // 1.5 s
 constexpr int kStopLen = 24255;  // 1.1 s
 short bDieselBig[kLoopLen], bDieselMid[kLoopLen], bDieselSmall[kLoopLen], bPetrol[kLoopLen];
-short bHydro[kLoopLen], bTrack[kTrackLen], bRoll[kLoopLen], bScrape[kLoopLen], bWind[kLoopLen];
+short bHydro[kLoopLen], bTrack[kTrackLen], bRoll[kLoopLen], bScrape[kLoopLen];
+short bWind[kWindLen];
 short bStep[kStepLen], bDump[kDumpLen], bClunk[kClunkLen], bBlip[kBlipLen];
 short bBeep[kBeepLen], bStart[kStartLen], bStop[kStopLen];
 
@@ -216,25 +219,41 @@ void synthScrape(short* out, int len) {
   for (int i = 0; i < len; i++) out[i] = static_cast<short>(tmp[i] * 22000.0F / peak);
 }
 
+// Wind / ambience: low-passed noise with slow gusts. The old loop was only
+// 4096 samples (0.186 s) and its crossfade blended the tail toward tmp[i]
+// so the last sample ended near tmp[xf-1] and jumped back to tmp[0]: a click
+// ~5.4 times a second ("rhythmic tapping"). Now a 2.6 s loop, with the seam
+// made by blending the samples that continue past the loop end into the
+// start, so the wrap is continuous, and three gust cycles with whole
+// numbers of cycles per loop (coprime counts) so the envelope does not
+// repeat inside the loop.
 void synthWind(short* out, int len) {
-  static float tmp[kLoopLen];
+  static float tmp[kWindLen + kWindXf];
   float a = 0.0F, b = 0.0F, c = 0.0F;
   float peak = 1e-6F;
-  const float gust = snap(0.35F, len);
-  for (int i = 0; i < len; i++) {
+  const float fl = static_cast<float>(len);
+  const float g1 = 3.0F * kRate / fl;   // 3 cycles / loop (~2 s)
+  const float g2 = 7.0F * kRate / fl;   // 7 cycles / loop
+  const float g3 = 11.0F * kRate / fl;  // 11 cycles / loop
+  for (int i = 0; i < len + kWindXf; i++) {
     const float n = noise();
     a += 0.03F * (n - a);
     b += 0.06F * (a - b);
     c += 0.2F * (b - c);
     const float t = static_cast<float>(i) / kRate;
-    tmp[i] = c * (0.75F + 0.25F * sinf(2.0F * kPi * gust * t));
+    const float gust = 0.70F + 0.14F * sinf(2.0F * kPi * g1 * t + 0.7F) +
+                       0.10F * sinf(2.0F * kPi * g2 * t + 2.1F) +
+                       0.06F * sinf(2.0F * kPi * g3 * t + 4.0F);
+    tmp[i] = c * gust;
+  }
+  // Seam: out[len-1] is tmp[len-1]; the next sample played is out[0], which
+  // starts as tmp[len] (its natural continuation) and fades into tmp[0].
+  for (int i = 0; i < kWindXf; i++) {
+    const float k = static_cast<float>(i) / kWindXf;
+    tmp[i] = tmp[len + i] * (1.0F - k) + tmp[i] * k;
+  }
+  for (int i = 0; i < len; i++)
     if (absf(tmp[i]) > peak) peak = absf(tmp[i]);
-  }
-  const int xf = 512;
-  for (int i = 0; i < xf; i++) {
-    const float k = static_cast<float>(i) / xf;
-    tmp[len - xf + i] = tmp[len - xf + i] * (1.0F - k) + tmp[i] * k;
-  }
   for (int i = 0; i < len; i++) out[i] = static_cast<short>(tmp[i] * 22000.0F / peak);
 }
 
@@ -386,7 +405,7 @@ void buildSamples() {
   synthTrack(bTrack, kTrackLen);
   synthRoll(bRoll, kLoopLen);
   synthScrape(bScrape, kLoopLen);
-  synthWind(bWind, kLoopLen);
+  synthWind(bWind, kWindLen);
   synthStep(bStep, kStepLen);
   synthDump(bDump, kDumpLen);
   synthClunk(bClunk, kClunkLen);
@@ -402,7 +421,7 @@ void buildSamples() {
   gSmp[STrack] = {bTrack, kTrackLen, true};
   gSmp[SRoll] = {bRoll, kLoopLen, true};
   gSmp[SScrape] = {bScrape, kLoopLen, true};
-  gSmp[SWind] = {bWind, kLoopLen, true};
+  gSmp[SWind] = {bWind, kWindLen, true};
   gSmp[SStep] = {bStep, kStepLen, false};
   gSmp[SDump] = {bDump, kDumpLen, false};
   gSmp[SClunk] = {bClunk, kClunkLen, false};
@@ -793,7 +812,8 @@ void update(const RacerGame& g, float dt) {
       if (gStride >= 1.04F) {
         gStride = 0.0F;
         gPrev.stepSide ^= 1;
-        trigger(OStep, SStep, 0.55F, (gPrev.stepSide ? 1.06F : 0.95F) + 0.05F * noise());
+        // Volume was 0.55: footsteps -11.3 dB (playtest: too loud).
+        trigger(OStep, SStep, 0.15F, (gPrev.stepSide ? 1.06F : 0.95F) + 0.05F * noise());
         gSteps++;
         if (gSteps <= 3 || gSteps % 10 == 0) printf("AUDIO footstep %d\n", gSteps);
       }
