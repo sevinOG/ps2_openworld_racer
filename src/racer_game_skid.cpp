@@ -120,6 +120,12 @@ void RacerGame::updateInSkid(float dt) {
 #endif
   skid.update(dt, in);
 #ifdef RACER_TEST_HILL
+  {
+    const float kU = Terrain::kUnitsPerMetre;
+    float sx = cosf(skid.yaw), sz = -sinf(skid.yaw), d = 1.9F * kU;
+    float ref = 0.5F * (Terrain::heightAt(skid.x + sx * d, skid.z + sz * d) + Terrain::heightAt(skid.x - sx * d, skid.z - sz * d));
+    hillSink((ref - skid.baseY) / kU);
+  }
   hillRecord("SKID", skid.x, skid.baseY, skid.z, skid.groundV,
              hillPlaneClear(skid.x, skid.baseY, skid.z, skid.yaw, skid.pitch, skid.roll,
                             0.5F * SkidSteer::kContactM * Terrain::kUnitsPerMetre,

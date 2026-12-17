@@ -44,6 +44,9 @@ inline const HillCase* hillCases(int* n) {
       {"crest", 89.79F, 76.19F, 96.08F, 7.0F, 10.0F, HillCross, 0},
       {"dip", -100.0F, -89.0F, 0.0F, 6.0F, 8.0F, HillCross, 0},
       {"fresh_snow", -55.0F, -41.0F, 0.0F, 8.0F, 6.0F, HillClimb, 1},
+      // machine-feel: flat 0.35 m loose snow, and the same with 12 cm bumps.
+      {"flat_snow", 52.0F, -34.0F, 0.0F, 7.0F, 9.0F, HillCross, 2},
+      {"rough_snow", 60.0F, -34.0F, 0.0F, 7.0F, 9.0F, HillCross, 3},
   };
   *n = static_cast<int>(sizeof(kCases) / sizeof(kCases[0]));
   return kCases;
@@ -72,6 +75,28 @@ inline void hillSnowRamp(float x, float z, float yawDeg) {
   }
 }
 
+// machine-feel: flat (kind 2) or bumpy (kind 3) loose snow, 10 m ahead, 6 m wide.
+inline void hillSnowBed(float x, float z, float yawDeg, int kind) {
+  const float kU = Terrain::kUnitsPerMetre;
+  const float yaw = yawDeg * 0.017453292F;
+  const float sy = sinf(yaw), cy = cosf(yaw);
+  const float rx = cosf(yaw), rz = -sinf(yaw);
+  Terrain::setSimCenter(x, z);
+  for (int fi = -20; fi <= 100; fi++) {
+    float f = static_cast<float>(fi) * 0.10F;
+    for (int ri = -30; ri <= 30; ri++) {
+      float r = static_cast<float>(ri) * 0.10F;
+      float th = 0.35F;
+      if (kind == 3) th = 0.25F + 0.12F * sinf(f * 2.6F) * cosf(r * 1.7F + f * 0.9F);
+      int grams = Terrain::massOf(th * kU, 150);
+      if (grams < 1) grams = 1;
+      float px = x + (sy * f + rx * r) * kU;
+      float pz = z + (cy * f + rz * r) * kU;
+      Terrain::deposit(Terrain::cellOf(px), Terrain::cellOf(pz), Terrain::MatSnow, grams, 150);
+    }
+  }
+}
+
 struct HillState {
   int idx;
   int n;
@@ -89,6 +114,10 @@ struct HillState {
   float penWorst;
   float gapPeak;
   float airT;
+  // machine-feel: alpha-beta tracked body height (follows ramps with no lag),
+  // RMS / peak of the residual = bounce; vertical accel RMS; tire/track sink.
+  float tY, tV, bobSq, bobMax, accSq, sinkSum, sinkMax;
+  int bobN, sinkN;
   const HillCase* cases;
 };
 
@@ -110,7 +139,10 @@ inline bool hillBegin(float dt, float* x, float* z, float* yawDeg) {
   if (s.done) return false;
   if (s.armed) {
     const HillCase& c = s.cases[s.idx];
-    if (c.snow) hillSnowRamp(c.x, c.z, c.yawDeg);
+    if (c.snow == 1) hillSnowRamp(c.x, c.z, c.yawDeg);
+    if (c.snow >= 2) hillSnowBed(c.x, c.z, c.yawDeg, c.snow);
+    s.tY = s.tV = s.bobSq = s.bobMax = s.accSq = s.sinkSum = s.sinkMax = 0.0F;
+    s.bobN = s.sinkN = 0;
     *x = c.x;
     *z = c.z;
     *yawDeg = c.yawDeg;
@@ -178,6 +210,16 @@ inline float hillTireClear(float wx, float wy, float wz, float radius) {
   return ((wy - g) * ny - radius) / kU;
 }
 
+// machine-feel: how far the running gear sits below the untouched snow
+// beside it (m, + = sunk). Called by the machine's HILL block.
+inline void hillSink(float m) {
+  HillState& s = hillState();
+  if (s.done || s.armed || s.t < 0.8F) return;
+  s.sinkSum += m;
+  s.sinkN++;
+  if (m > s.sinkMax) s.sinkMax = m;
+}
+
 inline const char* hillKindName(int kind) {
   if (kind == HillHold) return "HOLD";
   if (kind == HillSlide) return "SLIDE";
@@ -209,6 +251,21 @@ inline void hillRecord(const char* who, float x, float y, float z, float speedMs
     float dy = (y - s.prevY) / dt / kU;
     float ay = (dy - s.prevDy) / dt;
     if (fabsf(ay) > 40.0F) s.spikes++;
+    if (s.t > 0.8F) {
+      if (s.bobN == 0) {
+        s.tY = y;
+        s.tV = dy * kU;
+      }
+      float pred = s.tY + s.tV * dt;
+      float res = y - pred;
+      s.tY = pred + 0.08F * res;
+      s.tV += 0.003F * res / dt;
+      float rm = fabsf(res) / kU;
+      s.bobSq += rm * rm;
+      if (rm > s.bobMax) s.bobMax = rm;
+      s.accSq += ay * ay;
+      s.bobN++;
+    }
     s.prevDy = dy;
     s.prevY = y;
     if (minClearM > 0.12F) s.airT += dt;
@@ -250,6 +307,11 @@ inline void hillRecord(const char* who, float x, float y, float z, float speedMs
     pass = prog > 3.0F && contact;
   }
   if (pass) s.passes++;
+  if (s.bobN > 0) {
+    printf("FEEL CASE %-11s bob_rms=%.2fcm bob_max=%.2fcm acc_rms=%.2f sink_avg=%.1fcm sink_max=%.1fcm\n", c.name,
+           sqrtf(s.bobSq / s.bobN) * 100.0F, s.bobMax * 100.0F, sqrtf(s.accSq / s.bobN),
+           s.sinkN ? s.sinkSum / s.sinkN * 100.0F : 0.0F, s.sinkMax * 100.0F);
+  }
   printf("HILL CASE %-11s %-5s %s  prog=%5.1fm down=%5.1fm lat=%5.1fm v=%5.2f pen=%5.1fcm gap=%5.1fcm air=%.2fs jit=%d%s\n",
          c.name, hillKindName(c.kind), pass ? "PASS" : "FAIL", prog, downM, lat, speedMs, s.penWorst * 100.0F,
          s.gapPeak * 100.0F, s.airT, s.spikes, onSnow ? "" : " OFFSNOW");

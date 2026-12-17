@@ -139,6 +139,15 @@ void RacerGame::updateInLoader(float dt) {
       (void)kU;
       if (c < worst) worst = c;
     }
+    {
+      // machine-feel sink: untouched snow 2.2 m either side vs the tire bottoms.
+      float sx = cosf(loader.yawR), sz = -sinf(loader.yawR), d = 2.2F * kU;
+      float ref = 0.5F * (Terrain::heightAt(loader.joint.x + sx * d, loader.joint.z + sz * d) +
+                          Terrain::heightAt(loader.joint.x - sx * d, loader.joint.z - sz * d));
+      float bot = 0.0F;
+      for (int w = 0; w < 4; w++) bot += 0.25F * (loader.wheel[w].y - loader.tireR);
+      hillSink((ref - bot) / kU);
+    }
     hillRecord("LOADER", loader.joint.x, loader.joint.y, loader.joint.z, loader.hyd.state().speedMs, worst, dt);
   }
 #endif
