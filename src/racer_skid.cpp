@@ -229,7 +229,9 @@ void SkidSteer::packUnderTracks() {
         int ix = Terrain::cellOf(x + ff.x * a + rf.x * b);
         int iz = Terrain::cellOf(z + ff.z * a + rf.z * b);
         if (!Terrain::chunkEdited(ix, iz)) continue;
-        packSinkMilli += Terrain::pack(ix, iz, dens, 8);
+        // machine-feel: one pass packs at most 6 cm (deep loose snow took
+        // the tracks down a metre and the frame bucked on the rut's front wall).
+        packSinkMilli += Terrain::packCapped(ix, iz, dens, 8, 0.06F);
       }
     }
   }
