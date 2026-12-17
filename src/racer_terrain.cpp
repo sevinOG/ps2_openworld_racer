@@ -1745,6 +1745,29 @@ int pack(int ix, int iz, unsigned short dens, unsigned short minStep) {
   return static_cast<int>((before - sp.top) * 1000.0F);
 }
 
+int packCapped(int ix, int iz, unsigned short dens, unsigned short minStep, float maxDropM) {
+  Column probe;
+  columnAt(ix, iz, &probe);
+  if (probe.n == 0) return 0;
+  const Span& pt = probe.s[probe.n - 1];
+  if (pt.mat != MatSnow || (pt.flags & 2) || pt.dens + minStep > dens) return 0;
+  float t = pt.top - pt.bot;
+  float drop = maxDropM * kUnitsPerMetre;
+  if (t <= drop * 1.05F) return 0;
+  float dmax = static_cast<float>(pt.dens) * t / (t - drop);
+  if (dmax < static_cast<float>(dens)) dens = static_cast<unsigned short>(dmax);
+  if (pt.dens + minStep > dens) return 0;
+  Column* c = editColumn(ix, iz);
+  if (!c) return 0;
+  Span& sp = c->s[c->n - 1];
+  float before = sp.top;
+  sp.dens = dens;
+  refreshTop(&sp);
+  sp.flags |= 2;
+  markDirty(ix, iz);
+  return static_cast<int>((before - sp.top) * 1000.0F);
+}
+
 void service(float x, float z, float restoreR) {
   stepPending(kServiceColumns);
   if (gPend.active || gRecCount == 0) return;

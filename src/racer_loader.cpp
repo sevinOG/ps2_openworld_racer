@@ -101,6 +101,7 @@ void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
   slideLat = 0.0F;
   swash = 0.0F;
   lipPrevValid = false;
+  for (int w = 0; w < 4; w++) wheelLoadF[w] = 0.25F * kMassKg * kG;
   // Top speed per unit of pump stroke, from the ute's drive tables.
   const auto& pump = Systems::kPumps[Systems::kPumpHydraulicMain];
   const auto& motor = Systems::kMotors[0];
@@ -279,7 +280,23 @@ void WheelLoader::stepBody(float dt) {
   for (int w = 0; w < 4; w++) {
     float px = contactHeld ? contactX[w] : wheel[w].x;
     float pz = contactHeld ? contactZ[w] : wheel[w].z;
+#ifdef RACER_LOADER_POINT_TIRE
     gH[w] = Terrain::heightAt(px, pz);
+#else
+    {
+      // machine-feel: the tire stands on its contact patch, not on one
+      // point of the 10 cm cell grid. A point read stepped by the rut
+      // depth at every rut wall and at the packing frontier, and each step
+      // kicked the 350 kN/m spring: the loader bucked on flat snow.
+      const Vec4& ax = w < 2 ? rR : fR;
+      const Vec4& fw = w < 2 ? rF : fF;
+      const float dl = 0.22F * kU, dw = 0.15F * kU;
+      float c0 = Terrain::heightAt(px, pz);
+      float s4 = Terrain::heightAt(px + fw.x * dl, pz + fw.z * dl) + Terrain::heightAt(px - fw.x * dl, pz - fw.z * dl) +
+                 Terrain::heightAt(px + ax.x * dw, pz + ax.z * dw) + Terrain::heightAt(px - ax.x * dw, pz - ax.z * dw);
+      gH[w] = 0.4F * c0 + 0.15F * s4;
+    }
+#endif
     // Over a tire's width (0.6 m) and low-passed: the gradient of the
     // triangle mesh steps at every edge, and a stepping R / cos kicked the
     // spring every frame.
@@ -746,8 +763,11 @@ void WheelLoader::packUnderWheels() {
     // M6: the snow packs until it carries the tire's pressure (load over a
     // ~0.3 x 0.3 m patch): rho = 150 + 400 p / (p + 60 kPa), so a loaded
     // machine leaves deeper, denser ruts. 8.6 kN -> ~395 kg/m^3.
-    if (wheelLoadN[w] <= 0.0F) continue;
-    float pPa = wheelLoadN[w] / 0.09F;
+    // machine-feel: the load the tire carries, not this substep's spring
+    // force (which spiked to 3x on every bump and packed a deeper rut).
+    wheelLoadF[w] += 0.08F * (wheelLoadN[w] - wheelLoadF[w]);
+    if (wheelLoadF[w] <= 0.0F) continue;
+    float pPa = wheelLoadF[w] / 0.09F;
     float rho = kSnowDens + 400.0F * pPa / (pPa + 60000.0F);
     unsigned short dens = static_cast<unsigned short>(rho);
     const Vec4& axle = w < 2 ? rAxle : fR;
@@ -763,7 +783,14 @@ void WheelLoader::packUnderWheels() {
         if (!Terrain::chunkEdited(ix, iz)) continue;
         // Saturating: a parked machine whose load wobbles by a few newtons
         // does not keep packing (and sinking) a kg/m^3 at a time.
+#ifdef RACER_LOADER_DEEP_RUTS
         packSinkMilli += Terrain::pack(ix, iz, dens, 8);
+#else
+        // machine-feel: one pass packs a rut at most 4 cm deep. Packing to
+        // the tire pressure took 0.35 m of fresh snow down 20+ cm and the
+        // loader sat hub-deep.
+        packSinkMilli += Terrain::packCapped(ix, iz, dens, 8, 0.04F);
+#endif
       }
     }
   }

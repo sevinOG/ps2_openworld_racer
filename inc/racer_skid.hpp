@@ -13,6 +13,7 @@
 // world units (1.22 per metre).
 
 #include <tyra>
+#include "racer_slope.hpp"
 
 namespace Racer {
 
@@ -82,6 +83,7 @@ class SkidSteer {
   float yawRate = 0.0F;
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
+  TrackSeat seat;  // machine-feel: followed seat height / pitch / roll
   float armH = 0.0F;    // lift pivot height above the track bottom (m)
   float rideM = 0.0F;   // of armH, what riding up rising ground added (given back as it falls away)
   // digdepth: arms / curl held this frame (the bucket would have gone deeper

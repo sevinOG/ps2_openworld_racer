@@ -111,6 +111,13 @@ void RacerGame::updateInDozer(float dt) {
 #endif
   dozer.update(dt, in);
 #ifdef RACER_TEST_HILL
+  {
+    const float kU = Terrain::kUnitsPerMetre;
+    float sx = cosf(dozer.yaw), sz = -sinf(dozer.yaw), d = 2.2F * kU;
+    float ref = 0.5F * (Terrain::heightAt(dozer.x + sx * d, dozer.z + sz * d) + Terrain::heightAt(dozer.x - sx * d, dozer.z - sz * d));
+    hillSink((ref - dozer.baseY) / kU);
+  }
+  hillPitch(dozer.pitch, dt);
   hillRecord("DOZER", dozer.x, dozer.baseY, dozer.z, dozer.groundV,
              hillPlaneClear(dozer.x, dozer.baseY, dozer.z, dozer.yaw, dozer.pitch, dozer.roll,
                             0.5F * Dozer::kContactM * Terrain::kUnitsPerMetre,

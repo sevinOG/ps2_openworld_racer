@@ -108,11 +108,17 @@ void Dozer::buildPose() {
 // leaves them in the air over a crest. A crest under the middle lifts the
 // plane so the belly stays on the snow.
 void Dozer::seatOnGround(float dt) {
+#ifdef RACER_DOZER_LEGACY_SEAT
   (void)dt;
   SlopeFrame s = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
   baseY = s.y;
   pitch = s.pitch;
   roll = s.roll;
+#else
+  // machine-feel: fitted track plane, followed (see trackSeat).
+  SlopeFrame s = slopeTracksFit(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
+  trackSeat(seat, s, dt, baseY, pitch, roll);
+#endif
 }
 
 void Dozer::packUnderTracks() {
@@ -133,7 +139,9 @@ void Dozer::packUnderTracks() {
         int ix = Terrain::cellOf(x + ff.x * a + rf.x * b);
         int iz = Terrain::cellOf(z + ff.z * a + rf.z * b);
         if (!Terrain::chunkEdited(ix, iz)) continue;
-        packSinkMilli += Terrain::pack(ix, iz, dens, 8);
+        // machine-feel: one pass packs at most 6 cm (deep loose snow took
+        // the tracks down a metre and the frame bucked on the rut's front wall).
+        packSinkMilli += Terrain::packCapped(ix, iz, dens, 8, 0.06F);
       }
     }
   }

@@ -14,6 +14,7 @@
 // machine stalls. Metres in the machine frame; world points in world units.
 
 #include <tyra>
+#include "racer_slope.hpp"
 
 namespace Racer {
 
@@ -64,6 +65,7 @@ class Dozer {
   float slideLat = 0.0F;  // fall-line slide to the right (m/s)
   float trackPhase[2] = {0.0F, 0.0F};
   float baseY = 0.0F, pitch = 0.0F, roll = 0.0F;
+  TrackSeat seat;  // machine-feel: followed seat height / pitch / roll
   float bladeH = 0.6F;  // edge height above the track bottom (m)
   float tiltM = 0.0F;
   float ripD = 0.0F;    // shank tip depth below the track bottom (m), 0 = up

@@ -222,8 +222,8 @@ void Excavator::buildPose() {
 // ends. Planted on that plane (a low-pass sank it into a rise and floated
 // it over a crest). The load still tips it by under a degree.
 void Excavator::seatOnGround(float dt) {
-  (void)dt;
-  SlopeFrame s = slopeTracks(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
+  // machine-feel: fitted track plane, followed (see trackSeat).
+  SlopeFrame s = slopeTracksFit(x, z, yaw, 0.5F * kContactM * kU, 0.5F * kGaugeM * kU);
   {
     // M15: a loaded, reached-out front tips the machine toward it on its
     // track springs and pads (under a degree), the counterweight back when
@@ -238,9 +238,7 @@ void Excavator::seatOnGround(float dt) {
     s.pitch -= loadTilt * cosf(swing);
     s.roll += loadTilt * sinf(swing);
   }
-  baseY = s.y;
-  pitch = s.pitch;
-  roll = s.roll;
+  trackSeat(seat, s, dt, baseY, pitch, roll);
 }
 
 // Each track's contact (2.2 x 0.45 m) packs the snow to carry the machine's
@@ -264,7 +262,9 @@ void Excavator::packUnderTracks() {
         int ix = Terrain::cellOf(x + ff.x * a + rf.x * b);
         int iz = Terrain::cellOf(z + ff.z * a + rf.z * b);
         if (!Terrain::chunkEdited(ix, iz)) continue;
-        packSinkMilli += Terrain::pack(ix, iz, dens, 8);
+        // machine-feel: one pass packs at most 6 cm (deep loose snow took
+        // the tracks down a metre and the frame bucked on the rut's front wall).
+        packSinkMilli += Terrain::packCapped(ix, iz, dens, 8, 0.06F);
       }
     }
   }
