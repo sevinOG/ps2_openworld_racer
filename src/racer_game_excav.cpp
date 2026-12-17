@@ -122,6 +122,7 @@ void RacerGame::updateInExcav(float dt) {
     float ref = 0.5F * (Terrain::heightAt(excav.x + sx * d, excav.z + sz * d) + Terrain::heightAt(excav.x - sx * d, excav.z - sz * d));
     hillSink((ref - excav.baseY) / kU);
   }
+  hillPitch(excav.pitch, dt);
   hillRecord("EXCAV", excav.x, excav.baseY, excav.z, excav.groundV,
              hillPlaneClear(excav.x, excav.baseY, excav.z, excav.yaw, excav.pitch, excav.roll,
                             0.5F * Excavator::kContactM * Terrain::kUnitsPerMetre,

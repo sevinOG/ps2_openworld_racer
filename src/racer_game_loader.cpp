@@ -148,6 +148,7 @@ void RacerGame::updateInLoader(float dt) {
       for (int w = 0; w < 4; w++) bot += 0.25F * (loader.wheel[w].y - loader.tireR);
       hillSink((ref - bot) / kU);
     }
+    hillPitch(loader.pitch, dt);
     hillRecord("LOADER", loader.joint.x, loader.joint.y, loader.joint.z, loader.hyd.state().speedMs, worst, dt);
   }
 #endif

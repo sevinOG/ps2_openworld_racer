@@ -126,6 +126,7 @@ void RacerGame::updateInSkid(float dt) {
     float ref = 0.5F * (Terrain::heightAt(skid.x + sx * d, skid.z + sz * d) + Terrain::heightAt(skid.x - sx * d, skid.z - sz * d));
     hillSink((ref - skid.baseY) / kU);
   }
+  hillPitch(skid.pitch, dt);
   hillRecord("SKID", skid.x, skid.baseY, skid.z, skid.groundV,
              hillPlaneClear(skid.x, skid.baseY, skid.z, skid.yaw, skid.pitch, skid.roll,
                             0.5F * SkidSteer::kContactM * Terrain::kUnitsPerMetre,

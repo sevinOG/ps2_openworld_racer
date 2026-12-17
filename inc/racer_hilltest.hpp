@@ -118,6 +118,8 @@ struct HillState {
   // RMS / peak of the residual = bounce; vertical accel RMS; tire/track sink.
   float tY, tV, bobSq, bobMax, accSq, sinkSum, sinkMax;
   int bobN, sinkN;
+  float pY, pV, pSq, pMax;
+  int pN;
   const HillCase* cases;
 };
 
@@ -143,6 +145,8 @@ inline bool hillBegin(float dt, float* x, float* z, float* yawDeg) {
     if (c.snow >= 2) hillSnowBed(c.x, c.z, c.yawDeg, c.snow);
     s.tY = s.tV = s.bobSq = s.bobMax = s.accSq = s.sinkSum = s.sinkMax = 0.0F;
     s.bobN = s.sinkN = 0;
+    s.pY = s.pV = s.pSq = s.pMax = 0.0F;
+    s.pN = 0;
     *x = c.x;
     *z = c.z;
     *yawDeg = c.yawDeg;
@@ -218,6 +222,26 @@ inline void hillSink(float m) {
   s.sinkSum += m;
   s.sinkN++;
   if (m > s.sinkMax) s.sinkMax = m;
+}
+
+// machine-feel: body pitch (rad) chatter, residual of a ramp-following
+// tracker, in degrees.
+inline void hillPitch(float pitch, float dt) {
+  HillState& s = hillState();
+  if (s.done || s.armed || s.t < 0.8F) return;
+  float d = pitch * 57.29578F;
+  if (dt < 1.0e-5F) dt = 1.0e-5F;
+  if (s.pN == 0) {
+    s.pY = d;
+    s.pV = 0.0F;
+  }
+  float pred = s.pY + s.pV * dt;
+  float res = d - pred;
+  s.pY = pred + 0.08F * res;
+  s.pV += 0.003F * res / dt;
+  s.pSq += res * res;
+  if (fabsf(res) > s.pMax) s.pMax = fabsf(res);
+  s.pN++;
 }
 
 inline const char* hillKindName(int kind) {
@@ -308,9 +332,9 @@ inline void hillRecord(const char* who, float x, float y, float z, float speedMs
   }
   if (pass) s.passes++;
   if (s.bobN > 0) {
-    printf("FEEL CASE %-11s bob_rms=%.2fcm bob_max=%.2fcm acc_rms=%.2f sink_avg=%.1fcm sink_max=%.1fcm\n", c.name,
+    printf("FEEL CASE %-11s bob_rms=%.2fcm bob_max=%.2fcm acc_rms=%.2f sink_avg=%.1fcm sink_max=%.1fcm pitch_rms=%.2fdeg pitch_max=%.2fdeg\n", c.name,
            sqrtf(s.bobSq / s.bobN) * 100.0F, s.bobMax * 100.0F, sqrtf(s.accSq / s.bobN),
-           s.sinkN ? s.sinkSum / s.sinkN * 100.0F : 0.0F, s.sinkMax * 100.0F);
+           s.sinkN ? s.sinkSum / s.sinkN * 100.0F : 0.0F, s.sinkMax * 100.0F, s.pN ? sqrtf(s.pSq / s.pN) : 0.0F, s.pMax);
   }
   printf("HILL CASE %-11s %-5s %s  prog=%5.1fm down=%5.1fm lat=%5.1fm v=%5.2f pen=%5.1fcm gap=%5.1fcm air=%.2fs jit=%d%s\n",
          c.name, hillKindName(c.kind), pass ? "PASS" : "FAIL", prog, downM, lat, speedMs, s.penWorst * 100.0F,

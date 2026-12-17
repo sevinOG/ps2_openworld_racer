@@ -117,6 +117,7 @@ void RacerGame::updateInDozer(float dt) {
     float ref = 0.5F * (Terrain::heightAt(dozer.x + sx * d, dozer.z + sz * d) + Terrain::heightAt(dozer.x - sx * d, dozer.z - sz * d));
     hillSink((ref - dozer.baseY) / kU);
   }
+  hillPitch(dozer.pitch, dt);
   hillRecord("DOZER", dozer.x, dozer.baseY, dozer.z, dozer.groundV,
              hillPlaneClear(dozer.x, dozer.baseY, dozer.z, dozer.yaw, dozer.pitch, dozer.roll,
                             0.5F * Dozer::kContactM * Terrain::kUnitsPerMetre,
