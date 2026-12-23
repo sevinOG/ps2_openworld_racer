@@ -48,8 +48,27 @@ D-pad left  Show or hide the corner minimap. Works on foot and in every
 
             The map is heading-up: the arrow stays pointing up, the red
             N tick turns with you. Crosses are nearby hills, the wax
-            bench, and parked machines. An orange mark is the world edge
-            when you are close to it.
+            bench, and parked machines. Squares are cabins, a bar is the
+            bridge, a ring is the frozen lake, triangles are jump ramps,
+            and small dots are the trail-pole loop. An orange mark is the
+            world edge when you are close to it.
+
+D-pad right Show or hide the full-screen map. Works on foot and in every
+            vehicle. The bench still uses D-pad right for guide width, so
+            the full map is ignored while you sit there. Select stays the
+            camera toggle.
+
+            The full map pauses the game. It draws the whole world square
+            from the world half-size, north up. The arrow is you and your
+            heading. The same marks as the corner map appear, with short
+            labels for the yard, cabins, bridge, Mirror Lake, South Tarn,
+            summit and ramps. Lines join the Grand Alpine Loop poles.
+            Crosses are parked machines.
+
+            D-pad up / down picks a fast-travel stop: yard, village,
+            bridge, or Mirror Lake. Cross teleports you there, on foot or in the
+            vehicle you are sitting in, onto a safe spot at ground height.
+            Triangle closes the map. D-pad right closes it too.
 
 
 On foot (the penguin)

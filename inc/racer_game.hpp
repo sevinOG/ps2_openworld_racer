@@ -10,6 +10,8 @@
 #include "racer_crane.hpp"
 #include "racer_excavator.hpp"
 #include "racer_loader.hpp"
+#include "racer_buggy_camera.hpp"
+#include "racer_buggy_collision.hpp"
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
@@ -154,6 +156,8 @@ class RacerGame : public Tyra::Game {
   float helpHold = 0.0F;
   bool helpVisible = true;
   bool mapVisible = true;
+  bool fullMapOpen = false;
+  int fullMapPick = 0;
   char helpMsg[96] = {};
   // M14 controls bubble (seated): shown for a while on getting in, START
   // pins it open or hides it. ctlSeat is the seat it was last shown for.
@@ -225,9 +229,12 @@ class RacerGame : public Tyra::Game {
   void updateLook(float dt);
   void updateOnFoot(float dt);
   void updateInCar(float dt);
+  void syncBuggySolids();
+  void resolveBuggySolids(float dt);
   void tryEnterExit();
   void enterBench();
   void updateCamera(float dt);
+  BuggyCam::State carCam{};
   void initCubes();
   void updateCubes(float dt);
   void pushCubesFromCircle(float cx, float cz, float radius, float vx,
@@ -248,6 +255,9 @@ class RacerGame : public Tyra::Game {
   void drawHelp(float dt);
   void drawBubbles(float dt);
   void drawMinimap();
+  void drawFullMap();
+  void fastTravel(int dest);
+  void mapActor(float* x, float* z, float* heading) const;
   void say(const char* text);
   void armGuide(Tyra::Vec4* a, Tyra::Vec4* b, Tyra::Vec4* tip) const;
   void drawWaxPips(const Tyra::Vec4& head, const Tyra::Vec4& right,

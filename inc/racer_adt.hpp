@@ -34,6 +34,8 @@ class DumpTruck {
   static constexpr float kBodyMassKg = 600.0F;
 
   void place(float x, float z, float yaw, float tireRadius);
+  // Move the truck and plant it. Keeps the bed load, hoist and hydraulics.
+  void warp(float x, float z, float yaw);
   void update(float dt, const AdtInput& in);
 
   // Pour-point over the open bed, body nearly down.
