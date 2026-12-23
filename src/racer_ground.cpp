@@ -191,7 +191,6 @@ Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int 
                   float wx, float wz, float wh) {
   return matColorLitG(c, dhdx, dhdz, grainC(gx, gz), hueAt(gx, gz), wx, wz, wh);
 }
-}
 #endif
 
 Color lerpColor(const Color& a, const Color& b, float t) {
