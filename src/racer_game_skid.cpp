@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_prof.hpp"
 #include "racer_rigs.hpp"
 #ifdef RACER_TEST_HILL
 #include "racer_hilltest.hpp"
@@ -95,8 +96,8 @@ void RacerGame::updateInSkid(float dt) {
   in.lift = analog(r.v);
   in.tilt = -analog(r.h);
   in.aux = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
-  if (engine->pad.getClicked().L3) challengeKey(skid.x, skid.z, skid.yaw);
-  if (engine->pad.getClicked().R3) {
+  if (engine->pad.getClicked().L3 && !RACER_PROF_BLOCK_STICKS()) challengeKey(skid.x, skid.z, skid.yaw);
+  if (engine->pad.getClicked().R3 && !RACER_PROF_BLOCK_STICKS()) {
     if (skid.loadTotalG() <= SkidSteer::kSwapResidueG && skid.armH < 0.1F && fabsf(skid.groundV) < 0.15F) {
       skid.setAttach(skid.attach == SkidSteer::Bucket ? SkidSteer::Blade : SkidSteer::Bucket);
       say(skid.attach == SkidSteer::Bucket ? "BUCKET FITTED" : "ANGLE BLADE FITTED");

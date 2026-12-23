@@ -7,6 +7,15 @@ handheld. Analog-stick "forward" means pushed up, "back" means pulled down.
 
 There is no save menu; terrain save/load is not hooked to a button.
 
+Profiler
+--------
+L3+R3       Show or hide the frame profiler overlay. The overlay starts
+            hidden. Hold both stick clicks, then the overlay toggles once.
+            While both are held, L3 and R3 do not start a challenge, call
+            the loader, or swap the skid attachment. Build with
+            -DRACER_PROF=0 to leave the profiler out. -DRACER_PROF_LOG
+            prints one RACERPROF summary line per second to the EE log.
+
 
 Enter and exit
 --------------
