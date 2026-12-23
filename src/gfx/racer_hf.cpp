@@ -83,8 +83,6 @@ struct Chain {
   // Distance-fog copy. REF DMA reads this every frame after the EE fade.
   Tyra::Color* fog;
   unsigned fogCap;
-  float fogEyeX, fogEyeY, fogEyeZ;
-  bool fogValid;
 };
 
 unsigned progWords(u32* start, u32* end) {
@@ -367,17 +365,8 @@ int updateChain(Mesh& m) {
     c->tintCap = 0;
     c->fog = nullptr;
     c->fogCap = 0;
-    c->fogEyeX = c->fogEyeY = c->fogEyeZ = 0.0F;
-    c->fogValid = false;
     *m.chain = c;
     dirty = true;
-  }
-  // Skip per-vertex fog rewrite when the mesh is clean and the camera moved < 0.25 units.
-  Tyra::Vec4 camEye, camLook;
-  const bool haveCam = Sky::cameraState(camEye, camLook);
-  if (!dirty && c->pkt && c->built == m.count && c->fog && c->fogCap >= m.count && c->fogValid && haveCam) {
-    float dx = camEye.x - c->fogEyeX, dy = camEye.y - c->fogEyeY, dz = camEye.z - c->fogEyeZ;
-    if (dx * dx + dy * dy + dz * dz < 0.0625F) return 0;
   }
   Tyra::Color* src = m.colors;
 #ifdef RACER_V2_DIGTINT
@@ -385,12 +374,6 @@ int updateChain(Mesh& m) {
 #endif
   const unsigned fogCapWas = c->fogCap;
   Tyra::Color* fogged = fogMesh(c, m, src);
-  if (haveCam) {
-    c->fogEyeX = camEye.x;
-    c->fogEyeY = camEye.y;
-    c->fogEyeZ = camEye.z;
-    c->fogValid = true;
-  }
   if (c->fogCap != fogCapWas) dirty = true;
   // Camera motion changes fog even when the mesh is still. The chain REFs
   // the fog buffer, so a colour rewrite is enough unless the tags must move.

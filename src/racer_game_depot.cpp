@@ -129,35 +129,30 @@ void RacerGame::drawDepot() {
     const Color craneC(238.0F, 182.0F, 34.0F);
     const Color darkC(46.0F, 50.0F, 58.0F);
     const float p = 0.13F;
-    // Four corner steel columns seated to each corner's terrain height (cached once)
-    static bool sPostInit = false;
-    static float y00, y10, y01, y11;
-    if (!sPostInit) {
-      y00 = Terrain::heightAt(bayPos.x - hx, bayPos.z - hz) - bayPos.y - 0.20F;
-      y10 = Terrain::heightAt(bayPos.x + hx, bayPos.z - hz) - bayPos.y - 0.20F;
-      y01 = Terrain::heightAt(bayPos.x - hx, bayPos.z + hz) - bayPos.y - 0.20F;
-      y11 = Terrain::heightAt(bayPos.x + hx, bayPos.z + hz) - bayPos.y - 0.20F;
-      sPostInit = true;
-    }
-    Solid::cbox(F, -hz - p, -hz + p, y00, roof, -hx - p, -hx + p, 0.0F, steel);
-    Solid::cbox(F, -hz - p, -hz + p, y10, roof,  hx - p,  hx + p, 0.0F, steel);
-    Solid::cbox(F,  hz - p,  hz + p, y01, roof, -hx - p, -hx + p, 0.0F, steel);
-    Solid::cbox(F,  hz - p,  hz + p, y11, roof,  hx - p,  hx + p, 0.0F, steel);
+    // Four corner steel columns seated to each corner's exact terrain height
+    const float y00 = Terrain::heightAt(bayPos.x - hx, bayPos.z - hz) - bayPos.y - 0.20F;
+    const float y10 = Terrain::heightAt(bayPos.x + hx, bayPos.z - hz) - bayPos.y - 0.20F;
+    const float y01 = Terrain::heightAt(bayPos.x - hx, bayPos.z + hz) - bayPos.y - 0.20F;
+    const float y11 = Terrain::heightAt(bayPos.x + hx, bayPos.z + hz) - bayPos.y - 0.20F;
+    Solid::cbox(F, -hz - p, -hz + p, y00, roof, -hx - p, -hx + p, 0.02F, steel);
+    Solid::cbox(F, -hz - p, -hz + p, y10, roof,  hx - p,  hx + p, 0.02F, steel);
+    Solid::cbox(F,  hz - p,  hz + p, y01, roof, -hx - p, -hx + p, 0.02F, steel);
+    Solid::cbox(F,  hz - p,  hz + p, y11, roof,  hx - p,  hx + p, 0.02F, steel);
     // Top roof perimeter beams
-    Solid::cbox(F, -hz - p, hz + p, roof - 0.18F, roof + 0.04F, -hx - p, -hx + p, 0.0F, roofC);
-    Solid::cbox(F, -hz - p, hz + p, roof - 0.18F, roof + 0.04F,  hx - p,  hx + p, 0.0F, roofC);
-    Solid::cbox(F, -hz - p, -hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.0F, roofC);
-    Solid::cbox(F,  hz - p,  hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.0F, roofC);
+    Solid::cbox(F, -hz - p, hz + p, roof - 0.18F, roof + 0.04F, -hx - p, -hx + p, 0.02F, roofC);
+    Solid::cbox(F, -hz - p, hz + p, roof - 0.18F, roof + 0.04F,  hx - p,  hx + p, 0.02F, roofC);
+    Solid::cbox(F, -hz - p, -hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.02F, roofC);
+    Solid::cbox(F,  hz - p,  hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.02F, roofC);
     // Closed back wall (+z end): horizontal steel cladding rails
     for (int k = 2; k <= 3; k++) {
       float y = roof * 0.25F * static_cast<float>(k);
-      Solid::cbox(F, hz - 0.07F, hz + 0.07F, y - 0.10F, y + 0.10F, -hx, hx, 0.0F, steel);
+      Solid::cbox(F, hz - 0.07F, hz + 0.07F, y - 0.10F, y + 0.10F, -hx, hx, 0.015F, steel);
     }
     // Overhead yellow gantry I-beam, hoist trolley, and hanging hook
-    Solid::cbox(F, 0.68F, 0.92F, roof - 0.30F, roof - 0.08F, -hx + 0.05F, hx - 0.05F, 0.0F, craneC, true);
-    Solid::cbox(F, 0.64F, 0.96F, roof - 0.44F, roof - 0.28F, -0.24F, 0.24F, 0.0F, darkC);
-    Solid::cbox(F, 0.76F, 0.84F, roof - 1.10F, roof - 0.44F, -0.04F, 0.04F, 0.0F, craneC);
-    Solid::cbox(F, 0.73F, 0.87F, roof - 1.24F, roof - 1.06F, -0.10F, 0.10F, 0.0F, darkC);
+    Solid::cbox(F, 0.68F, 0.92F, roof - 0.30F, roof - 0.08F, -hx + 0.05F, hx - 0.05F, 0.02F, craneC, true);
+    Solid::cbox(F, 0.64F, 0.96F, roof - 0.44F, roof - 0.28F, -0.24F, 0.24F, 0.02F, darkC);
+    Solid::cbox(F, 0.76F, 0.84F, roof - 1.10F, roof - 0.44F, -0.04F, 0.04F, 0.01F, craneC);
+    Solid::cbox(F, 0.73F, 0.87F, roof - 1.24F, roof - 1.06F, -0.10F, 0.10F, 0.015F, darkC);
   }
   if (occupied) {
     Color floorC(255.0F, 200.0F, 90.0F);
