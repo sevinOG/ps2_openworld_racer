@@ -12,8 +12,14 @@
 namespace Racer {
 namespace Sky {
 
-const float kFogStart = 55.0F;
-const float kFogEnd = 112.0F;
+// Outer LOD reaches ~109 units from the focus. Fog is full by kFogEnd so
+// that edge, and the chase-camera offset past it, sit in horizon haze.
+const float kFogStart = 46.0F;
+const float kFogEnd = 104.0F;
+
+const float kSunX = -0.459F;
+const float kSunY = 0.816F;
+const float kSunZ = 0.408F;
 
 namespace {
 
@@ -295,6 +301,9 @@ float fogAmount(float dist) {
   float t = (dist - kFogStart) / (kFogEnd - kFogStart);
   if (t <= 0.0F) return 0.0F;
   if (t >= 1.0F) return 1.0F;
+  t = t * t * (3.0F - 2.0F * t);
+  // Second smoothstep packs the last of the fade onto the draw-distance
+  // ring so the outer LOD edge is already haze.
   return t * t * (3.0F - 2.0F * t);
 }
 
@@ -303,6 +312,7 @@ Tyra::Vec4 gEye;
 Tyra::Vec4 gLook;
 bool gEyeSet = false;
 unsigned gZMethod = 2;  // ZTEST_METHOD_GREATER_EQUAL
+float gSkyTime = 0.0F;
 }  // namespace
 
 void fogTerrain(Tyra::Color& c, float x, float y, float z) {
@@ -319,6 +329,7 @@ void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Ve
   gEye = eye;
   gLook = look;
   gEyeSet = true;
+  gSkyTime += 1.0F / 60.0F;
   if (!renderer) return;
   gZMethod = renderer->gs.zBuffer.method;
 #ifndef RACER_SKY_PATH3
@@ -416,6 +427,13 @@ bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look) {
   return gEyeSet;
 }
 unsigned zMethod() { return gZMethod; }
+float skyTime() { return gSkyTime; }
+void wind(float& x, float& z) {
+  // Clouds advance +azimuth. At azimuth 0 the sky tangent is +X, so snow
+  // drifts that way, with a light -Z lean so the streaks are not axis-locked.
+  x = 0.68F;
+  z = -0.16F;
+}
 
 }  // namespace Sky
 }  // namespace Racer

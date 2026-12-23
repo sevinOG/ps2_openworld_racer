@@ -10,12 +10,19 @@
 // Distance fog is GS fog: FOGCOL plus the F field of XYZF vertices. The
 // machines (StaPip) get F from the EE after projection. The terrain VU1
 // programs write XYZ2 (no F), so terrain fog is a per-vertex colour fade on
-// the EE: fogTerrain() below, to be called by the ground owner (V1).
+// the EE: fogTerrain() below. The ground sender applies it every frame so
+// the outer LOD edge fades into the horizon haze.
 
 #include <tyra>
 
 namespace Racer {
 namespace Sky {
+
+// Lighting sun, already normalised: normalize(-0.45, 0.80, 0.40). Same
+// direction the terrain, machines and contact shadows use.
+extern const float kSunX;
+extern const float kSunY;
+extern const float kSunZ;
 
 // Frame setup, once beginFrame() has cleared the screen. eye / look: the
 // camera. renderer: for the view-projection and the z-buffer registers.
@@ -25,6 +32,10 @@ void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Ve
 bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look);
 // GS Z test method in use (Tyra zbuffer method), for the sky backdrop pass.
 unsigned zMethod();
+// Seconds since boot, advanced in drawSky (cloud scroll).
+float skyTime();
+// Horizontal wind (world units / second) matching the cloud scroll sense.
+void wind(float& x, float& z);
 
 // Hook for the terrain (V1 / V2), EE side. Fades a lit terrain vertex colour
 // toward the haze colour by its distance from the camera. Call it on every
