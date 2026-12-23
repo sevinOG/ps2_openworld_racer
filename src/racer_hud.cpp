@@ -31,6 +31,24 @@ namespace {
 
 constexpr float kRadarMetres = 420.0F;
 constexpr int kRing = 16;
+// Static radar ring, rebuilt only when the panel centre or radius changes.
+float gRingX[kRing + 1];
+float gRingY[kRing + 1];
+float gRingCx = 0.0F, gRingCy = 0.0F, gRingRad = 0.0F;
+bool gRingReady = false;
+
+void ensureRing(float cx, float cy, float rad) {
+  if (gRingReady && gRingCx == cx && gRingCy == cy && gRingRad == rad) return;
+  for (int i = 0; i <= kRing; i++) {
+    float a = (static_cast<float>(i) / static_cast<float>(kRing)) * 6.2831853F;
+    gRingX[i] = cx + rad * cosf(a);
+    gRingY[i] = cy + rad * sinf(a);
+  }
+  gRingCx = cx;
+  gRingCy = cy;
+  gRingRad = rad;
+  gRingReady = true;
+}
 
 void line(float x0, float y0, float x1, float y1, const Color& c) {
   Lines::pushScreen(x0, y0, x1, y1, c);
@@ -70,15 +88,9 @@ void drawMinimap(float px, float pz, float heading, const Blip* blips, int n,
   line(x0 + size, y0, x0 + size, y0 + size, edge);
 
   const Color ring(90.0F, 110.0F, 130.0F);
-  float prevX = cx + rad;
-  float prevY = cy;
+  ensureRing(cx, cy, rad);
   for (int i = 1; i <= kRing; i++) {
-    float a = (static_cast<float>(i) / static_cast<float>(kRing)) * 6.2831853F;
-    float x = cx + rad * cosf(a);
-    float y = cy + rad * sinf(a);
-    line(prevX, prevY, x, y, ring);
-    prevX = x;
-    prevY = y;
+    line(gRingX[i - 1], gRingY[i - 1], gRingX[i], gRingY[i], ring);
   }
 
   const float sy = sinf(heading);
@@ -124,19 +136,19 @@ void drawMinimap(float px, float pz, float heading, const Blip* blips, int n,
   // World-edge hint: if the rim of the square world is inside the radar,
   // mark the nearest edge so a 4 km map still reads at the border.
   float edgeX = 0.0F, edgeZ = 0.0F;
-  float best = radar;
+  float best2 = radar * radar;
   const float cand[4][2] = {{-world, pz}, {world, pz}, {px, -world}, {px, world}};
   for (int i = 0; i < 4; i++) {
     float dx = cand[i][0] - px;
     float dz = cand[i][1] - pz;
-    float d = sqrtf(dx * dx + dz * dz);
-    if (d < best) {
-      best = d;
+    float d2 = dx * dx + dz * dz;
+    if (d2 < best2) {
+      best2 = d2;
       edgeX = cand[i][0];
       edgeZ = cand[i][1];
     }
   }
-  if (best < radar) {
+  if (best2 < radar * radar) {
     float dx = edgeX - px;
     float dz = edgeZ - pz;
     float right = dx * cyaw - dz * sy;

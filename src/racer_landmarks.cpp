@@ -5,8 +5,15 @@
 
 #include <math.h>
 
+#include "gfx/racer_linemodel.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
+
+#ifndef RACER_PROP_BUDGET
+// Full pines cost the most EE light work. 24 keeps the alpine scatter
+// inside a 60 FPS frame with the machines; raise it with -DRACER_PROP_BUDGET.
+#define RACER_PROP_BUDGET 24
+#endif
 
 namespace Racer {
 namespace Landmarks {
@@ -135,7 +142,7 @@ struct Axes {
   float yaw, s, c;
   bool ready;
 };
-Axes gAxes[16];
+Axes gAxes[32];
 int gAxesN = 0;
 
 inline void axes(float yaw, float* s, float* c) {
@@ -148,7 +155,7 @@ inline void axes(float yaw, float* s, float* c) {
   }
   *s = sinf(yaw);
   *c = cosf(yaw);
-  if (gAxesN < 16) {
+  if (gAxesN < 32) {
     gAxes[gAxesN].yaw = yaw;
     gAxes[gAxesN].s = *s;
     gAxes[gAxesN].c = *c;
@@ -518,7 +525,7 @@ void draw(const Vec4& cam, const Vec4& look) {
   }
 
   // Summit Overlook Beacon Tower at (360, 440) u (visible landmark from afar).
-  if (nearCam(cam, 360.0F, 440.0F, 260.0F)) {
+  if (nearCam(cam, 360.0F, 440.0F, 260.0F) && inFront(cam, look, 360.0F, 440.0F, 12.0F)) {
     float bx = 360.0F, bz = 440.0F;
     float by = genY(bx, bz);
     Color baseC(112.0F, 114.0F, 126.0F);
@@ -533,20 +540,28 @@ void draw(const Vec4& cam, const Vec4& look) {
   }
 
   // Procedural world-anchored snowy alpine pines & granite boulders.
-  // Deterministic 26 u grid around camera (+-4 cells = +-104 u), 0 static RAM.
+  // Visit only the 26 u cells around the camera. Cheap rejects run before
+  // generator / trail samples. LOD switches are dithered and sit in fog.
   constexpr float kCell = 26.0F;
-  constexpr float kMaxDist2 = 108.0F * 108.0F;
-  constexpr int kMaxProps = 32;
+  constexpr float kMaxDist = 102.0F;
+  constexpr float kMaxDist2 = kMaxDist * kMaxDist;
+  constexpr int kCandMax = 81;
+  struct Cand {
+    float px, pz, gy, scale, dist2;
+    unsigned h;
+    bool rock;
+  };
+  Cand cand[kCandMax];
+  int candN = 0;
   int cx0 = static_cast<int>(floorf(cam.x / kCell));
   int cz0 = static_cast<int>(floorf(cam.z / kCell));
-  int drawn = 0;
   Color trunkC(98.0F, 66.0F, 44.0F);
   Color pineDark(42.0F, 84.0F, 58.0F);
   Color pineSnow(206.0F, 216.0F, 228.0F);
   Color rockC(122.0F, 124.0F, 136.0F);
 
-  for (int dz = -4; dz <= 4 && drawn < kMaxProps; dz++) {
-    for (int dx = -4; dx <= 4 && drawn < kMaxProps; dx++) {
+  for (int dz = -4; dz <= 4; dz++) {
+    for (int dx = -4; dx <= 4; dx++) {
       int gx = cx0 + dx, gz = cz0 + dz;
       unsigned h = static_cast<unsigned>(gx) * 73856093u ^ static_cast<unsigned>(gz) * 19349663u;
       h ^= h >> 13;
@@ -559,58 +574,107 @@ void draw(const Vec4& cam, const Vec4& look) {
       float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
       float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
       float dcx = px - cam.x, dcz = pz - cam.z;
-      if (dcx * dcx + dcz * dcz > kMaxDist2) continue;
+      float dist2 = dcx * dcx + dcz * dcz;
+      if (dist2 > kMaxDist2) continue;
+      if (!inFront(cam, look, px, pz, 6.0F)) continue;
       // Keep spawn yard, trail, and frozen lakes completely clear.
       if (px * px + pz * pz < 95.0F * 95.0F) continue;
-      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
-      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
-      // Keep small south pond and cabin village clear.
       float dlx = px - 100.0F, dlz = pz + 170.0F;
       if (dlx * dlx + dlz * dlz < 24.0F * 24.0F) continue;
       float dvx = px + 152.0F, dvz = pz - 174.0F;
       if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
+      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
+      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
 
       float gy = genY(px, pz);
-      // Skip sheer cliffs.
       float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
       if (slope > 2.4F) continue;
-
-      float scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
-      bool isRock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
-      if (isRock) {
-        // Faceted granite alpine boulder (1 box = 12 tris).
-        float rw = 1.2F * scale, rh = 0.85F * scale;
-        emitBox(px, gy + rh * 0.45F, pz, static_cast<float>(h & 31u) * 0.2F, rw, rh, rw * 0.85F, rockC);
-      } else {
-        // Snowy alpine pine tree: brown trunk + 2 stacked 4-sided conifer pyramid tiers (12 tris total).
-        float tw = 0.28F * scale;
-        float th = 1.6F * scale;
-        V3 t0(px - tw, gy, pz - tw), t1(px + tw, gy, pz - tw);
-        V3 t2(px + tw, gy, pz + tw), t3(px - tw, gy, pz + tw);
-        V3 u0(px - tw * 0.7F, gy + th, pz - tw * 0.7F), u1(px + tw * 0.7F, gy + th, pz - tw * 0.7F);
-        V3 u2(px + tw * 0.7F, gy + th, pz + tw * 0.7F), u3(px - tw * 0.7F, gy + th, pz + tw * 0.7F);
-        emitQuad(t0, t1, u1, u0, trunkC);
-        emitQuad(t2, t3, u3, u2, trunkC);
-        // Lower dark-pine bough pyramid
-        float r1 = 2.1F * scale, y1 = gy + th * 0.85F, tip1 = gy + th + 3.6F * scale;
-        V3 a0(px - r1, y1, pz), a1(px, y1, pz - r1), a2(px + r1, y1, pz), a3(px, y1, pz + r1);
-        V3 apex1(px, tip1, pz);
-        Solid::tri(Solid::Body, a0, a1, apex1, pineDark);
-        Solid::tri(Solid::Body, a1, a2, apex1, pineDark);
-        Solid::tri(Solid::Body, a2, a3, apex1, pineDark);
-        Solid::tri(Solid::Body, a3, a0, apex1, pineDark);
-        // Upper snow-dusted crown pyramid
-        float r2 = 1.45F * scale, y2 = gy + th + 2.1F * scale, tip2 = gy + th + 5.8F * scale;
-        V3 b0(px - r2, y2, pz - r2 * 0.7F), b1(px + r2, y2, pz - r2 * 0.7F);
-        V3 b2(px + r2, y2, pz + r2 * 0.7F), b3(px - r2, y2, pz + r2 * 0.7F);
-        V3 apex2(px, tip2, pz);
-        Solid::tri(Solid::Body, b0, b1, apex2, pineSnow);
-        Solid::tri(Solid::Body, b1, b2, apex2, pineSnow);
-        Solid::tri(Solid::Body, b2, b3, apex2, pineSnow);
-        Solid::tri(Solid::Body, b3, b0, apex2, pineSnow);
-      }
-      drawn++;
+      if (candN >= kCandMax) continue;
+      Cand& cnd = cand[candN++];
+      cnd.px = px;
+      cnd.pz = pz;
+      cnd.gy = gy;
+      cnd.scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
+      cnd.dist2 = dist2;
+      cnd.h = h;
+      cnd.rock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
     }
+  }
+
+  // Nearest first, then stop at the frame budget so far props cannot crowd
+  // out the ones beside the camera.
+  int drawn = 0;
+  while (drawn < RACER_PROP_BUDGET && candN > 0) {
+    int best = 0;
+    for (int i = 1; i < candN; i++) {
+      if (cand[i].dist2 < cand[best].dist2) best = i;
+    }
+    Cand cnd = cand[best];
+    cand[best] = cand[--candN];
+    float dith = static_cast<float>((cnd.h >> 8) & 7u) * 0.7F;
+    float dist = cnd.dist2;  // compare squared thresholds below
+    float full2 = (40.0F + dith) * (40.0F + dith);
+    float cone2 = (68.0F + dith) * (68.0F + dith);
+    float cross2 = (96.0F + dith) * (96.0F + dith);
+    if (cnd.rock) {
+      if (dist > cone2) continue;  // boulder fades out inside the fog band
+      float rw = 1.2F * cnd.scale, rh = 0.85F * cnd.scale;
+      if (dist > full2) {
+        rw *= 0.82F;
+        rh *= 0.82F;
+      }
+      emitBox(cnd.px, cnd.gy + rh * 0.45F, cnd.pz, static_cast<float>(cnd.h & 31u) * 0.2F, rw, rh,
+              rw * 0.85F, rockC);
+    } else if (dist <= full2) {
+      float tw = 0.28F * cnd.scale;
+      float th = 1.6F * cnd.scale;
+      float px = cnd.px, pz = cnd.pz, gy = cnd.gy;
+      V3 t0(px - tw, gy, pz - tw), t1(px + tw, gy, pz - tw);
+      V3 t2(px + tw, gy, pz + tw), t3(px - tw, gy, pz + tw);
+      V3 u0(px - tw * 0.7F, gy + th, pz - tw * 0.7F), u1(px + tw * 0.7F, gy + th, pz - tw * 0.7F);
+      V3 u2(px + tw * 0.7F, gy + th, pz + tw * 0.7F), u3(px - tw * 0.7F, gy + th, pz + tw * 0.7F);
+      emitQuad(t0, t1, u1, u0, trunkC);
+      emitQuad(t2, t3, u3, u2, trunkC);
+      float r1 = 2.1F * cnd.scale, y1 = gy + th * 0.85F, tip1 = gy + th + 3.6F * cnd.scale;
+      V3 a0(px - r1, y1, pz), a1(px, y1, pz - r1), a2(px + r1, y1, pz), a3(px, y1, pz + r1);
+      V3 apex1(px, tip1, pz);
+      Solid::tri(Solid::Body, a0, a1, apex1, pineDark);
+      Solid::tri(Solid::Body, a1, a2, apex1, pineDark);
+      Solid::tri(Solid::Body, a2, a3, apex1, pineDark);
+      Solid::tri(Solid::Body, a3, a0, apex1, pineDark);
+      float r2 = 1.45F * cnd.scale, y2 = gy + th + 2.1F * cnd.scale, tip2 = gy + th + 5.8F * cnd.scale;
+      V3 b0(px - r2, y2, pz - r2 * 0.7F), b1(px + r2, y2, pz - r2 * 0.7F);
+      V3 b2(px + r2, y2, pz + r2 * 0.7F), b3(px - r2, y2, pz + r2 * 0.7F);
+      V3 apex2(px, tip2, pz);
+      Solid::tri(Solid::Body, b0, b1, apex2, pineSnow);
+      Solid::tri(Solid::Body, b1, b2, apex2, pineSnow);
+      Solid::tri(Solid::Body, b2, b3, apex2, pineSnow);
+      Solid::tri(Solid::Body, b3, b0, apex2, pineSnow);
+    } else if (dist <= cone2) {
+      // Mid LOD: one dark cone, same height and footprint as the full pine.
+      float px = cnd.px, pz = cnd.pz, gy = cnd.gy;
+      float r1 = 2.0F * cnd.scale;
+      float tip = gy + 7.2F * cnd.scale;
+      V3 a0(px - r1, gy + 0.4F, pz), a1(px, gy + 0.4F, pz - r1), a2(px + r1, gy + 0.4F, pz),
+          a3(px, gy + 0.4F, pz + r1);
+      V3 apex(px, tip, pz);
+      Solid::tri(Solid::Body, a0, a1, apex, pineDark);
+      Solid::tri(Solid::Body, a1, a2, apex, pineDark);
+      Solid::tri(Solid::Body, a2, a3, apex, pineDark);
+      Solid::tri(Solid::Body, a3, a0, apex, pineDark);
+    } else if (dist <= cross2) {
+      // Far LOD: two crossed segments in the line batch, lost in fog past this.
+      float px = cnd.px, pz = cnd.pz, gy = cnd.gy;
+      float r1 = 1.8F * cnd.scale;
+      float tip = gy + 6.6F * cnd.scale;
+      Lines::push(Vec4(px - r1, gy + 0.3F, pz), Vec4(px, tip, pz), pineDark);
+      Lines::push(Vec4(px + r1, gy + 0.3F, pz), Vec4(px, tip, pz), pineDark);
+      Lines::push(Vec4(px, gy + 0.3F, pz - r1), Vec4(px, tip, pz), pineSnow);
+      Lines::push(Vec4(px, gy + 0.3F, pz + r1), Vec4(px, tip, pz), pineSnow);
+    } else {
+      continue;
+    }
+    drawn++;
   }
 }
 
