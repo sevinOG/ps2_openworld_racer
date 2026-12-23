@@ -5,6 +5,7 @@
 
 #include <math.h>
 
+#include "racer_buggy_collision.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
 
@@ -434,6 +435,55 @@ void block(float* x, float* z, float r) {
       *z -= s * dir * penR;
     }
   }
+}
+
+void addSolids() {
+  for (int i = 0; i < kCabinN; i++) {
+    const Cabin& c = kCabins[i];
+    float gy = genY(c.x, c.z);
+    BuggyHit::addBox(c.x, gy + c.h * 0.5F, c.z, c.yaw, c.w * 0.5F, c.h * 0.5F,
+                     c.d * 0.5F, BuggyHit::TagBuilding, 0.10F);
+  }
+  for (int i = 0; i < kPoleN; i++) {
+    const Pole& p = kPoles[i];
+    float gy = genY(p.x, p.z);
+    BuggyHit::addCapsule(p.x, gy + 1.55F, p.z, 0.14F, 1.55F, BuggyHit::TagWorld,
+                         0.18F);
+  }
+  for (int i = 0; i < kBridgeN; i++) {
+    const Bridge& b = kBridges[i];
+    float deck = bridgeDeckY(b);
+    float half = b.length * 0.5F;
+    float hw = b.width * 0.5F;
+    float s, c;
+    axes(b.yaw, &s, &c);
+    float lx = b.x - c * (hw - 0.12F);
+    float lz = b.z + s * (hw - 0.12F);
+    float rx = b.x + c * (hw - 0.12F);
+    float rz = b.z - s * (hw - 0.12F);
+    // Side rails only: the deck and approaches stay drivable.
+    BuggyHit::addBox(lx, deck + 0.55F, lz, b.yaw, 0.16F, 0.55F, half,
+                     BuggyHit::TagWorld, 0.12F);
+    BuggyHit::addBox(rx, deck + 0.55F, rz, b.yaw, 0.16F, 0.55F, half,
+                     BuggyHit::TagWorld, 0.12F);
+  }
+}
+
+int fillMarks(Mark* out, int cap) {
+  int n = 0;
+  auto put = [&](float x, float z, unsigned char kind) {
+    if (n >= cap || out == nullptr) return;
+    out[n].x = x;
+    out[n].z = z;
+    out[n].kind = kind;
+    n++;
+  };
+  for (int i = 0; i < kCabinN; i++) put(kCabins[i].x, kCabins[i].z, MarkCabin);
+  for (int i = 0; i < kBridgeN; i++) put(kBridges[i].x, kBridges[i].z, MarkBridge);
+  for (int i = 0; i < kLakeN; i++) put(kLakes[i].x, kLakes[i].z, MarkLake);
+  for (int i = 0; i < kRampN; i++) put(kRamps[i].x, kRamps[i].z, MarkRamp);
+  for (int i = 0; i < kPoleN; i++) put(kPoles[i].x, kPoles[i].z, MarkPole);
+  return n;
 }
 
 void draw(const Vec4& cam) {

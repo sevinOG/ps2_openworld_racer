@@ -61,6 +61,20 @@ void DumpTruck::place(float x, float z, float yaw, float tireRadius) {
   buildPose();
 }
 
+void DumpTruck::warp(float x, float z, float yaw) {
+  cx = x;
+  cz = z;
+  yawC = yaw;
+  speed = 0.0F;
+  slideLat = 0.0F;
+  swash = 0.0F;
+  bodyY = Terrain::heightAt(x, z) + tireR + 0.15F;
+  pitch = roll = 0.0F;
+  buildPose();
+  plant();
+  buildPose();
+}
+
 void DumpTruck::buildPose() {
   float yawB = yawC + artic;
   Vec4 cf(sinf(yawC), 0.0F, cosf(yawC));

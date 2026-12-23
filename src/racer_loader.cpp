@@ -134,6 +134,18 @@ void WheelLoader::place(float x, float z, float yaw, float tireRadius) {
   buildPose(axleRoll);
 }
 
+void WheelLoader::warp(float x, float z, float yaw) {
+  rx = x;
+  rz = z;
+  yawR = yaw;
+  speed = 0.0F;
+  slideLat = 0.0F;
+  swash = 0.0F;
+  settleBody();
+  groundBucket();
+  buildPose(axleRoll);
+}
+
 float WheelLoader::fill() const {
   return capStruckM3 > 0.0F ? loadM3 / capStruckM3 : 0.0F;
 }

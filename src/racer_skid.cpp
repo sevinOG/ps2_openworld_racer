@@ -87,6 +87,21 @@ void SkidSteer::place(float px, float pz, float pyaw) {
   prevValid = false;
 }
 
+void SkidSteer::warp(float px, float pz, float pyaw) {
+  x = px;
+  z = pz;
+  yaw = pyaw;
+  trackV[0] = trackV[1] = 0.0F;
+  groundV = 0.0F;
+  yawRate = 0.0F;
+  slideV = 0.0F;
+  slideLat = 0.0F;
+  buildPose();
+  seatOnGround(-1.0F);
+  buildPose();
+  prevValid = false;
+}
+
 Vec4 SkidSteer::trackPoint(float f, float u, float r) const {
   return Vec4(origin.x + (tF.x * f + tU.x * u + tR.x * r) * kU, origin.y + (tF.y * f + tU.y * u + tR.y * r) * kU,
               origin.z + (tF.z * f + tU.z * u + tR.z * r) * kU);
