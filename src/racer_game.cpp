@@ -5338,8 +5338,22 @@ void RacerGame::loop() {
     resolveBuggySolids(dt);
   }
 #if RACER_BUGGY_TRACKS
-  Tracks::tick(dt, carPos.x, carPos.z, carYaw, carSpeed, carSlideFwd,
-               carSlideLat, yawRate, inCar && buggy.groundedCount > 0);
+  Tracks::tick(dt, carPos.x, carPos.z, carYaw, carSpeed, carSlideFwd, carSlideLat, yawRate,
+               inCar && buggy.groundedCount > 0);
+#if RACER_WORLD_TRACKS
+  {
+    const bool onFoot = !inCar && !inLoader && !inExcav && !inDozer && !inSkid && !inGrader &&
+                        !inCrane && !inAdt && !atBench;
+    const bool grounded = onFoot && playerVelY <= 0.0F;
+    float lw[8];
+    for (int i = 0; i < 4; i++) {
+      lw[i * 2] = loader.wheel[i].x;
+      lw[i * 2 + 1] = loader.wheel[i].z;
+    }
+    Tracks::tickWorld(dt, onFoot, grounded, playerPos.x, playerPos.z, playerYaw, excav.x, excav.z,
+                      excav.yaw, dozer.x, dozer.z, dozer.yaw, lw, skid.x, skid.z, skid.yaw);
+  }
+#endif
 #endif
   challengeUpdate(dt);
   {
@@ -5443,9 +5457,11 @@ void RacerGame::loop() {
 #if RACER_BUGGY_TRACKS
     // Ground VU1 programs just ran; reload StaPip and lay the snow marks
     // before the machines so shadows and bodies sit on top of the tracks.
-    tyra_prof_wait_vif1();
-    stapip.core.reinitVU1Programs();
-    Tracks::draw(&stapip, camPos);
+    if (Tracks::pending()) {
+      tyra_prof_wait_vif1();
+      stapip.core.reinitVU1Programs();
+      Tracks::draw(&stapip, camPos);
+    }
 #endif
     TCOST(4);
 #ifdef RACER_LOADER_TEST

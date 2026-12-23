@@ -1,16 +1,24 @@
 #pragma once
-// Buggy / ute tire tracks pressed into the snow, plus a light wheel kick-up.
+// Snow marks: ute tire tracks, digging-machine tracks, penguin footprints,
+// plus a light ute wheel kick-up.
 //
-// On by default. Build with -DRACER_BUGGY_TRACKS=0 to compile the system out.
+// RACER_BUGGY_TRACKS is on by default (ute marks). Build with
+// -DRACER_BUGGY_TRACKS=0 to compile the whole system out.
+// RACER_WORLD_TRACKS is the sibling flag, also on by default: crawler bands
+// for the excavator and dozer, tire marks for the loader and skid steer,
+// and alternating penguin prints on snow. -DRACER_WORLD_TRACKS=0 keeps only
+// the ute marks.
 // Independent of RACER_V4_SPRAY (that flag stays off).
 //
-// Marks live in a fixed ring: each driven wheel stamps a short quad when it
-// has rolled far enough. Alpha fades with age and with distance from the
-// car. Snow puffs spawn only while sliding or accelerating, from a small
-// pool. No per-frame heap traffic.
+// All marks share one ring of about 256 quads. The oldest stamp is recycled
+// first. Alpha fades with age and with distance from the camera. No
+// per-frame heap traffic. Terrain is only read, never edited.
 
 #ifndef RACER_BUGGY_TRACKS
 #define RACER_BUGGY_TRACKS 1
+#endif
+#ifndef RACER_WORLD_TRACKS
+#define RACER_WORLD_TRACKS 1
 #endif
 
 namespace Tyra {
@@ -26,12 +34,21 @@ void init();
 // Once per presented frame. driving is true while the player is in the ute.
 void tick(float dt, float carX, float carZ, float yaw, float speed, float slideFwd,
           float slideLat, float yawRate, bool driving);
+#if RACER_WORLD_TRACKS
+// Same frame, after the machines and the walker have moved. wheelXZ is the
+// loader's four contact centres (x,z pairs, RL RR FL FR).
+void tickWorld(float dt, bool onFoot, bool grounded, float footX, float footZ, float footYaw,
+               float exX, float exZ, float exYaw, float dzX, float dzZ, float dzYaw,
+               const float* loaderWheelXZ, float skX, float skZ, float skYaw);
+#endif
 // After the ground, before machines: blended quads on the snow.
 void draw(Tyra::StaticPipeline* stapip, const Tyra::Vec4& eye);
+bool pending();
 #else
 inline void init() {}
 inline void tick(float, float, float, float, float, float, float, float, bool) {}
 inline void draw(Tyra::StaticPipeline*, const Tyra::Vec4&) {}
+inline bool pending() { return false; }
 #endif
 
 }  // namespace Tracks
