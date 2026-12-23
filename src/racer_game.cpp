@@ -20,6 +20,7 @@
 #include "racer_landmarks.hpp"
 #include "racer_world.hpp"
 #include "racer_hud.hpp"
+#include "racer_race.hpp"
 #include "racer_audio.hpp"
 #ifdef RACER_BENCH
 #include "racer_bench.hpp"
@@ -5011,6 +5012,7 @@ void RacerGame::drawMinimap() {
     pz = adt.cz;
     heading = adt.yawC;
   }
+  addRaceBlips(blips, &n, 128);
   const auto& rs = engine->renderer.core.getSettings();
   Hud::drawMinimap(px, pz, heading, blips, n, rs.getWidth(), rs.getHeight());
 #else
@@ -5074,6 +5076,10 @@ void RacerGame::fastTravel(int dest) {
     // Mirror Lake ice. Machines land on the south shore, off the ice sheet.
     x = -360.0F;
     z = seated && !inCar ? 125.0F : 260.0F;
+  } else if (dest == 4) {
+    // Just north of the start gate, facing south through it.
+    x = 8.0F;
+    z = -40.0F;
   } else if (seated) {
     x = 4.0F;
     z = -6.0F;
@@ -5094,6 +5100,7 @@ void RacerGame::fastTravel(int dest) {
     carRoll = 0.0F;
     pitchVel = 0.0F;
     rollVel = 0.0F;
+    if (dest == 4) carYaw = 3.14159265F;
     playerPos = carPos;
   } else if (inLoader) {
     loader.warp(x, z, loader.yawR);
@@ -5183,6 +5190,7 @@ void RacerGame::drawFullMap() {
   if (!inGrader) addMachine(grader.x, grader.z);
   if (!inCrane) addMachine(crane.x, crane.z);
   if (!inAdt) addMachine(adt.cx, adt.cz);
+  addRaceBlips(blips, &n, 128);
 
   float px, pz, heading;
   mapActor(&px, &pz, &heading);
@@ -5217,10 +5225,119 @@ void RacerGame::drawFullMap() {
   inkText("VILLAGE", listX + 10.0F, y0 + 44.0F, fullMapPick == 1 ? hot : ink);
   inkText("BRIDGE", listX + 10.0F, y0 + 60.0F, fullMapPick == 2 ? hot : ink);
   inkText("LAKE", listX + 10.0F, y0 + 76.0F, fullMapPick == 3 ? hot : ink);
-  inkText("UP DOWN PICK", listX + 8.0F, y0 + 108.0F, ink);
-  inkText("CROSS TRAVEL", listX + 8.0F, y0 + 120.0F, ink);
-  inkText("TRIANGLE CLOSE", listX + 8.0F, y0 + 132.0F, ink);
-  inkText("RIGHT HIDES", listX + 8.0F, y0 + 144.0F, ink);
+  inkText("RACE", listX + 10.0F, y0 + 92.0F, fullMapPick == 4 ? hot : ink);
+  inkText("UP DOWN PICK", listX + 8.0F, y0 + 116.0F, ink);
+  inkText("CROSS TRAVEL", listX + 8.0F, y0 + 128.0F, ink);
+  inkText("TRIANGLE CLOSE", listX + 8.0F, y0 + 140.0F, ink);
+  inkText("RIGHT HIDES", listX + 8.0F, y0 + 152.0F, ink);
+#else
+  (void)0;
+#endif
+}
+
+void RacerGame::addRaceBlips(Hud::Blip* blips, int* n, int cap) {
+  if (blips == nullptr || n == nullptr) return;
+  for (int i = 0; i < Race::gateCount() && *n < cap; i++) {
+    const Race::Gate& g = Race::gate(i);
+    blips[*n].x = g.x;
+    blips[*n].z = g.z;
+    blips[*n].kind = Hud::BlipGate;
+    (*n)++;
+  }
+}
+
+void RacerGame::drawRaceHud() {
+#ifndef RACER_EE_LINES
+  if (atBench || fullMapOpen) return;
+  auto putTime = [](char* out, float t) {
+    if (t < 0.0F) t = 0.0F;
+    int tenths = static_cast<int>(t * 10.0F + 0.5F);
+    int tenth = tenths % 10;
+    int sec = (tenths / 10) % 60;
+    int mn = tenths / 600;
+    if (mn > 9) mn = 9;
+    out[0] = static_cast<char>('0' + mn);
+    out[1] = ':';
+    out[2] = static_cast<char>('0' + sec / 10);
+    out[3] = static_cast<char>('0' + sec % 10);
+    out[4] = '.';
+    out[5] = static_cast<char>('0' + tenth);
+    out[6] = '\0';
+  };
+  char line[20];
+  const Color ink(236.0F, 230.0F, 210.0F);
+  const Color hot(255.0F, 220.0F, 110.0F);
+  if (Race::racing()) {
+    line[0] = 'L';
+    line[1] = 'A';
+    line[2] = 'P';
+    line[3] = ' ';
+    putTime(line + 4, Race::lapTime());
+    inkText(line, 12.0F, 12.0F, hot);
+  } else {
+    inkText("RACE GATE", 12.0F, 12.0F, ink);
+  }
+  if (Race::bestLap() >= 0.0F) {
+    line[0] = 'B';
+    line[1] = 'E';
+    line[2] = 'S';
+    line[3] = 'T';
+    line[4] = ' ';
+    putTime(line + 5, Race::bestLap());
+    inkText(line, 12.0F, 24.0F, ink);
+  }
+  if (Race::haveSplit()) {
+    float d = Race::lastSplitDelta();
+    line[0] = d < 0.0F ? '-' : '+';
+    putTime(line + 1, fabsf(d));
+    inkText(line, 12.0F, 36.0F, d < 0.0F ? Color(120.0F, 230.0F, 140.0F) : hot);
+  }
+  if (inCar) {
+    const int ni = Race::racing() ? Race::nextIndex() : 0;
+    const Race::Gate& g = Race::gate(ni);
+    float dx = g.x - carPos.x;
+    float dz = g.z - carPos.z;
+    float distM = sqrtf(dx * dx + dz * dz) / Terrain::kUnitsPerMetre;
+    int metres = static_cast<int>(distM + 0.5F);
+    if (metres > 9999) metres = 9999;
+    char dist[16];
+    dist[0] = 'C';
+    dist[1] = 'P';
+    dist[2] = ' ';
+    int cp = Race::racing() ? ni : 0;
+    dist[3] = static_cast<char>('0' + (cp / 10));
+    dist[4] = static_cast<char>('0' + (cp % 10));
+    dist[5] = ' ';
+    int n = 6;
+    if (metres >= 1000) dist[n++] = static_cast<char>('0' + (metres / 1000) % 10);
+    if (metres >= 100) dist[n++] = static_cast<char>('0' + (metres / 100) % 10);
+    if (metres >= 10) dist[n++] = static_cast<char>('0' + (metres / 10) % 10);
+    dist[n++] = static_cast<char>('0' + metres % 10);
+    dist[n++] = 'M';
+    dist[n] = '\0';
+    inkText(dist, 12.0F, 48.0F, ink);
+
+    // Next-gate arrow, heading-up: forward is screen up.
+    float sy = sinf(carYaw);
+    float cy = cosf(carYaw);
+    float right = dx * cy - dz * sy;
+    float fwd = dx * sy + dz * cy;
+    float len = sqrtf(right * right + fwd * fwd);
+    if (len > 0.01F) {
+      right /= len;
+      fwd /= len;
+    }
+    const float ax = 78.0F;
+    const float ay = 78.0F;
+    const float tx = ax + right * 12.0F;
+    const float ty = ay - fwd * 12.0F;
+    const Color arrow(255.0F, 210.0F, 80.0F);
+    Lines::pushScreen(ax, ay, tx, ty, arrow);
+    Lines::pushScreen(tx, ty, tx - right * 4.0F - fwd * 3.0F, ty + fwd * 4.0F - right * 3.0F,
+                      arrow);
+    Lines::pushScreen(tx, ty, tx - right * 4.0F + fwd * 3.0F, ty + fwd * 4.0F + right * 3.0F,
+                      arrow);
+  }
 #else
   (void)0;
 #endif
@@ -5577,8 +5694,8 @@ void RacerGame::loop() {
     fullMapOpen = !fullMapOpen;
   }
   if (fullMapOpen) {
-    if (engine->pad.getClicked().DpadUp) fullMapPick = (fullMapPick + 3) % 4;
-    if (engine->pad.getClicked().DpadDown) fullMapPick = (fullMapPick + 1) % 4;
+    if (engine->pad.getClicked().DpadUp) fullMapPick = (fullMapPick + 4) % 5;
+    if (engine->pad.getClicked().DpadDown) fullMapPick = (fullMapPick + 1) % 5;
     if (engine->pad.getClicked().Cross) fastTravel(fullMapPick);
     if (engine->pad.getClicked().Triangle) fullMapOpen = false;
   }
@@ -5665,6 +5782,7 @@ void RacerGame::loop() {
     if (inCar) {
       PROF_LAP(ProfUpdate);
       updateInCar(h);
+      Race::update(h, carPos.x, carPos.z, true);
       PROF_LAP(ProfPhysics);
     } else if (inLoader) {
       PROF_LAP(ProfUpdate);
@@ -5737,6 +5855,7 @@ void RacerGame::loop() {
 #endif
   }
   Terrain::gSimRelax = true;
+  if (!inCar) Race::update(0.0F, playerPos.x, playerPos.z, false);
   if (simSteps == 0) serviceTerrain();
   if (!fullMapOpen) challengeUpdate(dt);
   Audio::update(*this, dt);  // burn/A1
@@ -5847,6 +5966,7 @@ void RacerGame::loop() {
                  kLineDepthBias, rs.getWidth(), rs.getHeight(),
                  &engine->renderer.renderer3D.utility);
   }
+  Race::drawGates();
 #endif
   TCOST(3);
 #ifdef RACER_LINECOST
@@ -5899,6 +6019,7 @@ void RacerGame::loop() {
   drawHelp(dt);
   if (fullMapOpen) drawFullMap();
   else drawMinimap();
+  drawRaceHud();
   PROF_LAP(ProfHelp);
   TCOST(7);
 #ifndef RACER_EXCAV_WIRE

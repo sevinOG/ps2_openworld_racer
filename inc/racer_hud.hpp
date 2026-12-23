@@ -16,7 +16,8 @@ enum BlipKind : unsigned char {
   BlipBridge = 5,
   BlipLake = 6,
   BlipRamp = 7,
-  BlipPole = 8
+  BlipPole = 8,
+  BlipGate = 9
 };
 
 struct Blip {
@@ -35,7 +36,7 @@ void drawMinimap(float px, float pz, float heading, const Blip* blips, int n,
 
 // North-up full map. World square comes from World::kHalfMetres.
 // trail is the pole loop in travel order. pick is the highlighted
-// fast-travel row (0 yard, 1 village, 2 bridge, 3 lake).
+// fast-travel row (0 yard, 1 village, 2 bridge, 3 lake, 4 race start).
 void drawFullMap(float px, float pz, float heading, const Blip* blips, int n,
                  const float* trailX, const float* trailZ, int trailN, int pick,
                  float screenW, float screenH);

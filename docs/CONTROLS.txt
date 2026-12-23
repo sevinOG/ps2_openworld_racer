@@ -50,8 +50,8 @@ D-pad left  Show or hide the corner minimap. Works on foot and in every
             N tick turns with you. Crosses are nearby hills, the wax
             bench, and parked machines. Squares are cabins, a bar is the
             bridge, a ring is the frozen lake, triangles are jump ramps,
-            and small dots are the trail-pole loop. An orange mark is the
-            world edge when you are close to it.
+            and small dots are the trail-pole loop. Small peaks are race
+            gates. An orange mark is the world edge when you are close to it.
 
 D-pad right Show or hide the full-screen map. Works on foot and in every
             vehicle. The bench still uses D-pad right for guide width, so
@@ -66,9 +66,23 @@ D-pad right Show or hide the full-screen map. Works on foot and in every
             Crosses are parked machines.
 
             D-pad up / down picks a fast-travel stop: yard, village,
-            bridge, or Mirror Lake. Cross teleports you there, on foot or in the
-            vehicle you are sitting in, onto a safe spot at ground height.
-            Triangle closes the map. D-pad right closes it too.
+            bridge, Mirror Lake, or race start. Cross teleports you there,
+            on foot or in the vehicle you are sitting in, onto a safe spot
+            at ground height. Race start faces the buggy south through the
+            start gate. Triangle closes the map. D-pad right closes it too.
+
+
+Grand Alpine Loop time trial
+----------------------------
+In the buggy, drive through the green start gate just south of the yard.
+The lap timer starts. Yellow arches are checkpoints, in order around the
+loop. A missed checkpoint does not count: the next one stays the same
+until you drive through it. After the last checkpoint, drive through the
+start gate again to finish. The best lap stays for this session only.
+
+The HUD shows the lap time, the best lap, the split against that best
+lap, the next checkpoint number, the distance in metres, and an arrow
+toward the next gate. Gates are lines only. You can drive through them.
 
 
 On foot (the penguin)
