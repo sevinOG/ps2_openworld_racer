@@ -69,9 +69,13 @@ constexpr float kThermoOpenC = 50.0F;
 
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
 inline unsigned int cyc() {
+#ifdef _EE
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
+#else
+  return 0;
+#endif
 }
 Vec4 cross3(const Vec4& a, const Vec4& b) {
   return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
@@ -383,15 +387,20 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
         if (yy < ylo) ylo = yy;
         if (yy > yhi) yhi = yy;
       }
-      if (yhi - ylo > 0.8F) yhi = ylo + 0.8F;
+      // Include drawn tooth tip in vertical span and cap effective face height.
+      float toothR = r2 + kToothU * c - kToothV * s;
+      float toothY = y2 + kToothU * s + kToothV * c;
+      if (toothY < ylo) ylo = toothY;
+      if (toothY > yhi) yhi = toothY;
+      if (yhi - ylo > 0.45F) yhi = ylo + 0.45F;
       const int kN = 4;
       const float segM = 2.0F * kBucketHalfWM / kN;
       float f = 0.0F;
       for (int k = 0; k < kN; k++) {
         float lat = -kBucketHalfWM + segM * (static_cast<float>(k) + 0.5F);
-        Vec4 p = planePoint(rt + ur * 0.12F, yt + uy * 0.12F, lat);
-        float b0 = planePoint(rt + ur * 0.12F, ylo, lat).y;
-        float b1 = planePoint(rt + ur * 0.12F, yhi, lat).y;
+        Vec4 p = planePoint(toothR + ur * 0.10F, toothY + uy * 0.10F, lat);
+        float b0 = planePoint(toothR + ur * 0.10F, ylo, lat).y;
+        float b1 = planePoint(toothR + ur * 0.10F, yhi, lat).y;
         int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
         Terrain::Column col;
         Terrain::columnAt(ix, iz, &col);
@@ -404,9 +413,9 @@ void Excavator::hydraulics(float dt, const ExcavatorInput& in) {
           float kc;
           if (sp.mat == Terrain::MatSnow) {
             float rr = static_cast<float>(sp.dens) / kSnowDens;
-            kc = 3000.0F * rr * rr;
+            kc = 2200.0F * rr * rr;
           } else if (sp.mat == Terrain::MatSoil) {
-            kc = (sp.flags & 2) ? 260000.0F : 90000.0F;
+            kc = (sp.flags & 2) ? 140000.0F : 55000.0F;
           } else {
             kc = 5.0e6F;
           }
@@ -568,59 +577,72 @@ void Excavator::cut() {
   float a3 = q1 + q2 + q3;
   float er = cosf(a3), ey = sinf(a3);
   float mr = sinf(a3), my = -cosf(a3);
-  if (dr * (er + mr) + dy * (ey + my) <= 0.0005F) return;
+  bool curling = qRate[2] < -0.02F && (dr * dr + dy * dy > 1e-8F);
+  if (dr * (er + mr) + dy * (ey + my) <= 0.0002F && !curling) return;
   float roomM3 = heapedCapacityM3() - loadM3;
   if (roomM3 <= 0.0F) return;
   float r1, y1, r2, y2, rt, yt;
   jointsRY(q1, q2, q3, &r1, &y1, &r2, &y2, &rt, &yt);
   float c = er, s = ey;
+  // Use the drawn tooth tip (kToothU, kToothV) as the leading cutting vertex
+  // so terrain cuts happen right at the visible teeth.
   float pr[kProfileN], py[kProfileN];
   float rmin = 1e9F, rmax = -1e9F;
   for (int i = 0; i < kProfileN; i++) {
-    pr[i] = r2 + kProfile[i][0] * c - kProfile[i][1] * s;
-    py[i] = y2 + kProfile[i][0] * s + kProfile[i][1] * c;
+    float u = (i == 1) ? kToothU : kProfile[i][0];
+    float v = (i == 1) ? kToothV : kProfile[i][1];
+    pr[i] = r2 + u * c - v * s;
+    py[i] = y2 + u * s + v * c;
     if (pr[i] < rmin) rmin = pr[i];
     if (pr[i] > rmax) rmax = pr[i];
   }
   const float step = 0.08F;
-  int nr = static_cast<int>((rmax - rmin) / step) + 1;
-  int nx = static_cast<int>(2.0F * kBucketHalfWM / step) + 1;
+  int nr = static_cast<int>((rmax - rmin) / step) + 2;
+  int nx = static_cast<int>(2.0F * kBucketHalfWM / step) + 2;
   int cutSoilG = 0;
   float cutM3 = 0.0F, cutSoilM3 = 0.0F;
+  auto carveCol = [&](int ix, int iz, float yLo, float yHi) {
+    for (int m = 0; m < 2 && roomM3 > 0.0F; m++) {
+      unsigned char mat = m == 0 ? Terrain::MatSnow : Terrain::MatSoil;
+      float vol = 0.0F;
+      int maxG = static_cast<int>(roomM3 * 1000.0F * (m == 0 ? 500.0F : 2000.0F)) + 1;
+      int g = Terrain::carveBand(ix, iz, yLo, yHi, mat, maxG, &vol);
+      if (g <= 0) continue;
+      cutThisFrameG += g;
+      cutM3 += vol;
+      roomM3 -= vol;
+      if (m == 1) {
+        cutSoilG += g;
+        cutSoilM3 += vol;
+      }
+    }
+  };
   for (int a = 0; a <= nr && roomM3 > 0.0F; a++) {
-    float rs = rmin + (rmax - rmin) * (static_cast<float>(a) + 0.5F) / static_cast<float>(nr + 1);
+    float tR = static_cast<float>(a) / static_cast<float>(nr);
+    float rs = rmin + (rmax - rmin) * tR;
     // Vertical extent of the profile at rs.
     float lo = 1e9F, hi = -1e9F;
     for (int i = 0; i < kProfileN; i++) {
       int j = (i + 1) % kProfileN;
       float r0 = pr[i], r1e = pr[j];
-      if ((rs < r0) == (rs < r1e)) continue;
-      float t = (rs - r0) / (r1e - r0);
+      if ((rs < r0) == (rs < r1e) && rs != r0 && rs != r1e) continue;
+      float drSeg = r1e - r0;
+      float t = fabsf(drSeg) > 1e-5F ? (rs - r0) / drSeg : 0.0F;
+      if (t < 0.0F || t > 1.0F) continue;
       float yy = py[i] + (py[j] - py[i]) * t;
       if (yy < lo) lo = yy;
       if (yy > hi) hi = yy;
     }
     if (hi <= lo) continue;
+    // Slight pad at bottom so shell vertices don't catch on a 1 cm lip.
+    lo -= 0.03F;
     for (int b = 0; b < nx && roomM3 > 0.0F; b++) {
       float lat = -kBucketHalfWM + 2.0F * kBucketHalfWM * (static_cast<float>(b) + 0.5F) / nx;
       Vec4 pl = planePoint(rs, lo, lat);
       Vec4 ph = planePoint(rs, hi, lat);
       int ix = Terrain::cellOf(0.5F * (pl.x + ph.x));
       int iz = Terrain::cellOf(0.5F * (pl.z + ph.z));
-      for (int m = 0; m < 2 && roomM3 > 0.0F; m++) {
-        unsigned char mat = m == 0 ? Terrain::MatSnow : Terrain::MatSoil;
-        float vol = 0.0F;
-        int maxG = static_cast<int>(roomM3 * 1000.0F * (m == 0 ? 450.0F : 1800.0F)) + 1;
-        int g = Terrain::carveBand(ix, iz, pl.y, ph.y, mat, maxG, &vol);
-        if (g <= 0) continue;
-        cutThisFrameG += g;
-        cutM3 += vol;
-        roomM3 -= vol;
-        if (m == 1) {
-          cutSoilG += g;
-          cutSoilM3 += vol;
-        }
-      }
+      carveCol(ix, iz, pl.y, ph.y);
     }
   }
   if (cutThisFrameG > 0) {
@@ -642,8 +664,10 @@ float Excavator::bucketDepthM(float a1, float a2, float a3, unsigned mask, bool 
   float c = cosf(ch), s = sinf(ch);
   float worst = 0.0F;
   for (int i = 1; i <= 4; i++) {
-    float pr = r2 + kProfile[i][0] * c - kProfile[i][1] * s;
-    float pyy = y2 + kProfile[i][0] * s + kProfile[i][1] * c;
+    float u = (i == 1) ? kToothU : kProfile[i][0];
+    float v = (i == 1) ? kToothV : kProfile[i][1];
+    float pr = r2 + u * c - v * s;
+    float pyy = y2 + u * s + v * c;
     for (int k = -1; k <= 1; k++) {
       Vec4 p = planePoint(pr, pyy, 0.85F * kBucketHalfWM * static_cast<float>(k));
       float d = Dig::depthIn(p.x, p.y, p.z, mask, pack);
@@ -653,19 +677,24 @@ float Excavator::bucketDepthM(float a1, float a2, float a3, unsigned mask, bool 
   return worst / kU;
 }
 
-// digdepth: the bucket only goes into ground it takes. After cut() has
-// taken what the profile swept (up to the room left), whatever ground is
-// still inside the shell is solid: a joint motion that left the shell
-// deeper in it than last frame is undone (that cylinder dead-heads, as
-// against a rock) and the other joints keep moving. So a full bucket, one
-// pushed shell first, or one driven into rock stops at the ground instead
-// of sinking through it; loose snow packs under a pressing shell first.
+// digdepth: the bucket only goes into ground it takes. While actively cutting
+// with room left, only uncuttable rock/rubble blocks the joints (snow/soil is
+// carved cleanly by cut()). When full or pressing back-of-shell first, all
+// ground is solid, but moving out of the ground is never blocked.
 void Excavator::clampBucket(float q1o, float q2o, float q3o) {
   bucketBlocked = false;
   if (!Dig::kEnabled) return;
   const float kTolM = Dig::kTolM;
-  float pen = bucketDepthM(q1, q2, q3, Dig::kMaskAll, true);
-  float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
+  float dr = tipRm - tipPrevRm, dy = tipYm - tipPrevYm;
+  float a3 = q1 + q2 + q3;
+  float er = cosf(a3), ey = sinf(a3);
+  float mr = sinf(a3), my = -cosf(a3);
+  bool leading = (dr * (er + mr) + dy * (ey + my) > 0.0002F) || (qRate[2] < -0.02F);
+  bool hasRoom = (heapedCapacityM3() - loadM3) > 0.005F;
+  unsigned mask = (hasRoom && (leading || cutThisFrameG > 0)) ? Dig::kMaskRockRubble : Dig::kMaskAll;
+  float pen = bucketDepthM(q1, q2, q3, mask, mask == Dig::kMaskAll);
+  float penOld = bucketDepthM(q1o, q2o, q3o, mask, false);
+  float allowed = penOld > kTolM ? penOld : kTolM;
   if (!tipPrevValid || pen <= allowed || (q1 == q1o && q2 == q2o && q3 == q3o)) {
     penAllPrevM = pen;
     return;
@@ -682,7 +711,7 @@ void Excavator::clampBucket(float q1o, float q2o, float q3o) {
     for (int j = 0; j < 3; j++) if (((m >> j) & 1u) && qn[j] != qo[j]) moved = true;
     if (!moved) continue;
     float a = (m & 1u) ? qn[0] : qo[0], b = (m & 2u) ? qn[1] : qo[1], cc = (m & 4u) ? qn[2] : qo[2];
-    float d = bucketDepthM(a, b, cc, Dig::kMaskAll, false);
+    float d = bucketDepthM(a, b, cc, mask, false);
     if (d <= allowed) {
       keep = m;
       best = d;
@@ -699,7 +728,7 @@ void Excavator::clampBucket(float q1o, float q2o, float q3o) {
     }
   }
   buildPose();
-  penAllPrevM = best >= 0.0F ? best : bucketDepthM(q1, q2, q3, Dig::kMaskAll, false);
+  penAllPrevM = best >= 0.0F ? best : bucketDepthM(q1, q2, q3, mask, false);
   bucketBlocked = true;
   blockedFrames++;
 }

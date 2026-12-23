@@ -57,9 +57,13 @@ constexpr float kCoolerUA = 0.29F * 350.0F + 15.0F;  // W/K
 
 float sq(float x) { return x * x; }
 inline unsigned int cyc() {
+#ifdef _EE
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
+#else
+  return 0;
+#endif
 }
 
 // Hose pressure drop for a flow, Darcy-Weisbach: laminar below Re 2300,

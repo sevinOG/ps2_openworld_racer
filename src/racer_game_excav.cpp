@@ -374,7 +374,7 @@ void RacerGame::drawExcavator() {
   }
   for (int k = 0; k < 4; k++) {
     float lat = -hw + 2.0F * hw * (static_cast<float>(k) + 0.5F) / 4.0F;
-    line(E.bucketPoint(1.0F, 0.0F, lat), E.bucketPoint(1.12F, -0.03F, lat), lipC);
+    line(E.bucketPoint(1.0F, 0.0F, lat), E.bucketPoint(Excavator::kToothU, Excavator::kToothV, lat), lipC);
   }
   // The load: a surface across the mouth, sunk into the bucket when part
   // full, heaped past the chord when over struck.
@@ -1114,7 +1114,7 @@ void RacerGame::drawExcavatorSolid() {
     }
     for (int k = 0; k < 4; k++) {
       float lat = -hw + 2.0F * hw * (static_cast<float>(k) + 0.5F) / 4.0F;
-      V3 tip = bk(1.13F, -0.03F, lat);
+      V3 tip = bk(Excavator::kToothU, Excavator::kToothV, lat);
       tri(Body, bk(0.98F, 0.0F, lat - 0.05F), bk(0.98F, 0.0F, lat + 0.05F), tip, steel);
       tri(Body, bk(0.98F, 0.06F, lat), bk(0.98F, 0.0F, lat - 0.05F), tip, steel);
       tri(Body, bk(0.98F, 0.06F, lat), bk(0.98F, 0.0F, lat + 0.05F), tip, steel);

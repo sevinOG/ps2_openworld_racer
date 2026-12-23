@@ -41,7 +41,7 @@ constexpr float kBiteStep = 0.08F;
 // bite grows with lip-down tilt up to this (plus Dig::kTolM). Before, the
 // lip rode up onto flat dirt (any sinking under kBiteStep a frame was
 // undone), so it bit only into a face, and then took the whole face.
-constexpr float kLipBiteM = 0.10F;
+constexpr float kLipBiteM = 0.18F;
 #else
 constexpr float kLipBiteM = 0.0F;
 #endif
@@ -53,9 +53,13 @@ constexpr float kG = 9.81F;
 
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
 inline unsigned int cyc() {
+#ifdef _EE
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
+#else
+  return 0;
+#endif
 }
 Vec4 cross3(const Vec4& a, const Vec4& b) {
   return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
@@ -447,25 +451,23 @@ void WheelLoader::settleBody() {
 
 void WheelLoader::groundBucket() {
   bucketGrounded = false;
-  // digdepth: snow is only passable to the bucket while it is being cut
-  // (mouth driven forward with room) or shoved (full, driven forward:
-  // scoop pushes it ahead). Otherwise the bucket stands on the snow, which
-  // packs under it first, so the shell never sits in snow it did not take.
+  // digdepth: snow is passable while the bucket has room and is in a digging
+  // attitude (not racked back or dumping) and either advancing or being
+  // lowered into the ground. When full or racked back, it rides on snow.
   bool snowSolid = Dig::kEnabled;
   bool cutting = true;  // legacy: the lip always bites into a face
   if (Dig::kEnabled) {
     bool adv = false;
-    if (lipPrevValid && tilt <= 0.35F) {
+    bool lowering = false;
+    if (lipPrevValid && tilt <= 0.45F && tilt >= -0.35F) {
       Vec4 fl = norm3(v3(fF.x, 0.0F, fF.z));
-      adv = dot3(sub(lip, lipPrev), fl) > 0.0005F;
+      Vec4 dl = sub(lip, lipPrev);
+      adv = dot3(dl, fl) > 0.0002F;
+      lowering = dl.y < -0.0002F || speed > 0.02F;
     }
-    // Full, the edge takes nothing: soil it is driven into lifts it.
-    cutting = adv && heapedCapacityM3() - loadM3 > kFullM3;
+    // Full, the edge takes nothing: soil/snow it is driven into lifts it.
+    cutting = (adv || lowering) && heapedCapacityM3() - loadM3 > kFullM3;
 #ifndef RACER_LOADER_LEGACY
-    // A full bucket does not pass through snow either (it used to, and
-    // pushSnow shoved everything above the lip a cell ahead every frame:
-    // the heap went everywhere). It stands on it, and digResistance stops
-    // the machine against a face.
     snowSolid = !cutting;
 #else
     snowSolid = !adv;
@@ -481,19 +483,20 @@ void WheelLoader::groundBucket() {
                              0.9F * kBucketHalfW * static_cast<float>(side));
         float g = Terrain::solidTopAt(p.x, p.z) + 0.02F;
         if (snowSolid) {
-          // Deeper than a bite already (left by an earlier cut): no jump.
           float d = Dig::depthIn(p.x, p.y, p.z, Dig::maskOf(Terrain::MatSnow), pass == 0);
           if (d > 0.0F && d <= kBiteStep && p.y + d > g) g = p.y + d;
         }
-        // A lip point standing well inside dirt (more than the edge can
-        // ride up in a frame) is a face, not ground: the edge bites it
-        // (scoop cuts it, digResistance pushes back) instead of the bucket
-        // jumping onto it. The heel always rides.
         if (k == 0 && cutting && g - p.y > kBiteStep) continue;
-        if (k == 0 && cutting) g -= kLipBiteM * kUnitsPerM;
+        if (cutting) {
+          // Allow the lip to bite kLipBiteM and the heel to follow up to 10 cm
+          // into soil so a level bucket can still break into flat ground.
+          float biteM = (k == 0) ? kLipBiteM : 0.10F;
+          g -= biteM * kUnitsPerM;
+        }
+        // Never allow sinking into rock.
+        float dRock = Dig::depthIn(p.x, p.y, p.z, Dig::kMaskRock, false);
+        if (dRock > 0.0F && p.y + dRock > g) g = p.y + dRock;
         if (g - p.y > worst) worst = g - p.y;
-        // M9: resting on the ground (within 3 cm) counts as grounded even
-        // on frames the arms did not have to be pushed up.
         if (pass == 0 && g - p.y > -0.03F * kUnitsPerM) bucketGrounded = true;
       }
     }
@@ -556,9 +559,27 @@ float WheelLoader::bucketDepthM(bool pack, float lipBiteM) {
 void WheelLoader::clampBucketPost(float lift0, float tilt0) {
   if (!Dig::kEnabled) return;
   const float kTolM = Dig::kTolM;
+  // While actively cutting with room, snow/soil under the lip & floor is
+  // being carved cleanly by scoop(); only rock is an absolute hard stop.
+  // When full or not cutting, all ground is solid and the arms ride cleanly
+  // back to kTolM without staying stuck deep.
+  if (cuttingNow) {
+    float worstRock = 0.0F;
+    for (int k = 0; k < 2; k++) {
+      for (int side = -1; side <= 1; side++) {
+        Vec4 p = bucketPoint(kProfile[k][0], kProfile[k][1], 0.9F * kBucketHalfW * static_cast<float>(side));
+        float d = Dig::depthIn(p.x, p.y, p.z, Dig::kMaskRock, false) / kUnitsPerM;
+        if (d > worstRock) worstRock = d;
+      }
+    }
+    if (worstRock <= kTolM) {
+      penAllPrevM = bucketDepthM(false, kLipBiteM);
+      return;
+    }
+  }
   const float bite = cuttingNow ? kLipBiteM : 0.0F;
   float pen = bucketDepthM(true, bite);
-  float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
+  float allowed = kTolM;
   if (!lipPrevValid || pen <= allowed) {
     penAllPrevM = pen;
     return;
@@ -578,7 +599,9 @@ void WheelLoader::clampBucketPost(float lift0, float tilt0) {
   for (int pass = 0; pass < 3 && d > allowed; pass++) {
     float c = cosf(lift);
     if (c < 0.2F) c = 0.2F;
-    lift += (d - allowed) * kUnitsPerM / (kArmLen * c);
+    float up = d - allowed;
+    if (up > 0.06F) up = 0.06F;
+    lift += up * kUnitsPerM / (kArmLen * c);
     if (lift > kLiftMax) lift = kLiftMax;
     buildPose(axleRoll);
     d = bucketDepthM(false, bite);
@@ -598,8 +621,9 @@ void WheelLoader::scoop() {
   Vec4 move = sub(lip, lipPrev);
   Vec4 flatF = norm3(v3(fF.x, 0.0F, fF.z));
   float adv = dot3(move, flatF);
-  // The mouth only takes material while it is driven forward, not racked.
-  if (adv <= 0.0005F || tilt > 0.35F) return;
+  bool lowering = move.y < -0.0002F;
+  // Take material while driven forward or pressed down into ground, not racked or dumping.
+  if ((adv <= 0.0002F && !lowering) || tilt > 0.45F || tilt < -0.35F) return;
   float roomM3 = heapedCapacityM3() - loadM3;
   if (roomM3 <= (Dig::kEnabled ? kFullM3 : 0.0F)) {
 #ifdef RACER_LOADER_LEGACY
@@ -607,7 +631,26 @@ void WheelLoader::scoop() {
 #endif
     return;
   }
-  int roomG = static_cast<int>(roomM3 * kSnowDens * 1000.0F);
+  auto carveAt = [&](const Vec4& p) {
+    int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
+    for (int layer = 0; layer < 4 && roomM3 > 0.0F; layer++) {
+      int snowRoomG = static_cast<int>(roomM3 * 500.0F * 1000.0F) + 1;
+      float vol = 0.0F;
+      int g = Terrain::carveAbove(ix, iz, p.y, Terrain::MatSnow, snowRoomG, &vol);
+      float svol = 0.0F;
+      int sg = 0;
+      if (roomM3 - vol > 0.0F) {
+        int soilRoom = static_cast<int>((roomM3 - vol) * 2000.0F * 1000.0F) + 1;
+        sg = Terrain::carveAbove(ix, iz, p.y, Terrain::MatSoil, soilRoom, &svol);
+      }
+      if (g + sg <= 0) break;
+      cutThisFrameM3 += vol + svol;
+      roomM3 -= vol + svol;
+      cutThisFrameG += g + sg;
+      cutSoilG += sg;
+      cutSoilM3 += svol;
+    }
+  };
   float len = sqrtf(move.x * move.x + move.z * move.z);
   int steps = static_cast<int>(len / (Terrain::kCell * 0.9F)) + 1;
   if (steps > 8) steps = 8;
@@ -615,32 +658,27 @@ void WheelLoader::scoop() {
   Vec4 lipL = bucketPoint(kProfile[0][0], kProfile[0][1], -kBucketHalfW);
   Vec4 lipR = bucketPoint(kProfile[0][0], kProfile[0][1], kBucketHalfW);
   Vec4 back = sub(lipPrev, lip);
-  for (int s = 0; s < steps && roomG > 0; s++) {
+  for (int s = 0; s < steps && roomM3 > 0.0F; s++) {
     float t = steps > 1 ? static_cast<float>(s) / static_cast<float>(steps - 1) : 0.0F;
     Vec4 off = mul(back, 1.0F - t);  // from the previous lip to the current
-    for (int a = 0; a < across && roomG > 0; a++) {
+    for (int a = 0; a < across && roomM3 > 0.0F; a++) {
       float k = static_cast<float>(a) / static_cast<float>(across - 1);
       Vec4 p = add(add(lipL, mul(sub(lipR, lipL), k)), off);
-      // Whatever is exposed above the edge, snow or dirt, layer by layer
-      // (snow on a dirt bank, dirt dumped on snow).
-      int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
-      for (int layer = 0; layer < 4 && roomM3 > 0.0F; layer++) {
-        float vol = 0.0F;
-        int g = Terrain::carveAbove(ix, iz, p.y, Terrain::MatSnow, roomG, &vol);
-        float svol = 0.0F;
-        int sg = 0;
-        if (roomM3 - vol > 0.0F) {
-          int soilRoom = static_cast<int>((roomM3 - vol) * kSoilDens * 1000.0F);
-          sg = Terrain::carveAbove(ix, iz, p.y, Terrain::MatSoil, soilRoom, &svol);
-        }
-        if (g + sg <= 0) break;
-        // Room is volume: packed material takes less of it than loose.
-        cutThisFrameM3 += vol + svol;
-        roomM3 -= vol + svol;
-        roomG = roomM3 > 0.0F ? static_cast<int>(roomM3 * kSnowDens * 1000.0F) : 0;
-        cutThisFrameG += g + sg;
-        cutSoilG += sg;
-        cutSoilM3 += svol;
+      carveAt(p);
+    }
+  }
+  // Also clear snow/soil above the bucket floor (lip to heel) when lowering
+  // or advancing so the heel never catches on uncut snow behind the lip.
+  if (roomM3 > 0.0F) {
+    const int kFloorSteps = 4;
+    for (int fs = 1; fs <= kFloorSteps && roomM3 > 0.0F; fs++) {
+      float u = kProfile[0][0] + (kProfile[1][0] - kProfile[0][0]) * (static_cast<float>(fs) / kFloorSteps);
+      float w = kProfile[0][1] + (kProfile[1][1] - kProfile[0][1]) * (static_cast<float>(fs) / kFloorSteps);
+      Vec4 fL = bucketPoint(u, w, -0.95F * kBucketHalfW);
+      Vec4 fR = bucketPoint(u, w, 0.95F * kBucketHalfW);
+      for (int a = 0; a < across && roomM3 > 0.0F; a++) {
+        float k = static_cast<float>(a) / static_cast<float>(across - 1);
+        carveAt(add(fL, mul(sub(fR, fL), k)));
       }
     }
   }

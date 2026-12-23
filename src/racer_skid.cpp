@@ -33,14 +33,18 @@ constexpr float kLiftAreaM2 = 2.0F * 3.80e-3F;
 constexpr float kCurlAreaM2 = 1.0F * 4.90e-3F;
 constexpr float kAuxAreaM2 = 1.0F * 3.80e-3F;
 constexpr float kImpReliefPa = 230.0e5F;
-constexpr float kSoilKc = 90000.0F, kSoilPackedKc = 260000.0F, kRubbleKc = 40000.0F, kRockKc = 5.0e6F;
+constexpr float kSoilKc = 45000.0F, kSoilPackedKc = 110000.0F, kRubbleKc = 30000.0F, kRockKc = 5.0e6F;
 constexpr float kLoadMu[3] = {0.30F, 0.60F, 0.70F};
 constexpr float kLeakPerM = 0.012F;
 
 inline unsigned int cyc() {
+#ifdef _EE
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
+#else
+  return 0;
+#endif
 }
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
 Vec4 cross3(const Vec4& a, const Vec4& b) {
@@ -136,7 +140,7 @@ bool SkidSteer::setAttach(Attach a) {
       if (loadG[m] <= 0) continue;
       int put = 0;
       depositStrip(m, loadG[m], f - 0.05F, f + 0.75F, -0.5F * kBucketWM + 0.1F, 0.5F * kBucketWM - 0.1F, &put);
-      loadG[m] -= put;
+      subLoad(m, put);
       dumpedG += put;
     }
     if (loadTotalG() > 0) return false;
@@ -145,8 +149,31 @@ bool SkidSteer::setAttach(Attach a) {
   armH = 0.0F;
   curl = 0.0F;
   angle = 0.0F;
+  loadM3Slot[0] = loadM3Slot[1] = loadM3Slot[2] = 0.0F;
   loadM3 = 0.0F;
   return true;
+}
+
+void SkidSteer::addLoad(int m, int g, float vol) {
+  if (g <= 0) return;
+  loadG[m] += g;
+  loadM3Slot[m] += vol > 0.0F ? vol : static_cast<float>(g) / (loadDens[m] * 1000.0F);
+  if (loadM3Slot[m] > 1e-6F) loadDens[m] = clampf(static_cast<float>(loadG[m]) / (loadM3Slot[m] * 1000.0F), 100.0F, 2600.0F);
+  loadM3 = loadM3Slot[0] + loadM3Slot[1] + loadM3Slot[2];
+}
+
+void SkidSteer::subLoad(int m, int put) {
+  if (put <= 0) return;
+  if (put >= loadG[m]) {
+    loadG[m] = 0;
+    loadM3Slot[m] = 0.0F;
+  } else {
+    float frac = static_cast<float>(put) / static_cast<float>(loadG[m]);
+    loadG[m] -= put;
+    loadM3Slot[m] *= (1.0F - frac);
+    if (loadM3Slot[m] < 0.0F) loadM3Slot[m] = 0.0F;
+  }
+  loadM3 = loadM3Slot[0] + loadM3Slot[1] + loadM3Slot[2];
 }
 
 void SkidSteer::buildPose() {
@@ -185,7 +212,7 @@ void SkidSteer::rideAttachment(float liftCmd) {
     rideM = 0.0F;
     return;
   }
-  if (armH < -0.005F) {
+  if (armH < 0.25F) {
     rideM = 0.0F;
     return;
   }
@@ -243,7 +270,7 @@ float SkidSteer::faceResistance() {
   const int kN = 12;
   const float w = widthM();
   const float seg = w / kN;
-  const float hgt = attach == Bucket ? 0.60F : kBladeHM;
+  const float hgt = attach == Bucket ? 0.45F : kBladeHM;
   float f = 0.0F;
   float gapSum = 0.0F;
   for (int k = 0; k < kN; k++) {
@@ -263,7 +290,7 @@ float SkidSteer::faceResistance() {
       float kc;
       if (sp.mat == Terrain::MatSnow) {
         float rr = static_cast<float>(sp.dens) / 150.0F;
-        kc = 3000.0F * rr * rr;
+        kc = 2000.0F * rr * rr;
       } else if (sp.mat == Terrain::MatSoil) {
         kc = (sp.flags & 2) ? kSoilPackedKc : ((sp.flags & 1) ? 0.5F * kSoilKc : kSoilKc);
       } else if (sp.mat == Terrain::MatRubble) {
@@ -450,20 +477,15 @@ void SkidSteer::depositStrip(int m, int g, float f0, float f1, float lat0, float
 // the back corner to the lip, up to the room left: the bucket only sits in
 // ground it took, and lowering digs a bite under the floor.
 void SkidSteer::floorCut(float armH0, float curl0) {
-  // Only while the bucket is being pressed down (arms lowering, or curl
-  // tipping the lip down): resting or driving, the lip cut does the work.
   const float lipNow = armH + kLipReachM * sinf(curl), lipWas = armH0 + kLipReachM * sinf(curl0);
-  if (armH >= armH0 - 1e-4F && lipNow >= lipWas - 1e-4F) return;
-  if (!Dig::kEnabled || attach != Bucket || curl < -0.20F) return;
+  bool pressing = (armH < armH0 - 1e-4F || lipNow < lipWas - 1e-4F);
+  bool driving = groundV > 0.01F;
+  if (!pressing && !driving) return;
+  if (!Dig::kEnabled || attach != Bucket || curl < -0.45F || curl > 0.35F) return;
   if (kBucketCapM3 - loadM3 <= 1e-4F) return;
   {
-    // Only a bucket pressed into the ground: its lip below the surface there.
     Vec4 e = edgePoint(0.0F);
-    // ...unless the arms are pressed below the track-bottom level: standing
-    // still, the lip can sit within 1 cm of the surface while the heel is
-    // held by the clamp, and the floor must keep clearing it down to -0.30.
-    // The swap lowers the arms only to 0, so it never reaches this.
-    if (e.y >= Terrain::heightAt(e.x, e.z) - 0.01F * kU && armH > -0.05F) return;
+    if (!driving && e.y >= Terrain::heightAt(e.x, e.z) - 0.01F * kU && armH > -0.05F) return;
   }
   const float prof[3][2] = {{-0.05F, 0.10F}, {0.12F, -0.03F}, {0.85F, 0.0F}};
   const float pf = edgeF() - kLipReachM * cosf(curl);
@@ -513,7 +535,6 @@ void SkidSteer::floorCut(float armH0, float curl0) {
       // 12.6 ms frame the first time the floor reached a new chunk). A cell
       // whose chunk is not there yet is left for a later frame; the chunks
       // around the bucket are prefetched in the background.
-      if (!Terrain::chunkEdited(ix, iz)) continue;
       for (int k = 0; k < 3; k++) {
         Terrain::Column col;
         Terrain::columnAt(ix, iz, &col);
@@ -522,13 +543,12 @@ void SkidSteer::floorCut(float armH0, float curl0) {
         if (m < 0) break;
         float rem = kBucketCapM3 - loadM3;
         if (rem <= 1e-5F) return;
-        int maxG = static_cast<int>(rem * loadDens[m] * 1000.0F);
-        if (maxG < 1) return;
+        float capDens = m == 0 ? 500.0F : 2000.0F;
+        int maxG = static_cast<int>(rem * capDens * 1000.0F) + 1;
         float vol = 0.0F;
         int g = Terrain::carveAbove(ix, iz, py, kSlotMat[m], maxG, &vol);
         if (g <= 0) break;
-        loadG[m] += g;
-        loadM3 += static_cast<float>(g) / (loadDens[m] * 1000.0F);
+        addLoad(m, g, vol);
         cutG[m] += g;
         cutThisFrameG += g;
       }
@@ -582,26 +602,28 @@ void SkidSteer::clampEdge(float armH0, float curl0) {
     return;
   }
   const float kTolM = Dig::kTolM;
-  float pen = edgeDepthM(armH, curl, Dig::kMaskAll, true);
-  float allowed = penAllPrevM > kTolM ? penAllPrevM : kTolM;
+  bool cuttingActive = (kBucketCapM3 - loadM3 > 0.005F) && curl >= -0.45F && curl <= 0.35F && groundV >= -0.02F;
+  unsigned mask = cuttingActive ? Dig::kMaskRock : Dig::kMaskAll;
+  float pen = edgeDepthM(armH, curl, mask, mask == Dig::kMaskAll);
+  float allowed = kTolM;
   if (!prevValid || pen <= allowed) {
     penAllPrevM = pen;
     return;
   }
   const float ah = armH, cu = curl;
   float d;
-  if (cu != curl0 && (d = edgeDepthM(ah, curl0, Dig::kMaskAll, false)) <= allowed) {
+  if (cu != curl0 && (d = edgeDepthM(ah, curl0, mask, false)) <= allowed) {
     curl = curl0;
-  } else if (ah != armH0 && (d = edgeDepthM(armH0, cu, Dig::kMaskAll, false)) <= allowed) {
+  } else if (ah != armH0 && (d = edgeDepthM(armH0, cu, mask, false)) <= allowed) {
     armH = armH0;
   } else {
     armH = armH0;
     curl = curl0;
-    d = edgeDepthM(armH, curl, Dig::kMaskAll, false);
+    d = edgeDepthM(armH, curl, mask, false);
     if (d > allowed) {
-      // At most 4 cm a frame (2.4 m/s): it rides up a face, not jumps it.
+      // Ride smoothly up out of uncut ground (e.g. when bucket just filled).
       float up = d - allowed;
-      if (up > 0.04F) up = 0.04F;
+      if (up > 0.06F) up = 0.06F;
       armH += up;
       if (armH > kArmMaxM) armH = kArmMaxM;
       d -= up;
@@ -617,7 +639,7 @@ void SkidSteer::clampEdge(float armH0, float curl0) {
 void SkidSteer::cut() {
   cutThisFrameG = 0;
   if (!prevValid) return;
-  if (attach == Bucket && curl < -0.20F) return;  // tipped forward: dumping, not scooping
+  if (attach == Bucket && curl < -0.45F) return;  // tipped forward past digging range: dumping
   float moved = groundV * (1.0F / 60.0F);
   // Buckets only scoop going forward. A lowered blade back-drags: cut the
   // ground just in front of the edge, the same as the dozer.
@@ -634,7 +656,8 @@ void SkidSteer::cut() {
     for (int b = 0; b < nx; b++) {
       float lat = -0.5F * w + w * (static_cast<float>(b) + 0.5F) / nx;
       Vec4 p0 = edgePoint(lat);
-      Vec4 p = Vec4(p0.x + tF.x * sign * st * static_cast<float>(a) * kU, p0.y,
+      Vec4 p = Vec4(p0.x + tF.x * sign * st * static_cast<float>(a) * kU,
+                    p0.y + tF.y * sign * st * static_cast<float>(a) * kU,
                     p0.z + tF.z * sign * st * static_cast<float>(a) * kU);
       int ix = Terrain::cellOf(p.x), iz = Terrain::cellOf(p.z);
       for (int k = 0; k < 3; k++) {
@@ -647,14 +670,13 @@ void SkidSteer::cut() {
         if (bucket) {
           float rem = kBucketCapM3 - loadM3;
           if (rem <= 1e-5F) break;
-          maxG = static_cast<int>(rem * loadDens[m] * 1000.0F);
-          if (maxG < 1) break;
+          float capDens = m == 0 ? 500.0F : 2000.0F;
+          maxG = static_cast<int>(rem * capDens * 1000.0F) + 1;
         }
         float vol = 0.0F;
         int g = Terrain::carveAbove(ix, iz, p.y, kSlotMat[m], maxG, &vol);
         if (g <= 0) break;
-        loadG[m] += g;
-        loadM3 += static_cast<float>(g) / (loadDens[m] * 1000.0F);
+        addLoad(m, g, vol);
         cutG[m] += g;
         cutThisFrameG += g;
       }
@@ -665,8 +687,9 @@ void SkidSteer::cut() {
 // Tipped forward, the bucket pours its load over the lip.
 void SkidSteer::dump(float dt) {
   dumpThisFrameG = 0;
-  if (attach != Bucket || curl > -0.20F || loadTotalG() <= 0) return;
-  float frac = clampf(3.0F * dt * (-curl - 0.1F), 0.0F, 1.0F);
+  bool dumpAngle = curl < -0.45F || (curl < -0.25F && edgeGapM > 0.15F);
+  if (attach != Bucket || !dumpAngle || loadTotalG() <= 0) return;
+  float frac = clampf(3.0F * dt * (-curl - 0.15F), 0.0F, 1.0F);
   const float f = edgeF();
   for (int m = 0; m < 3; m++) {
     if (loadG[m] <= 0) continue;
@@ -674,11 +697,9 @@ void SkidSteer::dump(float dt) {
     if (g > loadG[m]) g = loadG[m];
     int put = 0;
     depositStrip(m, g, f - 0.05F, f + 0.75F, -0.5F * kBucketWM + 0.1F, 0.5F * kBucketWM - 0.1F, &put);
-    loadG[m] -= put;
-    loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
+    subLoad(m, put);
     dumpThisFrameG += put;
   }
-  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   dumpedG += dumpThisFrameG;
 }
 
@@ -724,10 +745,8 @@ void SkidSteer::castAndSpill(float movedM) {
       placed = pl + pr;
       spillThisFrameG += placed;
     }
-    loadG[m] -= placed;
-    loadM3 -= static_cast<float>(placed) / (loadDens[m] * 1000.0F);
+    subLoad(m, placed);
   }
-  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   spilledG += spillThisFrameG;
   castG += castThisFrameG;
 }
@@ -748,11 +767,9 @@ void SkidSteer::dropBlade(float dt) {
     if (g > loadG[m]) g = loadG[m];
     int put = 0;
     depositStrip(m, g, f + 0.05F, f + 0.85F, -0.5F * kBladeWM, 0.5F * kBladeWM, &put);
-    loadG[m] -= put;
-    loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
+    subLoad(m, put);
     dropThisFrameG += put;
   }
-  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   droppedG += dropThisFrameG;
 }
 

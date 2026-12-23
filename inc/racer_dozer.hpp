@@ -71,6 +71,7 @@ class Dozer {
   float ripD = 0.0F;    // shank tip depth below the track bottom (m), 0 = up
   // Load in front of the blade: snow, soil, rubble grams; loose volume.
   int loadG[3] = {0, 0, 0};
+  float loadM3Slot[3] = {0.0F, 0.0F, 0.0F};
   float loadM3 = 0.0F;
   float loadDens[3] = {250.0F, 1500.0F, 1800.0F};
   // Books.
@@ -138,6 +139,8 @@ class Dozer {
   void spill(float dt, float movedM);
   void drop(float dt);
   void ripCells();
+  void addLoad(int m, int g, float vol);
+  void subLoad(int m, int put);
   void settle();
   void depositStrip(int mat, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile = false,
                     float wallM = 0.30F);

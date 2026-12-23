@@ -94,6 +94,7 @@ class SkidSteer {
   float curl = 0.0F;    // bucket floor angle (rad), + racked back; blade pitch trim
   float angle = 0.0F;   // blade angle (rad), + right end back
   int loadG[3] = {0, 0, 0};  // snow, soil, rubble (grams) in the bucket or ahead of the blade
+  float loadM3Slot[3] = {0.0F, 0.0F, 0.0F};  // exact cut volume per material (m^3)
   float loadM3 = 0.0F;
   float loadDens[3] = {250.0F, 1500.0F, 1800.0F};
   // Books.
@@ -142,6 +143,8 @@ class SkidSteer {
   void dropBlade(float dt);
   void settle();
   void depositStrip(int mat, int g, float f0, float f1, float lat0, float lat1, int* placed, bool pile = false);
+  void addLoad(int m, int g, float vol);
+  void subLoad(int m, int put);
   float attachKg() const { return attach == Bucket ? kBucketKg : kBladeKg; }
 };
 

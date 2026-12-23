@@ -40,9 +40,13 @@ constexpr float kLeakPerM = 0.012F;  // of the load, per metre carried, off the 
 constexpr float kOilHeatJK = 300000.0F, kCoolerWK = 900.0F, kTankWK = 70.0F, kThermoOpenC = 50.0F;
 
 inline unsigned int cyc() {
+#ifdef _EE
   unsigned int c;
   asm volatile("mfc0 %0, $9" : "=r"(c));
   return c;
+#else
+  return 0;
+#endif
 }
 Vec4 v3(float x, float y, float z) { return Vec4(x, y, z); }
 Vec4 cross3(const Vec4& a, const Vec4& b) {
@@ -390,8 +394,7 @@ void Dozer::cut() {
         float vol = 0.0F;
         int g = Terrain::carveAbove(ix, iz, p.y, kSlotMat[m], 1 << 28, &vol);
         if (g <= 0) break;
-        loadG[m] += g;
-        loadM3 += static_cast<float>(g) / (loadDens[m] * 1000.0F);
+        addLoad(m, g, vol);
         cutG[m] += g;
         cutThisFrameG += g;
       }
@@ -427,12 +430,32 @@ void Dozer::spill(float dt, float movedM) {
     depositStrip(m, g - half, kBladeF - 0.45F, kBladeF + 0.35F, e + 0.05F, e + 0.85F, &pr, true);
 #endif
     int put = pl + pr;
-    loadG[m] -= put;
-    loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
+    subLoad(m, put);
     spillThisFrameG += put;
   }
-  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   spilledG += spillThisFrameG;
+}
+
+void Dozer::addLoad(int m, int g, float vol) {
+  if (g <= 0) return;
+  loadG[m] += g;
+  loadM3Slot[m] += vol > 0.0F ? vol : static_cast<float>(g) / (loadDens[m] * 1000.0F);
+  if (loadM3Slot[m] > 1e-6F) loadDens[m] = clampf(static_cast<float>(loadG[m]) / (loadM3Slot[m] * 1000.0F), 100.0F, 2600.0F);
+  loadM3 = loadM3Slot[0] + loadM3Slot[1] + loadM3Slot[2];
+}
+
+void Dozer::subLoad(int m, int put) {
+  if (put <= 0) return;
+  if (put >= loadG[m]) {
+    loadG[m] = 0;
+    loadM3Slot[m] = 0.0F;
+  } else {
+    float frac = static_cast<float>(put) / static_cast<float>(loadG[m]);
+    loadG[m] -= put;
+    loadM3Slot[m] *= (1.0F - frac);
+    if (loadM3Slot[m] < 0.0F) loadM3Slot[m] = 0.0F;
+  }
+  loadM3 = loadM3Slot[0] + loadM3Slot[1] + loadM3Slot[2];
 }
 
 // Blade lifted clear of the load's footing: the load stays behind as a
@@ -471,11 +494,9 @@ void Dozer::drop(float dt) {
         if (g <= 0) continue;
         int put = 0;
         depositStrip(m, g, f1 - dist - 0.1F, f1, -0.5F * kBladeWM, 0.5F * kBladeWM, &put);
-        loadG[m] -= put;
-        loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
+        subLoad(m, put);
         dropThisFrameG += put;
       }
-      if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
       droppedG += dropThisFrameG;
     }
     return;
@@ -492,11 +513,9 @@ void Dozer::drop(float dt) {
     if (g > loadG[m]) g = loadG[m];
     int put = 0;
     depositStrip(m, g, kBladeF + 0.05F, kBladeF + 0.85F, -0.5F * kBladeWM, 0.5F * kBladeWM, &put);
-    loadG[m] -= put;
-    loadM3 -= static_cast<float>(put) / (loadDens[m] * 1000.0F);
+    subLoad(m, put);
     dropThisFrameG += put;
   }
-  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
   droppedG += dropThisFrameG;
 }
 
@@ -570,15 +589,13 @@ void Dozer::heapRows() {
         unsigned short dens = static_cast<unsigned short>(loadDens[k] + 0.5F);
         int put = Terrain::deposit(ix, iz, kSlotMat[k], g, dens);
         heapAcc[k] -= static_cast<float>(put);
-        loadG[k] -= put;
-        loadM3 -= static_cast<float>(put) / (loadDens[k] * 1000.0F);
+        subLoad(k, put);
         dropThisFrameG += put;
       }
     }
   }
   heapRow = z1 + 1;
   if (heapRow > heapBox[3]) heapOn = false;
-  if (loadTotalG() <= 0 || loadM3 < 0.0F) loadM3 = 0.0F;
 }
 
 // Each shank tears a 1 m share of the width, deepest at the shank and

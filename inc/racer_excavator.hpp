@@ -40,7 +40,9 @@ class Excavator {
   static constexpr float kFootY = 1.45F;
   static constexpr float kBoomM = 3.90F;
   static constexpr float kStickM = 2.10F;
-  static constexpr float kBucketM = 1.00F;    // pin to teeth
+  static constexpr float kBucketM = 1.00F;    // pin to cutting lip
+  static constexpr float kToothU = 1.13F;     // drawn tooth tip along pin->lip
+  static constexpr float kToothV = -0.03F;    // drawn tooth tip perpendicular
   static constexpr float kBucketHalfWM = 0.375F;
   static constexpr int kProfileN = 6;
   static const float kProfile[kProfileN][2];  // (u along pin->teeth, v to the shell)
