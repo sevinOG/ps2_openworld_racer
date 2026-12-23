@@ -44,6 +44,7 @@ struct Cabin {
 struct Lake {
   float x, z;
   float radius;
+  float fill;  // ice height above the generator at the centre
 };
 
 struct Pole {
@@ -74,7 +75,7 @@ const Cabin kCabins[] = {
 const int kCabinN = static_cast<int>(sizeof(kCabins) / sizeof(kCabins[0]));
 
 const Lake kLakes[] = {
-    {100.0F, -170.0F, 18.0F},
+    {100.0F, -170.0F, 18.0F, 2.60F},
 };
 const int kLakeN = static_cast<int>(sizeof(kLakes) / sizeof(kLakes[0]));
 
@@ -143,16 +144,9 @@ float bridgeDeckY(const Bridge& b) {
 }
 
 float lakeIceY(const Lake& L) {
-  float rim = 1.0e9F;
-  for (int i = 0; i < 8; i++) {
-    float a = static_cast<float>(i) * 0.78539816F;
-    float h = genY(L.x + L.radius * cosf(a), L.z + L.radius * sinf(a));
-    if (h < rim) rim = h;
-  }
-  float floor = genY(L.x, L.z);
-  float ice = rim - 0.20F;
-  if (ice < floor + 0.45F) ice = floor + 0.45F;
-  return ice;
+  // Flat ice at a waterline above the bowl floor. Terrain that stands
+  // above this plane stays shore; rideY keeps the higher of the two.
+  return genY(L.x, L.z) + L.fill;
 }
 
 float rampSurface(const Ramp& r, float x, float z) {
