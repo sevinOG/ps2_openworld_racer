@@ -18,7 +18,9 @@ using Tyra::Color;
 Tyra::Texture* gTex[Count] = {nullptr, nullptr, nullptr, nullptr, nullptr};
 bool gInit = false;
 Tyra::RendererCore* gCore = nullptr;
-// Snow CLUT rescaled to mean ~128 per channel (CSM1 order kept).
+// Procedural seamless 128x128 alpine snow modulation texture (mean ~128).
+// Combines wind-swept sastrugi ripples, fine snow grain, and subtle glints.
+alignas(128) unsigned char gSnowModIdx[128 * 128];
 alignas(128) unsigned char gSnowModClut[1024];
 Tyra::Texture* gSnowMod = nullptr;
 
@@ -73,18 +75,86 @@ void unswizzle(unsigned char* t4) {
 void init() {
   if (gInit) return;
   {
-    unsigned char tmp[1024];
-    for (int i = 0; i < 1024; i++) tmp[i] = kTTSnowClut[i];
-    unswizzle(tmp);
-    for (int i = 0; i < 256; i++)
-      for (int k = 0; k < 3; k++) {
-        float v = 128.0F + (tmp[i * 4 + k] * 128.0F / kMean[Snow][k] - 128.0F) * 2.0F;
-        v = v < 0.0F ? 0.0F : (v > 255.0F ? 255.0F : v);
-        tmp[i * 4 + k] = static_cast<unsigned char>(v + 0.5F);
+    // Synthesize a seamless 128x128 alpine snow modulation texture:
+    // periodic value noise (4, 8, 16, 32) + wind-swept sastrugi ridges + fine
+    // crystal grain + occasional subtle specular glints. Zero tile seams.
+    auto pHash = [](int x, int y, int p, int salt) -> float {
+      int wx = ((x % p) + p) % p;
+      int wy = ((y % p) + p) % p;
+      unsigned h = static_cast<unsigned>(wx * 374761393 + wy * 668265263 + salt * 1442695041);
+      h ^= h >> 13;
+      h *= 1274126177u;
+      h ^= h >> 16;
+      return static_cast<float>(h & 1023u) * (1.0F / 1023.0F) - 0.5F;
+    };
+    auto pNoise = [&](float u, float v, int p, int salt) -> float {
+      float fx = u * static_cast<float>(p);
+      float fy = v * static_cast<float>(p);
+      int x0 = static_cast<int>(floorf(fx));
+      int y0 = static_cast<int>(floorf(fy));
+      float tx = fx - static_cast<float>(x0);
+      float ty = fy - static_cast<float>(y0);
+      tx = tx * tx * (3.0F - 2.0F * tx);
+      ty = ty * ty * (3.0F - 2.0F * ty);
+      float a = pHash(x0, y0, p, salt);
+      float b = pHash(x0 + 1, y0, p, salt);
+      float c = pHash(x0, y0 + 1, p, salt);
+      float d = pHash(x0 + 1, y0 + 1, p, salt);
+      float ab = a + (b - a) * tx;
+      float cd = c + (d - c) * tx;
+      return ab + (cd - ab) * ty;
+    };
+    const float kTwoPi = 6.2831853F;
+    float sum = 0.0F;
+    static float buf[128 * 128];
+    for (int y = 0; y < 128; y++) {
+      float v = static_cast<float>(y) * (1.0F / 128.0F);
+      for (int x = 0; x < 128; x++) {
+        float u = static_cast<float>(x) * (1.0F / 128.0F);
+        // Wind-swept sastrugi (gentle anisotropic diagonal ripples, strictly periodic)
+        float warp = 0.06F * pNoise(u, v, 4, 17);
+        float sastrugi = 0.42F * sinf(kTwoPi * (2.0F * u + 1.0F * v + warp)) +
+                         0.28F * sinf(kTwoPi * (5.0F * u + 3.0F * v - warp * 1.4F));
+        // Multi-scale crisp snow detail (no blobby low-freq blotches)
+        float med = pNoise(u, v, 8, 31) * 0.55F + pNoise(u, v, 16, 67) * 0.45F;
+        float fine = pNoise(u, v, 32, 113) * 0.40F + pHash(x, y, 128, 211) * 0.28F;
+        // Subtle snow-crystal sparkle glints (~1.5% of texels)
+        float sp = pHash(x, y, 128, 509);
+        float glint = sp > 0.485F ? (sp - 0.485F) * 24.0F : 0.0F;
+        float val = sastrugi * 0.20F + med * 0.58F + fine * 0.68F + glint;
+        buf[y * 128 + x] = val;
+        sum += val;
       }
+    }
+    float mean = sum * (1.0F / (128.0F * 128.0F));
+    for (int i = 0; i < 128 * 128; i++) {
+      // Map centered value into 0..255 index (128 = neutral)
+      float q = 128.0F + (buf[i] - mean) * 145.0F;
+      if (q < 0.0F) q = 0.0F;
+      if (q > 255.0F) q = 255.0F;
+      gSnowModIdx[i] = static_cast<unsigned char>(q + 0.5F);
+    }
+    // Build a cool-trough / warm-crest modulation CLUT centered at 128.
+    unsigned char tmp[1024];
+    for (int i = 0; i < 256; i++) {
+      float t = (static_cast<float>(i) - 128.0F) * (1.0F / 128.0F);  // -1..+1
+      // Keep modulation range crisp yet refined (~104..152, glints up to ~170)
+      float lum = 128.0F + t * 24.0F;
+      if (t > 0.65F) lum += (t - 0.65F) * 45.0F;  // crisp crystal glints
+      float r = lum + (t < 0.0F ? t * 6.0F : t * 2.0F);   // cool blue troughs
+      float g = lum + (t < 0.0F ? t * 2.0F : t * 1.0F);
+      float b = lum + (t < 0.0F ? -t * 5.0F : t * 1.5F);
+      auto c255 = [](float x) -> unsigned char {
+        return static_cast<unsigned char>(x < 0.0F ? 0.0F : (x > 255.0F ? 255.0F : x + 0.5F));
+      };
+      tmp[i * 4 + 0] = c255(r);
+      tmp[i * 4 + 1] = c255(g);
+      tmp[i * 4 + 2] = c255(b);
+      tmp[i * 4 + 3] = 128;
+    }
     unswizzle(tmp);
     for (int i = 0; i < 1024; i++) gSnowModClut[i] = tmp[i];
-    gSnowMod = makeTex(kTTSnowIdx, gSnowModClut, 128);
+    gSnowMod = makeTex(gSnowModIdx, gSnowModClut, 128);
   }
   gTex[Snow] = makeTex(kTTSnowIdx, kTTSnowClut, 128);
   gTex[DugSnow] = makeTex(kTTDugSnowIdx, kTTDugSnowClut, 128);

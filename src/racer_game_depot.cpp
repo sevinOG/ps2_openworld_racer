@@ -4,6 +4,8 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_solid.hpp"
+#include "racer_solidkit.hpp"
 #include "racer_terrain.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
@@ -113,34 +115,52 @@ int RacerGame::serviceRows(char rows[6][28]) const {
 }
 
 void RacerGame::drawDepot() {
-  // The shed: a floor outline, four posts, the roof frame and a gantry
-  // beam across it (the crane is drawn only for now).
+  // Solid shaded steel service shed: four steel posts, side rails, back
+  // corrugated rails, overhead yellow gantry I-beam + hoist trolley & hook.
   const bool occupied = loaderInBay();
-  Color frame(150.0F, 146.0F, 170.0F);
-  Color floorC = occupied ? Color(255.0F, 200.0F, 90.0F) : Color(186.0F, 160.0F, 220.0F);
-  Color crane(250.0F, 196.0F, 40.0F);
   const float hx = kBayHalfX + 0.4F, hz = kBayHalfZ + 0.4F, roof = 3.4F;
-  Vec4 c[4] = {Vec4(bayPos.x - hx, 0.0F, bayPos.z - hz), Vec4(bayPos.x + hx, 0.0F, bayPos.z - hz),
-               Vec4(bayPos.x + hx, 0.0F, bayPos.z + hz), Vec4(bayPos.x - hx, 0.0F, bayPos.z + hz)};
-  for (int i = 0; i < 4; i++) c[i].y = Terrain::heightAt(c[i].x, c[i].z) + 0.03F;
-  float top = bayPos.y + roof;
-  for (int i = 0; i < 4; i++) {
-    const Vec4& a = c[i];
-    const Vec4& b = c[(i + 1) % 4];
-    line(a, b, floorC);
-    line(a, Vec4(a.x, top, a.z), frame);
-    line(Vec4(a.x, top, a.z), Vec4(b.x, top, b.z), frame);
+  {
+    Solid::Frame F;
+    F.set(Solid::V3(bayPos.x, bayPos.y, bayPos.z),
+          Solid::V3(0.0F, 0.0F, 1.0F), Solid::V3(0.0F, 1.0F, 0.0F),
+          Solid::V3(1.0F, 0.0F, 0.0F), 1.0F);
+    const Color steel(82.0F, 88.0F, 102.0F);
+    const Color roofC(106.0F, 114.0F, 128.0F);
+    const Color craneC(238.0F, 182.0F, 34.0F);
+    const Color darkC(46.0F, 50.0F, 58.0F);
+    const float p = 0.13F;
+    // Four corner steel columns seated to each corner's exact terrain height
+    const float y00 = Terrain::heightAt(bayPos.x - hx, bayPos.z - hz) - bayPos.y - 0.20F;
+    const float y10 = Terrain::heightAt(bayPos.x + hx, bayPos.z - hz) - bayPos.y - 0.20F;
+    const float y01 = Terrain::heightAt(bayPos.x - hx, bayPos.z + hz) - bayPos.y - 0.20F;
+    const float y11 = Terrain::heightAt(bayPos.x + hx, bayPos.z + hz) - bayPos.y - 0.20F;
+    Solid::cbox(F, -hz - p, -hz + p, y00, roof, -hx - p, -hx + p, 0.02F, steel);
+    Solid::cbox(F, -hz - p, -hz + p, y10, roof,  hx - p,  hx + p, 0.02F, steel);
+    Solid::cbox(F,  hz - p,  hz + p, y01, roof, -hx - p, -hx + p, 0.02F, steel);
+    Solid::cbox(F,  hz - p,  hz + p, y11, roof,  hx - p,  hx + p, 0.02F, steel);
+    // Top roof perimeter beams
+    Solid::cbox(F, -hz - p, hz + p, roof - 0.18F, roof + 0.04F, -hx - p, -hx + p, 0.02F, roofC);
+    Solid::cbox(F, -hz - p, hz + p, roof - 0.18F, roof + 0.04F,  hx - p,  hx + p, 0.02F, roofC);
+    Solid::cbox(F, -hz - p, -hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.02F, roofC);
+    Solid::cbox(F,  hz - p,  hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.02F, roofC);
+    // Closed back wall (+z end): horizontal steel cladding rails
+    for (int k = 1; k <= 3; k++) {
+      float y = roof * 0.25F * static_cast<float>(k);
+      Solid::cbox(F, hz - 0.07F, hz + 0.07F, y - 0.10F, y + 0.10F, -hx, hx, 0.015F, steel);
+    }
+    // Overhead yellow gantry I-beam, hoist trolley, and hanging hook
+    Solid::cbox(F, 0.68F, 0.92F, roof - 0.30F, roof - 0.08F, -hx + 0.05F, hx - 0.05F, 0.02F, craneC, true);
+    Solid::cbox(F, 0.64F, 0.96F, roof - 0.44F, roof - 0.28F, -0.24F, 0.24F, 0.02F, darkC);
+    Solid::cbox(F, 0.76F, 0.84F, roof - 1.10F, roof - 0.44F, -0.04F, 0.04F, 0.01F, craneC);
+    Solid::cbox(F, 0.73F, 0.87F, roof - 1.24F, roof - 1.06F, -0.10F, 0.10F, 0.015F, darkC);
   }
-  // Closed back wall (+z end): a few horizontal rails.
-  for (int k = 1; k <= 3; k++) {
-    float y = bayPos.y + roof * 0.25F * static_cast<float>(k);
-    line(Vec4(c[2].x, y, c[2].z), Vec4(c[3].x, y, c[3].z), frame);
+  if (occupied) {
+    Color floorC(255.0F, 200.0F, 90.0F);
+    Vec4 c[4] = {Vec4(bayPos.x - hx, 0.0F, bayPos.z - hz), Vec4(bayPos.x + hx, 0.0F, bayPos.z - hz),
+                 Vec4(bayPos.x + hx, 0.0F, bayPos.z + hz), Vec4(bayPos.x - hx, 0.0F, bayPos.z + hz)};
+    for (int i = 0; i < 4; i++) c[i].y = Terrain::heightAt(c[i].x, c[i].z) + 0.04F;
+    for (int i = 0; i < 4; i++) line(c[i], c[(i + 1) % 4], floorC);
   }
-  // Gantry: a beam across the bay on the side rails, a hook hanging down.
-  float gz = bayPos.z + 0.8F;
-  Vec4 g0(bayPos.x - hx, top - 0.15F, gz), g1(bayPos.x + hx, top - 0.15F, gz);
-  line(g0, g1, crane);
-  line(Vec4(bayPos.x, top - 0.15F, gz), Vec4(bayPos.x, top - 1.1F, gz), crane);
 
   // At the service table: the loader's hoses laid out on the bench, in
   // their stage colours (a removed one shows only its two fittings), and
