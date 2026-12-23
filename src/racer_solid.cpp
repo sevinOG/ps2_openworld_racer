@@ -1,4 +1,5 @@
 #include "racer_solid.hpp"
+#include "racer_prof.hpp"
 
 #include <malloc.h>
 #include <math.h>
@@ -1157,7 +1158,10 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   // back into VU1 micro memory over theirs.
 #ifndef RACER_NO_SKY
   unsigned skyB0 = cyc();
-  buildSky();  // appended after the machines, drawn first (depth farther than everything)
+  {
+    PROF_SCOPE("sky");
+    buildSky();  // appended after the machines, drawn first (depth farther than everything)
+  }
   gSkyBuildC += cyc() - skyB0;
 #endif
   tyra_prof_wait_vif1();
@@ -1167,20 +1171,23 @@ void drawAll(Tyra::StaticPipeline* stapip) {
   // glow and clouds (Shadow range). Depth test stays standard: the sky is
   // far behind the terrain, so anything drawn later wins.
   unsigned skyR0 = cyc();
-  for (int q = 0; q < 2; q++) {
-    B& b = gB[q == 0 ? Body : Shadow];
-    int s0 = gSkyS[q], n = gSkyE[q] - gSkyS[q];
-    if (n <= 0) continue;
-    Gfx::syncRange(b.v + s0, sizeof(Vec4) * n);
-    Gfx::syncRange(b.c + s0, sizeof(Color) * n);
-    Vec4* sv = b.bag.vertices;
-    const Color* sc = b.color.many;
-    b.bag.vertices = b.v + s0;
-    b.color.many = b.c + s0;
-    b.bag.count = static_cast<u32>(n);
-    stapip->core.render(&b.bag);
-    b.bag.vertices = sv;
-    b.color.many = sc;
+  {
+    PROF_SCOPE("sky");
+    for (int q = 0; q < 2; q++) {
+      B& b = gB[q == 0 ? Body : Shadow];
+      int s0 = gSkyS[q], n = gSkyE[q] - gSkyS[q];
+      if (n <= 0) continue;
+      Gfx::syncRange(b.v + s0, sizeof(Vec4) * n);
+      Gfx::syncRange(b.c + s0, sizeof(Color) * n);
+      Vec4* sv = b.bag.vertices;
+      const Color* sc = b.color.many;
+      b.bag.vertices = b.v + s0;
+      b.color.many = b.c + s0;
+      b.bag.count = static_cast<u32>(n);
+      stapip->core.render(&b.bag);
+      b.bag.vertices = sv;
+      b.color.many = sc;
+    }
   }
   gSkyRenderC += cyc() - skyR0;
 #endif

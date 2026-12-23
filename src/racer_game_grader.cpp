@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "racer_game.hpp"
+#include "racer_prof.hpp"
 #ifdef RACER_TEST_HILL
 #include "racer_hilltest.hpp"
 #endif
@@ -90,7 +91,7 @@ void RacerGame::updateInGrader(float dt) {
   in.circle = analog(r.h);
   in.tilt = (held.L1 ? 1.0F : 0.0F) - (held.L2 ? 1.0F : 0.0F);
   in.wing = (held.R1 ? 1.0F : 0.0F) - (held.R2 ? 1.0F : 0.0F);
-  if (engine->pad.getClicked().L3) challengeKey(grader.x, grader.z, grader.yaw);
+  if (engine->pad.getClicked().L3 && !RACER_PROF_BLOCK_STICKS()) challengeKey(grader.x, grader.z, grader.yaw);
 #endif
 #ifdef RACER_TEST_HILL
   {

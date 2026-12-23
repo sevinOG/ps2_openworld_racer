@@ -13,6 +13,7 @@
 #include "gfx/racer_linemodel.hpp"
 #include "gfx/racer_sky.hpp"
 #include "racer_profile.hpp"
+#include "racer_prof.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_cooling.hpp"
 #include "racer_slope.hpp"
@@ -5838,6 +5839,7 @@ void RacerGame::loop() {
 
   PROF_LAP(ProfEngine);
   PROF_NOTE_TYRA_FPS(engine->info.getFps());
+  RACER_PROF_BEGIN();
   // Frame time from the EE clock, snapped to whole fields. The old dt came
   // from info.getFps(), which samples a single frame every fifth frame, so
   // when frames alternated between 2 and 3 fields the motion speed jumped.
@@ -5931,9 +5933,10 @@ void RacerGame::loop() {
     }
   }
   if (!fullMapOpen) tryEnterExit();
+  RACER_PROF_POLL(engine);
 #ifndef RACER_LOADER_TEST
   // R3 on foot: bring the wheel loader over.
-  if (!fullMapOpen && !inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid && !inGrader && !inCrane && !atBench && engine->pad.getClicked().R3) {
+  if (!fullMapOpen && !inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid && !inGrader && !inCrane && !atBench && engine->pad.getClicked().R3 && !RACER_PROF_BLOCK_STICKS()) {
     summonLoader();
   }
 #endif
@@ -5985,53 +5988,63 @@ void RacerGame::loop() {
     simSteps = 0;
     simAcc = 0.0F;
   }
+  {
+  PROF_SCOPE("update");
   for (int simK = 0; simK < simSteps; simK++) {
     // Slump (relax) only on the first step of a presented frame.
     Terrain::gSimRelax = simK == 0;
     if (inCar) {
       PROF_LAP(ProfUpdate);
+      PROF_SCOPE("vehicles");
       updateInCar(h);
       Race::update(h, carPos.x, carPos.z, true);
       PROF_LAP(ProfPhysics);
     } else if (inLoader) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInLoader(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
     } else if (inExcav) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInExcav(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
     } else if (inDozer) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInDozer(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
     } else if (inSkid) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInSkid(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
     } else if (inGrader) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInGrader(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
     } else if (inCrane) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInCrane(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
     } else if (inAdt) {
       PROF_LAP(ProfUpdate);
       TCOST(0);
+      PROF_SCOPE("vehicles");
       updateInAdt(h);
       TCOST(1);
       PROF_LAP(ProfPhysics);
@@ -6047,8 +6060,14 @@ void RacerGame::loop() {
     if (!inCar && !inLoader && !inExcav && !inDozer && !inAdt && !inSkid && !inGrader && !inCrane) updateCraft(h);
     // Streaming runs once per presented frame, after the last machine step
     // (the same order as before F1 for a one-step frame).
-    if (simK == simSteps - 1) serviceTerrain();
-    Terrain::updateFalling(1.0F / 60.0F);
+    if (simK == simSteps - 1) {
+      PROF_SCOPE("dig");
+      serviceTerrain();
+    }
+    {
+      PROF_SCOPE("dig");
+      Terrain::updateFalling(1.0F / 60.0F);
+    }
 #ifdef RACER_VARIABLE_DT
     {
       int steps = static_cast<int>(dt * kFieldHz + 0.5F);
@@ -6065,7 +6084,10 @@ void RacerGame::loop() {
   }
   Terrain::gSimRelax = true;
   if (!inCar) Race::update(0.0F, playerPos.x, playerPos.z, false);
-  if (simSteps == 0) serviceTerrain();
+  if (simSteps == 0) {
+    PROF_SCOPE("dig");
+    serviceTerrain();
+  }
   if (!fullMapOpen) {
     if (!inCar) {
       // Always settle: a dig under a parked buggy must reseat the wheels.
@@ -6146,6 +6168,7 @@ void RacerGame::loop() {
   PROF_LAP(ProfUpdate);
   PROF_LAP(ProfPhysics);
   updateCamera(dt);
+  }
 
 #ifdef RACER_EE_LINES
   Tyra::PlanesClipAlgorithm::clipMargin =
@@ -6178,7 +6201,10 @@ void RacerGame::loop() {
   PROF_LAP(ProfUpdate);
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
 #ifndef RACER_NO_SKY
-  Sky::drawSky(&engine->renderer.core, camPos, camLook);  // V3 sky (PATH3, before the ground)
+  {
+    PROF_SCOPE("sky");
+    Sky::drawSky(&engine->renderer.core, camPos, camLook);  // V3 sky (PATH3, before the ground)
+  }
 #endif
 #ifdef RACER_PROFILE
   gProf.noteBeginFrame(eeCycles() - beginMark);
@@ -6225,6 +6251,7 @@ void RacerGame::loop() {
     // is not swapped around this draw.
     const Vec4& f = inCrane ? crane.origin : inGrader ? grader.origin : inSkid ? skid.origin : inAdt ? adt.joint : (inDozer ? dozer.origin : (inExcav ? excav.origin : (inLoader ? loader.joint : (inCar ? carPos : playerPos))));
     TCOST(3);
+    PROF_SCOPE("terrain");
     ground.setEye(camPos, camLook);
 #ifdef RACER_LOADER_TEST
     // Test views away from the machine: fine ground around what they look at.
@@ -6307,41 +6334,50 @@ void RacerGame::loop() {
 #endif
   TCOST(9);
   PROF_LAP(ProfCubes);
-  drawCar();
-  TCOST(10);
-  drawLoader();
-  drawExcavator();
-  drawDozer();
-  drawSkid();
-  drawChallenge();
-  drawGrader();
-  drawCrane();
-  drawAdt();
+  {
+    PROF_SCOPE("vehicles");
+    drawCar();
+    TCOST(10);
+    drawLoader();
+    drawExcavator();
+    drawDozer();
+    drawSkid();
+    drawChallenge();
+    drawGrader();
+    drawCrane();
+    drawAdt();
+  }
   TCOST(11);
   PROF_LAP(ProfCar);
   drawPlayer();
   PROF_LAP(ProfPlayer);
+  {
+    PROF_SCOPE("hud");
 #ifdef RACER_TEST_STILLS
-  noteStills();
-  if (!stillHideHud) {
+    noteStills();
+    if (!stillHideHud) {
 #endif
-  drawHelp(dt);
-  if (fullMapOpen) drawFullMap();
-  else {
-    drawMinimap();
-    BuggyHud::draw();
-  }
-  drawRaceHud();
+    drawHelp(dt);
+    if (fullMapOpen) drawFullMap();
+    else {
+      drawMinimap();
+      BuggyHud::draw();
+    }
+    drawRaceHud();
 #ifdef RACER_TEST_STILLS
-  }
+    }
 #endif
+  }
   PROF_LAP(ProfHelp);
   TCOST(7);
 #ifndef RACER_EXCAV_WIRE
   // M16: solid machines (built during the draws above) go to VU1 after the
   // ground chain and before the line batch, over StaPip's own programs.
-  Landmarks::draw(camPos, camLook);
-  Solid::drawAll(&stapip);
+  {
+    PROF_SCOPE("solids");
+    Landmarks::draw(camPos, camLook);
+    Solid::drawAll(&stapip);
+  }
 #endif
 #ifdef RACER_V2_TEXDEMO
   TerrainTex::drawDemo(&stapip, camPos, camLook);
@@ -6354,10 +6390,14 @@ void RacerGame::loop() {
   // is left, not the ground rebuild. kLineDepthBias is unchanged.
   tyra_prof_wait_vif1();
 #endif
+  RACER_PROF_OVERLAY();
 #ifdef RACER_EE_LINES
   engine->renderer.renderer3D.utility.flushLines();
 #else
-  Lines::flush();
+  {
+    PROF_SCOPE("flush");
+    Lines::flush();
+  }
 #endif
   TCOST(8);
   PROF_LAP(ProfFlush);
@@ -6380,6 +6420,7 @@ void RacerGame::loop() {
 #ifdef RACER_PROFILE
   unsigned int endMark = eeCycles();
 #endif
+  RACER_PROF_END();
   engine->renderer.endFrame();
 #ifdef RACER_PROFILE
   gProf.noteEndFrame(eeCycles() - endMark);
