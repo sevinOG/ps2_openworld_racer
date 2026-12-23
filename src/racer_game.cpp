@@ -17,6 +17,7 @@
 #include "racer_slope.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
+#include "racer_tracks.hpp"
 #include "racer_audio.hpp"
 #ifdef RACER_BENCH
 #include "racer_bench.hpp"
@@ -311,6 +312,7 @@ void RacerGame::init() {
   if (!MemCard::available() && MemCard::unformatted()) MemCard::formatCard();
 #endif
   Terrain::init();
+  Tracks::init();
   Audio::init();  // burn/A1: silent if audio init fails
   ground.init();
   ground.bindCore(&engine->renderer.core);
@@ -5269,6 +5271,9 @@ void RacerGame::loop() {
   }
   Terrain::gSimRelax = true;
   if (simSteps == 0) serviceTerrain();
+#if RACER_BUGGY_TRACKS
+  Tracks::tick(dt, carPos.x, carPos.z, carYaw, carSpeed, carSlideFwd, carSlideLat, yawRate, inCar);
+#endif
   challengeUpdate(dt);
   Audio::update(*this, dt);  // burn/A1
   PROF_LAP(ProfUpdate);
@@ -5353,6 +5358,13 @@ void RacerGame::loop() {
     }
 #else
     ground.draw(&stapip, f.x, f.z);
+#endif
+#if RACER_BUGGY_TRACKS
+    // Ground VU1 programs just ran; reload StaPip and lay the snow marks
+    // before the machines so shadows and bodies sit on top of the tracks.
+    tyra_prof_wait_vif1();
+    stapip.core.reinitVU1Programs();
+    Tracks::draw(&stapip, camPos);
 #endif
     TCOST(4);
 #ifdef RACER_LOADER_TEST
