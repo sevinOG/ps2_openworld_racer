@@ -981,6 +981,7 @@ void RacerGame::tryEnterExit() {
     yawRate = 0.0F;
     camYaw = carYaw;
     camPitch = 0.42F;
+    carCam.primed = 0;
     fpYaw = 0.0F;
     fpPitch = 0.0F;
     lookHeld = false;
@@ -1292,6 +1293,7 @@ void RacerGame::updateInCar(float dt) {
     float belly = carPos.y - 0.18F;
     float mid = Terrain::heightAt(carPos.x, carPos.z);
     if (belly < mid) carPos.y += mid - belly;
+    resolveBuggySolids(dt);
 #ifdef RACER_TEST_HILL
     {
       const float kSag = 0.06F;
@@ -1306,6 +1308,102 @@ void RacerGame::updateInCar(float dt) {
     }
 #endif
   }
+}
+
+void RacerGame::syncBuggySolids() {
+  BuggyHit::reset();
+  // Wax bench: 4x4 table, solid at standing height.
+  BuggyHit::addBox(benchPos.x, benchPos.y + 0.48F, benchPos.z, 0.0F, kBenchHalf,
+                   0.48F, kBenchHalf, BuggyHit::TagBench, 0.12F);
+  // Depot shed: side walls, closed back, four posts. Front stays open.
+  const float hx = kBayHalfX + 0.4F, hz = kBayHalfZ + 0.4F;
+  BuggyHit::addBox(bayPos.x - hx, bayPos.y + 1.6F, bayPos.z, 0.0F, 0.18F, 1.6F,
+                   hz, BuggyHit::TagDepot, 0.18F);
+  BuggyHit::addBox(bayPos.x + hx, bayPos.y + 1.6F, bayPos.z, 0.0F, 0.18F, 1.6F,
+                   hz, BuggyHit::TagDepot, 0.18F);
+  BuggyHit::addBox(bayPos.x, bayPos.y + 1.6F, bayPos.z + hz, 0.0F, hx, 1.6F,
+                   0.18F, BuggyHit::TagDepot, 0.18F);
+  BuggyHit::addCapsule(bayPos.x - hx, bayPos.y + 1.6F, bayPos.z - hz, 0.16F,
+                       1.6F, BuggyHit::TagDepot, 0.16F);
+  BuggyHit::addCapsule(bayPos.x + hx, bayPos.y + 1.6F, bayPos.z - hz, 0.16F,
+                       1.6F, BuggyHit::TagDepot, 0.16F);
+  BuggyHit::addCapsule(bayPos.x - hx, bayPos.y + 1.6F, bayPos.z + hz, 0.16F,
+                       1.6F, BuggyHit::TagDepot, 0.16F);
+  BuggyHit::addCapsule(bayPos.x + hx, bayPos.y + 1.6F, bayPos.z + hz, 0.16F,
+                       1.6F, BuggyHit::TagDepot, 0.16F);
+  for (int i = 0; i < kCubeCount; i++) {
+    const Cube& c = cubes[i];
+    BuggyHit::addBox(c.pos.x, c.pos.y + c.size, c.pos.z, 0.0F, c.size, c.size,
+                     c.size, BuggyHit::TagCrate, 0.22F);
+  }
+  if (!inLoader) {
+    BuggyHit::addBox(loader.joint.x, loader.joint.y + 1.1F, loader.joint.z,
+                     loader.yawR, 1.25F, 1.25F, 2.55F, BuggyHit::TagMachine,
+                     0.16F);
+  }
+  if (!inExcav) {
+    BuggyHit::addBox(excav.origin.x, excav.origin.y + 1.3F, excav.origin.z,
+                     excav.yaw, 1.55F, 1.40F, 2.35F, BuggyHit::TagMachine,
+                     0.16F);
+  }
+  if (!inDozer) {
+    BuggyHit::addBox(dozer.origin.x, dozer.origin.y + 1.2F, dozer.origin.z,
+                     dozer.yaw, 1.85F, 1.30F, 2.85F, BuggyHit::TagMachine,
+                     0.16F);
+  }
+  if (!inSkid) {
+    BuggyHit::addBox(skid.origin.x, skid.origin.y + 1.0F, skid.origin.z,
+                     skid.yaw, 1.10F, 1.15F, 1.65F, BuggyHit::TagMachine, 0.16F);
+  }
+  if (!inGrader) {
+    BuggyHit::addBox(grader.origin.x, grader.origin.y + 1.4F, grader.origin.z,
+                     grader.yaw, 1.50F, 1.50F, 4.05F, BuggyHit::TagMachine,
+                     0.16F);
+  }
+  if (!inCrane) {
+    BuggyHit::addBox(crane.origin.x, crane.origin.y + 1.5F, crane.origin.z,
+                     crane.yaw, 1.40F, 1.60F, 3.20F, BuggyHit::TagMachine,
+                     0.16F);
+  }
+  if (!inAdt) {
+    BuggyHit::addBox(adt.joint.x, adt.joint.y + 1.2F, adt.joint.z, adt.yawC,
+                     1.30F, 1.30F, 3.05F, BuggyHit::TagMachine, 0.16F);
+  }
+  BuggyHit::rebuild();
+}
+
+void RacerGame::resolveBuggySolids(float dt) {
+  syncBuggySolids();
+  BuggyHit::Body body;
+  float cs = sinf(carYaw);
+  float cc = cosf(carYaw);
+  body.x = carPos.x;
+  body.y = carPos.y + 0.35F;
+  body.z = carPos.z;
+  body.vx = cs * (carSpeed + carSlideFwd) + cc * carSlideLat;
+  body.vy = carVelY;
+  body.vz = cc * (carSpeed + carSlideFwd) - cs * carSlideLat;
+  body.yaw = carYaw;
+  body.yawRate = yawRate;
+  body.halfLen = 2.15F;
+  body.radius = 1.18F;
+  body.halfH = 0.55F;
+  int hits = BuggyHit::resolve(&body, dt);
+  if (hits <= 0) return;
+  carPos.x = body.x;
+  carPos.z = body.z;
+  clampToWorld(&carPos);
+  carYaw = body.yaw;
+  yawRate = body.yawRate;
+  cs = sinf(carYaw);
+  cc = cosf(carYaw);
+  float along = body.vx * cs + body.vz * cc;
+  float lat = body.vx * cc - body.vz * cs;
+  carSpeed = along;
+  carSlideFwd = 0.0F;
+  carSlideLat = lat;
+  if (carSpeed > 24.0F) carSpeed = 24.0F;
+  if (carSpeed < -8.0F) carSpeed = -8.0F;
 }
 
 // M14: seated chase cameras sit 14-15 units behind the machine. Backed into a
@@ -1426,18 +1524,42 @@ void RacerGame::updateCamera(float dt) {
     }
   }
 
-  Vec4 target = inCar ? carPos : playerPos;
-  // In the car carPos is at hub height, so the chase camera looks at the
-  // cab and rides lower and closer for the long, low ute (the tailgate stays
-  // beyond the ~10 unit line clip distance).
-  float dist = inCar ? 13.5F : 16.0F;
-  float lookY = inCar ? 0.6F : 1.2F;
+  if (inCar) {
+    BuggyCam::Target t;
+    float cs = Math::sin(carYaw);
+    float cc = Math::cos(carYaw);
+    t.x = carPos.x;
+    t.y = carPos.y;
+    t.z = carPos.z;
+    t.vx = cs * (carSpeed + carSlideFwd) + cc * carSlideLat;
+    t.vy = carVelY;
+    t.vz = cc * (carSpeed + carSlideFwd) - cs * carSlideLat;
+    t.yaw = carYaw;
+    t.pitch = carPitch;
+    t.lookYaw = camYaw;
+    t.lookPitch = camPitch;
+    float ride = kWheelRadius + kStrut - kDesignSag;
+    float ground = Terrain::heightAt(carPos.x, carPos.z);
+    t.airborne = (carPos.y > ground + ride + 0.40F || fabsf(carVelY) > 1.6F)
+                     ? 1
+                     : 0;
+    if (!carCam.primed) BuggyCam::reset(&carCam, &t);
+    BuggyCam::update(&carCam, &t, dt);
+    camPos = Vec4(carCam.x, carCam.y, carCam.z);
+    camLook = Vec4(carCam.lx, carCam.ly, carCam.lz);
+    return;
+  }
+
+  Vec4 target = playerPos;
+  // On foot the chase camera stays higher and farther than the ute's.
+  float dist = 16.0F;
+  float lookY = 1.2F;
   float cp = Math::cos(camPitch);
   float sp = Math::sin(camPitch);
   float cy = Math::cos(camYaw);
   float sy = Math::sin(camYaw);
 
-  float height = target.y + (inCar ? 2.2F : 4.5F) + sp * dist * 0.35F;
+  float height = target.y + 4.5F + sp * dist * 0.35F;
   if (height < target.y + 1.6F) height = target.y + 1.6F;
 
   Vec4 desired(target.x - sy * cp * dist, height,
