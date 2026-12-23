@@ -4,6 +4,7 @@
 
 #include "racer_terrain.hpp"
 #include "racer_particles.hpp"
+#include "gfx/racer_sky.hpp"
 
 namespace Racer {
 namespace Solid {
@@ -529,6 +530,9 @@ void shadow(const Frame& F, float hf, float hr) {
   for (int i = 0; i < G; i++) {
     for (int j = 0; j < G; j++) {
       V3 q = F.p(ab[i] * hf, 0.0F, ab[j] * hr);
+      // Sit the blob opposite the sun so the contact reads with the lighting.
+      q.x -= Sky::kSunX * 0.16F;
+      q.z -= Sky::kSunZ * 0.16F;
       q.y = Terrain::heightAt(q.x, q.z);
       p[i][j] = q;
     }
@@ -573,14 +577,15 @@ void shadow(const Frame& F, float hf, float hr) {
       float al = 0.0F;
       if (rr < 1.0F) {
         float t = 1.0F - rr;
-        al = 94.0F * t * (0.65F + 0.35F * t);  // crisp grounded core, soft penumbra
+        t = t * t * (3.0F - 2.0F * t);  // soft penumbra, crisp grounded core
+        al = 92.0F * t;
         if (!shadowGenOnly(q.x, q.z)) {
           float cut = Terrain::generator(q.x, q.z) - ground;
           if (cut > 0.15F) al += 16.0F * (cut > 1.0F ? 1.0F : cut);
         }
       }
-      if (G == 5 && i == 2 && j == 2 && al < 56.0F) al = 56.0F;
-      c[i][j] = Color(16.0F, 22.0F, 44.0F, al);
+      if (G == 5 && i == 2 && j == 2 && al < 54.0F) al = 54.0F;
+      c[i][j] = Color(12.0F, 18.0F, 38.0F, al);
     }
   }
   for (int i = 0; i + 1 < G; i++) {
