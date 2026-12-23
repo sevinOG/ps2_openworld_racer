@@ -120,31 +120,33 @@ void updateAndDraw(Tyra::StaticPipeline* stapip) {
 
   gN = 0;
   const Tyra::Color col(236.0F, 242.0F, 252.0F, 72.0F);
+  // Fall + wind and the camera-facing streak axis are the same for every
+  // flake this frame; only the per-flake size scales them.
+  float vx = wx, vy = -kFall, vz = wz;
+  float vl = sqrtf(vx * vx + vy * vy + vz * vz);
+  vx /= vl;
+  vy /= vl;
+  vz /= vl;
+  float ax = uy * vz - uz * vy;
+  float ay = uz * vx - ux * vz;
+  float az = ux * vy - uy * vx;
+  float sl = sqrtf(ax * ax + ay * ay + az * az);
+  if (sl < 1e-4F) {
+    ax = rx;
+    ay = 0.0F;
+    az = rz;
+    sl = 1.0F;
+  }
+  ax /= sl;
+  ay /= sl;
+  az /= sl;
   for (int i = 0; i < kFlakes; i++) {
     Flake& f = gF[i];
     f.x += wx * kDt;
     f.y -= kFall * kDt;
     f.z += wz * kDt;
     wrap(f, eye);
-    // Short streak along fall + wind, camera-facing.
-    float vx = wx, vy = -kFall, vz = wz;
-    float vl = sqrtf(vx * vx + vy * vy + vz * vz);
-    vx /= vl;
-    vy /= vl;
-    vz /= vl;
-    float sx = uy * vz - uz * vy;
-    float sy = uz * vx - ux * vz;
-    float sz = ux * vy - uy * vx;
-    float sl = sqrtf(sx * sx + sy * sy + sz * sz);
-    if (sl < 1e-4F) {
-      sx = rx;
-      sy = 0.0F;
-      sz = rz;
-      sl = 1.0F;
-    }
-    sx = sx / sl * f.size;
-    sy = sy / sl * f.size;
-    sz = sz / sl * f.size;
+    float sx = ax * f.size, sy = ay * f.size, sz = az * f.size;
     float lx = vx * f.size * 2.4F, ly = vy * f.size * 2.4F, lz = vz * f.size * 2.4F;
     Tyra::Vec4 a(f.x - sx - lx, f.y - sy - ly, f.z - sz - lz, 1.0F);
     Tyra::Vec4 b(f.x + sx - lx, f.y + sy - ly, f.z + sz - lz, 1.0F);

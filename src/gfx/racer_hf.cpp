@@ -343,12 +343,7 @@ Tyra::Color* fogMesh(Chain* ch, Mesh& m, Tyra::Color* src) {
     ch->fogCap = n;
   }
   Tyra::Color* out = ch->fog;
-  Tyra::Vec4 eye, look;
-  const bool haveCam = Sky::cameraState(eye, look);
-  for (unsigned k = 0; k < n; k++) {
-    out[k] = src[k];
-    if (haveCam) Sky::fogTerrain(out[k], m.verts[k].x, m.verts[k].y, m.verts[k].z);
-  }
+  Sky::fogTerrainMesh(out, src, m.verts, n);
   Gfx::syncRange(out, n * sizeof(Tyra::Color));
   return out;
 }

@@ -8,6 +8,7 @@
 #include "gfx/racer_hf.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
+#include "gfx/racer_sky.hpp"
 
 namespace Racer {
 
@@ -124,9 +125,7 @@ inline float smooth01(float e0, float e1, float x) {
   float t = sat01((x - e0) / (e1 - e0));
   return t * t * (3.0F - 2.0F * t);
 }
-// Solid::init sun: normalize(-0.45, 0.80, 0.40). Shared so terrain and
-// machines agree on which faces are lit.
-constexpr float kSunX = -0.4494386F, kSunY = 0.7990019F, kSunZ = 0.3995010F;
+// Same lighting sun as Sky::kSun* and the sky dome disc.
 constexpr float kRockR = 118.0F, kRockG = 116.0F, kRockB = 128.0F;
 
 // Default-on terrain look (not RACER_V3_SHADE / RACER_V2_DIGTINT):
@@ -141,11 +140,11 @@ Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, 
   nx *= inv;
   ny *= inv;
   nz *= inv;
-  float ndl = nx * kSunX + ny * kSunY + nz * kSunZ;
-  float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
+  float ndl = nx * Sky::kSunX + ny * Sky::kSunY + nz * Sky::kSunZ;
   if (snowy) {
     // Untouched snow sheds on steep faces; cut / packed snow still shows
     // some rock on banks so dug slopes do not stay a flat lavender.
+    float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
     float t = natural ? smooth01(0.62F, 1.18F, steep) : 0.62F * smooth01(0.88F, 1.42F, steep);
     if (t > 0.0F) {
       r += (kRockR - r) * t;

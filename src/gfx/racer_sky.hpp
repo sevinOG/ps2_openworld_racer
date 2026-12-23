@@ -42,6 +42,11 @@ void wind(float& x, float& z);
 // terrain vertex colour after lighting (pass the vertex position and the
 // camera position given to the ground). Cheap: one sqrt per vertex.
 void fogTerrain(Tyra::Color& c, float x, float y, float z);
+// Fog a whole mesh into `out`. Uses the mesh AABB against the fog range so
+// a near patch inside kFogStart is a copy, and a far tile past kFogEnd is
+// a haze fill, with the per-vertex sqrt only in the band between.
+void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                    unsigned n);
 
 // 0 = no fog .. 1 = full haze, for a distance in world units.
 float fogAmount(float dist);

@@ -17,9 +17,11 @@ namespace Sky {
 const float kFogStart = 46.0F;
 const float kFogEnd = 104.0F;
 
-const float kSunX = -0.459F;
-const float kSunY = 0.816F;
-const float kSunZ = 0.408F;
+// normalize(-0.45, 0.80, 0.40). Terrain lighting, machine lighting, and the
+// sky sun disc all read these three values.
+const float kSunX = -0.4494386F;
+const float kSunY = 0.7990019F;
+const float kSunZ = 0.3995010F;
 
 namespace {
 
@@ -318,11 +320,72 @@ float gSkyTime = 0.0F;
 void fogTerrain(Tyra::Color& c, float x, float y, float z) {
   if (!gEyeSet) return;
   float dx = x - gEye.x, dy = y - gEye.y, dz = z - gEye.z;
-  float f = fogAmount(sqrtf(dx * dx + dy * dy + dz * dz));
-  if (f <= 0.0F) return;
+  float d2 = dx * dx + dy * dy + dz * dz;
+  const float start2 = kFogStart * kFogStart;
+  const float end2 = kFogEnd * kFogEnd;
+  if (d2 <= start2) return;
+  float f;
+  if (d2 >= end2) {
+    f = 1.0F;
+  } else {
+    f = fogAmount(sqrtf(d2));
+    if (f <= 0.0F) return;
+  }
   c.r += (kHaze.r - c.r) * f;
   c.g += (kHaze.g - c.g) * f;
   c.b += (kHaze.b - c.b) * f;
+}
+
+void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                    unsigned n) {
+  if (!out || !src || !verts || n == 0) return;
+  if (!gEyeSet) {
+    for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    return;
+  }
+  float minX = verts[0].x, maxX = minX;
+  float minY = verts[0].y, maxY = minY;
+  float minZ = verts[0].z, maxZ = minZ;
+  for (unsigned k = 1; k < n; k++) {
+    float x = verts[k].x, y = verts[k].y, z = verts[k].z;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  float cx = gEye.x < minX ? minX : (gEye.x > maxX ? maxX : gEye.x);
+  float cy = gEye.y < minY ? minY : (gEye.y > maxY ? maxY : gEye.y);
+  float cz = gEye.z < minZ ? minZ : (gEye.z > maxZ ? maxZ : gEye.z);
+  float ndx = gEye.x - cx, ndy = gEye.y - cy, ndz = gEye.z - cz;
+  float minD2 = ndx * ndx + ndy * ndy + ndz * ndz;
+  float fx = fabsf(gEye.x - minX), fx2 = fabsf(gEye.x - maxX);
+  float fy = fabsf(gEye.y - minY), fy2 = fabsf(gEye.y - maxY);
+  float fz = fabsf(gEye.z - minZ), fz2 = fabsf(gEye.z - maxZ);
+  float dx = fx > fx2 ? fx : fx2;
+  float dy = fy > fy2 ? fy : fy2;
+  float dz = fz > fz2 ? fz : fz2;
+  float maxD2 = dx * dx + dy * dy + dz * dz;
+  const float start2 = kFogStart * kFogStart;
+  const float end2 = kFogEnd * kFogEnd;
+  if (maxD2 <= start2) {
+    for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    return;
+  }
+  if (minD2 >= end2) {
+    for (unsigned k = 0; k < n; k++) {
+      out[k] = src[k];
+      out[k].r = kHaze.r;
+      out[k].g = kHaze.g;
+      out[k].b = kHaze.b;
+    }
+    return;
+  }
+  for (unsigned k = 0; k < n; k++) {
+    out[k] = src[k];
+    fogTerrain(out[k], verts[k].x, verts[k].y, verts[k].z);
+  }
 }
 
 void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Vec4& look) {
@@ -371,7 +434,7 @@ void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Ve
   // sun
   {
     float sx, sy;
-    if (pr.dir(-0.459F, 0.816F, 0.408F, sx, sy)) sunGlow(sx, sy);
+    if (pr.dir(kSunX, kSunY, kSunZ, sx, sy)) sunGlow(sx, sy);
   }
 
   // clouds: fixed world azimuth / elevation, so they pan with the camera

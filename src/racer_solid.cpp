@@ -369,9 +369,7 @@ void sprayTri(const V3& p0, const V3& p1, const V3& p2, float u0, float v0, floa
 void init() {
   if (gInit) return;
   gModel = Tyra::M4x4::Identity;
-  float sx = -0.45F, sy = 0.80F, sz = 0.40F;
-  float sl = 1.0F / sqrtf(sx * sx + sy * sy + sz * sz);
-  gSun = Vec4(sx * sl, sy * sl, sz * sl);
+  gSun = Vec4(Sky::kSunX, Sky::kSunY, Sky::kSunZ);
   gTex[0] = makeTex(kTreadIdx, kTreadClut);
   gTex[1] = makeTex(kPaintIdx, kPaintClut);
   for (int i = 0; i < kBatches; i++) {
