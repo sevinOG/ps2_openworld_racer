@@ -48,6 +48,7 @@ class Grader {
   static constexpr int kSwapNone = 0;
 
   void place(float x, float z, float yaw);
+  void warp(float x, float z, float yaw);
   void update(float dt, const GraderInput& in);
 
   Tyra::Vec4 trackPoint(float fwd, float up, float right) const;  // metres, frame

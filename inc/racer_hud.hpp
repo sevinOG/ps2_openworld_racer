@@ -33,5 +33,16 @@ extern const int kPlaceCount;
 void drawMinimap(float px, float pz, float heading, const Blip* blips, int n,
                  float screenW, float screenH);
 
+// North-up full map. World square comes from World::kHalfMetres.
+// trail is the pole loop in travel order. pick is the highlighted
+// fast-travel row (0 yard, 1 village, 2 bridge, 3 lake).
+void drawFullMap(float px, float pz, float heading, const Blip* blips, int n,
+                 const float* trailX, const float* trailZ, int trailN, int pick,
+                 float screenW, float screenH);
+
+// World xz to the full-map pixel used by drawFullMap.
+void fullMapToScreen(float wx, float wz, float screenW, float screenH, float* sx,
+                     float* sy);
+
 }  // namespace Hud
 }  // namespace Racer

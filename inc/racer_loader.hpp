@@ -43,6 +43,7 @@ class WheelLoader {
   static const float kProfile[kProfileN][2];  // lip, heel, back low, back top, spill guard
 
   void place(float x, float z, float yaw, float tireRadius);
+  void warp(float x, float z, float yaw);
   void update(float dt, const LoaderInput& in);
 
   // Bucket geometry helpers (world space, valid after update/place).
