@@ -40,7 +40,9 @@ struct Contact {
   float speed;  // closing speed, positive into the solid
 };
 
-static const int kMaxColliders = 160;
+// 256 leaves room for yard solids plus landmark cabins, poles and rails
+// if the tables grow with a 4 km map.
+static const int kMaxColliders = 256;
 static const int kMaxContacts = 8;
 
 void reset();

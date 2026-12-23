@@ -1373,6 +1373,9 @@ void RacerGame::syncBuggySolids() {
     BuggyHit::addBox(adt.joint.x, adt.joint.y + 1.2F, adt.joint.z, adt.yawC,
                      1.30F, 1.30F, 3.05F, BuggyHit::TagMachine, 0.16F);
   }
+  // Cabins, trail poles and bridge rails. Ramps and the lake stay surfaces.
+  // Master has no tree or rock props to register.
+  Landmarks::addSolids();
   BuggyHit::rebuild();
 }
 

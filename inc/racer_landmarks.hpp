@@ -21,5 +21,10 @@ void block(float* x, float* z, float r);
 // and before Solid::drawAll. No heap traffic.
 void draw(const Tyra::Vec4& cam);
 
+// Register cabin boxes, trail-pole capsules and bridge side rails with
+// BuggyHit. Ramps and the lake stay drivable surfaces. Call after
+// BuggyHit::reset() and before BuggyHit::rebuild().
+void addSolids();
+
 }  // namespace Landmarks
 }  // namespace Racer
