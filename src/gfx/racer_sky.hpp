@@ -38,8 +38,12 @@ float skyTime();
 // Hook for the terrain (V1 / V2), EE side. Fades a lit terrain vertex colour
 // toward the haze colour by its distance from the camera. Call it on every
 // terrain vertex colour after lighting (pass the vertex position and the
-// camera position given to the ground). Cheap: one sqrt per vertex.
+// camera position given to the ground). Near and far vertices skip the sqrt.
 void fogTerrain(Tyra::Color& c, float x, float y, float z);
+// Fog a whole mesh into out[0..n). Near meshes copy, far meshes fill haze,
+// and only the band between kFogStart and kFogEnd pays a per-vertex sqrt.
+void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                    unsigned n);
 
 // 0 = no fog .. 1 = full haze, for a distance in world units.
 float fogAmount(float dist);

@@ -99,11 +99,52 @@ constexpr float kPoleCull = 200.0F;
 constexpr float kPoleFar = 120.0F;
 
 inline float terrainY(float x, float z) { return Terrain::heightAt(x, z); }
-inline float genY(float x, float z) { return Terrain::generator(x, z); }
+inline float genY(float x, float z) { return Terrain::generatorCached(x, z); }
+
+struct Axes {
+  float yaw, s, c;
+  bool ready;
+};
+Axes gAxes[16];
+int gAxesN = 0;
 
 inline void axes(float yaw, float* s, float* c) {
+  for (int i = 0; i < gAxesN; i++) {
+    if (gAxes[i].ready && gAxes[i].yaw == yaw) {
+      *s = gAxes[i].s;
+      *c = gAxes[i].c;
+      return;
+    }
+  }
   *s = sinf(yaw);
   *c = cosf(yaw);
+  if (gAxesN < 16) {
+    gAxes[gAxesN].yaw = yaw;
+    gAxes[gAxesN].s = *s;
+    gAxes[gAxesN].c = *c;
+    gAxes[gAxesN].ready = true;
+    gAxesN++;
+  }
+}
+
+// Unit circle samples for the lake disc (n = 10) and the ice-height rim (8).
+float gLakeC10[11], gLakeS10[11];
+float gLakeC8[8], gLakeS8[8];
+bool gLakeTrig = false;
+
+void ensureLakeTrig() {
+  if (gLakeTrig) return;
+  for (int i = 0; i <= 10; i++) {
+    float a = (static_cast<float>(i) / 10.0F) * 6.2831853F;
+    gLakeC10[i] = cosf(a);
+    gLakeS10[i] = sinf(a);
+  }
+  for (int i = 0; i < 8; i++) {
+    float a = static_cast<float>(i) * 0.78539816F;
+    gLakeC8[i] = cosf(a);
+    gLakeS8[i] = sinf(a);
+  }
+  gLakeTrig = true;
 }
 
 // Local along (+forward) and lateral for a yawed landmark.
@@ -130,6 +171,19 @@ inline bool nearCam(const Vec4& cam, float x, float z, float r) {
   return dx * dx + dz * dz <= r * r;
 }
 
+inline bool inFront(const Vec4& cam, const Vec4& look, float x, float z, float r) {
+  float lx = look.x - cam.x;
+  float lz = look.z - cam.z;
+  float dx = x - cam.x;
+  float dz = z - cam.z;
+  float fl2 = lx * lx + lz * lz;
+  if (fl2 < 1.0e-6F) return true;
+  float along = dx * lx + dz * lz;
+  // Keep anything whose disc still crosses the camera plane.
+  if (along >= 0.0F) return true;
+  return along * along <= r * r * fl2;
+}
+
 float rampBaseY(const Ramp& r) { return genY(r.x, r.z); }
 
 float bridgeDeckY(const Bridge& b) {
@@ -143,10 +197,10 @@ float bridgeDeckY(const Bridge& b) {
 }
 
 float lakeIceY(const Lake& L) {
+  ensureLakeTrig();
   float rim = 1.0e9F;
   for (int i = 0; i < 8; i++) {
-    float a = static_cast<float>(i) * 0.78539816F;
-    float h = genY(L.x + L.radius * cosf(a), L.z + L.radius * sinf(a));
+    float h = genY(L.x + L.radius * gLakeC8[i], L.z + L.radius * gLakeS8[i]);
     if (h < rim) rim = h;
   }
   float floor = genY(L.x, L.z);
@@ -328,25 +382,24 @@ void drawCabin(const Cabin& c) {
 void drawLake(const Lake& L) {
   Color ice(168.0F, 206.0F, 222.0F);
   Color rim(196.0F, 220.0F, 230.0F);
+  ensureLakeTrig();
   float y = lakeIceY(L) + 0.03F;
   const int n = 10;
   V3 mid(L.x, y, L.z);
-  V3 prev(L.x + L.radius, y, L.z);
+  V3 prev(L.x + L.radius * gLakeC10[0], y, L.z + L.radius * gLakeS10[0]);
   for (int i = 1; i <= n; i++) {
-    float a = (static_cast<float>(i) / static_cast<float>(n)) * 6.2831853F;
-    V3 cur(L.x + L.radius * cosf(a), y, L.z + L.radius * sinf(a));
+    V3 cur(L.x + L.radius * gLakeC10[i], y, L.z + L.radius * gLakeS10[i]);
     Solid::tri(Solid::Body, mid, prev, cur, ice);
     prev = cur;
   }
   // A slightly larger pale ring so the shore reads against snow.
   float r0 = L.radius;
   float r1 = L.radius + 1.6F;
-  prev = V3(L.x + r0, y - 0.01F, L.z);
-  V3 prevO(L.x + r1, y - 0.02F, L.z);
+  prev = V3(L.x + r0 * gLakeC10[0], y - 0.01F, L.z + r0 * gLakeS10[0]);
+  V3 prevO(L.x + r1 * gLakeC10[0], y - 0.02F, L.z + r1 * gLakeS10[0]);
   for (int i = 1; i <= n; i++) {
-    float a = (static_cast<float>(i) / static_cast<float>(n)) * 6.2831853F;
-    V3 cur(L.x + r0 * cosf(a), y - 0.01F, L.z + r0 * sinf(a));
-    V3 curO(L.x + r1 * cosf(a), y - 0.02F, L.z + r1 * sinf(a));
+    V3 cur(L.x + r0 * gLakeC10[i], y - 0.01F, L.z + r0 * gLakeS10[i]);
+    V3 curO(L.x + r1 * gLakeC10[i], y - 0.02F, L.z + r1 * gLakeS10[i]);
     emitQuad(prev, cur, curO, prevO, rim);
     prev = cur;
     prevO = curO;
@@ -413,21 +466,30 @@ void block(float* x, float* z, float r) {
   }
 }
 
-void draw(const Vec4& cam) {
+void draw(const Vec4& cam, const Vec4& look) {
   for (int i = 0; i < kLakeN; i++) {
-    if (nearCam(cam, kLakes[i].x, kLakes[i].z, kLakeCull)) drawLake(kLakes[i]);
+    if (nearCam(cam, kLakes[i].x, kLakes[i].z, kLakeCull) &&
+        inFront(cam, look, kLakes[i].x, kLakes[i].z, kLakes[i].radius + 2.0F))
+      drawLake(kLakes[i]);
   }
   for (int i = 0; i < kRampN; i++) {
-    if (nearCam(cam, kRamps[i].x, kRamps[i].z, kRampCull)) drawRamp(kRamps[i]);
+    if (nearCam(cam, kRamps[i].x, kRamps[i].z, kRampCull) &&
+        inFront(cam, look, kRamps[i].x, kRamps[i].z, kRamps[i].length))
+      drawRamp(kRamps[i]);
   }
   for (int i = 0; i < kBridgeN; i++) {
-    if (nearCam(cam, kBridges[i].x, kBridges[i].z, kBridgeCull)) drawBridge(kBridges[i]);
+    if (nearCam(cam, kBridges[i].x, kBridges[i].z, kBridgeCull) &&
+        inFront(cam, look, kBridges[i].x, kBridges[i].z, kBridges[i].length))
+      drawBridge(kBridges[i]);
   }
   for (int i = 0; i < kCabinN; i++) {
-    if (nearCam(cam, kCabins[i].x, kCabins[i].z, kCabinCull)) drawCabin(kCabins[i]);
+    if (nearCam(cam, kCabins[i].x, kCabins[i].z, kCabinCull) &&
+        inFront(cam, look, kCabins[i].x, kCabins[i].z, kCabins[i].w + kCabins[i].d))
+      drawCabin(kCabins[i]);
   }
   for (int i = 0; i < kPoleN; i++) {
     if (!nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleCull)) continue;
+    if (!inFront(cam, look, kPoles[i].x, kPoles[i].z, 2.0F)) continue;
     bool far = !nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleFar);
     drawPole(kPoles[i], far);
   }

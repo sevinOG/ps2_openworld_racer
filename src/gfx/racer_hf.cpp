@@ -83,6 +83,9 @@ struct Chain {
   // Distance-fog copy. REF DMA reads this every frame after the EE fade.
   Tyra::Color* fog;
   unsigned fogCap;
+  float fogEyeX, fogEyeY, fogEyeZ;
+  unsigned fogCount;
+  bool fogValid;
 };
 
 unsigned progWords(u32* start, u32* end) {
@@ -335,21 +338,30 @@ void fillChain(packet2_t* packet, Mesh& m, Tyra::Color* cols) {
 
 Chain* asChain(void* slot) { return static_cast<Chain*>(slot); }
 
-Tyra::Color* fogMesh(Chain* ch, Mesh& m, Tyra::Color* src) {
+Tyra::Color* fogMesh(Chain* ch, Mesh& m, Tyra::Color* src, bool meshDirty) {
   unsigned n = m.count;
+  bool grew = false;
   if (!ch->fog || ch->fogCap < n) {
     delete[] ch->fog;
     ch->fog = new Tyra::Color[n];
     ch->fogCap = n;
+    grew = true;
   }
   Tyra::Color* out = ch->fog;
   Tyra::Vec4 eye, look;
   const bool haveCam = Sky::cameraState(eye, look);
-  for (unsigned k = 0; k < n; k++) {
-    out[k] = src[k];
-    if (haveCam) Sky::fogTerrain(out[k], m.verts[k].x, m.verts[k].y, m.verts[k].z);
-  }
+  const bool eyeMoved = !ch->fogValid || ch->fogCount != n || !haveCam ||
+                        ch->fogEyeX != eye.x || ch->fogEyeY != eye.y || ch->fogEyeZ != eye.z;
+  if (!grew && !meshDirty && !eyeMoved) return out;
+  Sky::fogTerrainMesh(out, src, m.verts, n);
   Gfx::syncRange(out, n * sizeof(Tyra::Color));
+  ch->fogValid = haveCam;
+  ch->fogCount = n;
+  if (haveCam) {
+    ch->fogEyeX = eye.x;
+    ch->fogEyeY = eye.y;
+    ch->fogEyeZ = eye.z;
+  }
   return out;
 }
 
@@ -370,6 +382,11 @@ int updateChain(Mesh& m) {
     c->tintCap = 0;
     c->fog = nullptr;
     c->fogCap = 0;
+    c->fogEyeX = 0.0F;
+    c->fogEyeY = 0.0F;
+    c->fogEyeZ = 0.0F;
+    c->fogCount = 0;
+    c->fogValid = false;
     *m.chain = c;
     dirty = true;
   }
@@ -378,7 +395,7 @@ int updateChain(Mesh& m) {
   src = tintMesh(c, m);
 #endif
   const unsigned fogCapWas = c->fogCap;
-  Tyra::Color* fogged = fogMesh(c, m, src);
+  Tyra::Color* fogged = fogMesh(c, m, src, dirty);
   if (c->fogCap != fogCapWas) dirty = true;
   // Camera motion changes fog even when the mesh is still. The chain REFs
   // the fog buffer, so a colour rewrite is enough unless the tags must move.
