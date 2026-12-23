@@ -21,14 +21,6 @@ using Tyra::Vec4;
 
 namespace {
 
-// Stock ute contact geometry (matches racer_game.cpp). Physics may move
-// these later; tracks still read as four tire lines at the current stance.
-constexpr float kHalfTrack = 0.915F;
-constexpr float kAxleFrontZ = 1.47F;
-constexpr float kAxleRearZ = -1.824F;
-constexpr float kWheelX[4] = {-kHalfTrack, kHalfTrack, -kHalfTrack, kHalfTrack};
-constexpr float kWheelZ[4] = {kAxleRearZ, kAxleRearZ, kAxleFrontZ, kAxleFrontZ};
-
 constexpr int kMarks = 256;     // shared ring; oldest stamp recycled first
 constexpr int kPuffs = 28;      // live snow kick-up quads
 constexpr int kMarkVerts = kMarks * 6;
@@ -81,7 +73,6 @@ bool gFootHave = false;
 int gFootSide = 0;
 #endif
 float gFadeX = 0.0F, gFadeZ = 0.0F;
-float gPrevSpeed = 0.0F;
 unsigned gRng = 0xC0FFEEu;
 bool gReady = false;
 
@@ -212,13 +203,14 @@ void init() {
   gReady = gV != nullptr && gC != nullptr;
 }
 
-void tick(float dt, float carX, float carZ, float yaw, float speed, float slideFwd, float slideLat,
-          float yawRate, bool driving) {
+void tick(float dt, float yaw, bool driving, const WheelContact wheels[4]) {
   if (!gReady) return;
   if (dt < 0.0F) dt = 0.0F;
   if (dt > 0.08F) dt = 0.08F;
-  gFadeX = carX;
-  gFadeZ = carZ;
+  if (wheels) {
+    gFadeX = 0.25F * (wheels[0].x + wheels[1].x + wheels[2].x + wheels[3].x);
+    gFadeZ = 0.25F * (wheels[0].z + wheels[1].z + wheels[2].z + wheels[3].z);
+  }
 
   for (int i = 0; i < kMarks; i++) {
     if (gM[i].str <= 0.0F) continue;
@@ -228,29 +220,26 @@ void tick(float dt, float carX, float carZ, float yaw, float speed, float slideF
 
   float c = cosf(yaw);
   float s = sinf(yaw);
-  float fx = s, fz = c;  // car forward in world xz (same basis as updateInCar)
+  float fx = s, fz = c;  // car forward in world xz (same basis as the buggy)
   float rx = c, rz = -s;
 
-  float slip = fabsf(slideLat) + 0.55F * fabsf(slideFwd) + 0.35F * fabsf(yawRate) * fabsf(speed);
-  float dSpd = (speed - gPrevSpeed) / (dt > 1.0e-4F ? dt : 1.0e-4F);
-  gPrevSpeed = speed;
-  bool sliding = slip > 0.45F;
-  bool accel = driving && (dSpd > 6.0F || (dSpd < -10.0F && fabsf(speed) > 1.0F));
-  bool moving = driving && fabsf(speed) + fabsf(slideFwd) + fabsf(slideLat) > 0.35F;
-
-  if (!driving) {
+  if (!driving || !wheels) {
     for (int i = 0; i < 4; i++) gW[i].have = false;
   } else {
-    float str = 0.55F + 0.45F * clampf(slip / 2.4F, 0.0F, 1.0F);
-    if (fabsf(speed) > 8.0F) str += 0.08F;
-    if (str > 1.0F) str = 1.0F;
-    float halfW = kHalfW * (sliding ? 1.18F : 1.0F);
     for (int i = 0; i < 4; i++) {
-      float wx = carX + c * kWheelX[i] + s * kWheelZ[i];
-      float wz = carZ - s * kWheelX[i] + c * kWheelZ[i];
+      const WheelContact& wc = wheels[i];
+      Wheel& w = gW[i];
+      if (!wc.grounded) {
+        w.have = false;
+        continue;
+      }
+      float slip = fabsf(wc.slipRatio) + 1.6F * fabsf(wc.slipAngle);
+      float str = 0.52F + 0.48F * clampf(slip / 1.6F, 0.0F, 1.0F);
+      float halfW = kHalfW * (1.0F + 0.22F * clampf(slip / 1.2F, 0.0F, 1.0F));
+      float wx = wc.x;
+      float wz = wc.z;
       float yL = Terrain::heightAt(wx + rx * halfW, wz + rz * halfW) + kLift;
       float yR = Terrain::heightAt(wx - rx * halfW, wz - rz * halfW) + kLift;
-      Wheel& w = gW[i];
       if (!w.have) {
         w.x = wx;
         w.z = wz;
@@ -275,10 +264,12 @@ void tick(float dt, float carX, float carZ, float yaw, float speed, float slideF
         w.yL = yL;
         w.yR = yR;
       }
-      if (moving && (sliding || accel) && (i < 2 || sliding)) {
-        // Rear wheels throw more; a slide kicks from every contact.
-        if (frand() < (sliding ? 0.55F : 0.28F)) {
-          float kick = clampf(0.35F + slip * 0.25F + fabsf(dSpd) * 0.02F, 0.35F, 1.4F);
+      // Puffs only from a grounded tire, scaled by that tire's real slip.
+      if (slip > 0.22F && dist > 0.02F) {
+        float chance = 0.12F + 0.55F * clampf(slip / 1.4F, 0.0F, 1.0F);
+        if (i < 2) chance += 0.08F;
+        if (frand() < chance) {
+          float kick = clampf(0.28F + slip * 0.55F, 0.28F, 1.6F);
           spawnPuff(wx, wz, fx, fz, rx, rz, kick);
         }
       }

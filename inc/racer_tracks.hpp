@@ -30,10 +30,19 @@ namespace Racer {
 namespace Tracks {
 
 #if RACER_BUGGY_TRACKS
+// One rigid-body tire contact. Marks stamp only while grounded; puffs scale
+// with slipRatio and slipAngle from the same wheel.
+struct WheelContact {
+  float x, y, z;
+  float slipRatio;
+  float slipAngle;
+  bool grounded;
+};
+
 void init();
-// Once per presented frame. driving is true while the player is in the ute.
-void tick(float dt, float carX, float carZ, float yaw, float speed, float slideFwd,
-          float slideLat, float yawRate, bool driving);
+// Once per presented frame. driving is true while the player is in the buggy.
+// wheels[4] are the physics contacts (RL, RR, FL, FR).
+void tick(float dt, float yaw, bool driving, const WheelContact wheels[4]);
 #if RACER_WORLD_TRACKS
 // Same frame, after the machines and the walker have moved. wheelXZ is the
 // loader's four contact centres (x,z pairs, RL RR FL FR).
@@ -46,7 +55,7 @@ void draw(Tyra::StaticPipeline* stapip, const Tyra::Vec4& eye);
 bool pending();
 #else
 inline void init() {}
-inline void tick(float, float, float, float, float, float, float, float, bool) {}
+inline void tick(float, float, bool, const void*) {}
 inline void draw(Tyra::StaticPipeline*, const Tyra::Vec4&) {}
 inline bool pending() { return false; }
 #endif

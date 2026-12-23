@@ -5338,8 +5338,18 @@ void RacerGame::loop() {
     resolveBuggySolids(dt);
   }
 #if RACER_BUGGY_TRACKS
-  Tracks::tick(dt, carPos.x, carPos.z, carYaw, carSpeed, carSlideFwd, carSlideLat, yawRate,
-               inCar && buggy.groundedCount > 0);
+  {
+    Tracks::WheelContact wc[4];
+    for (int i = 0; i < 4; i++) {
+      wc[i].x = buggy.wheels[i].contactX;
+      wc[i].y = buggy.wheels[i].contactY;
+      wc[i].z = buggy.wheels[i].contactZ;
+      wc[i].slipRatio = buggy.wheels[i].slipRatio;
+      wc[i].slipAngle = buggy.wheels[i].slipAngle;
+      wc[i].grounded = buggy.wheels[i].grounded;
+    }
+    Tracks::tick(dt, carYaw, inCar, wc);
+  }
 #if RACER_WORLD_TRACKS
   {
     const bool onFoot = !inCar && !inLoader && !inExcav && !inDozer && !inSkid && !inGrader &&
