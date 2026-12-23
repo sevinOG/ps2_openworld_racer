@@ -6,6 +6,7 @@
 #include "racer_game.hpp"
 #include "racer_terrain.hpp"
 #include "racer_solid.hpp"
+#include "gfx/racer_sky.hpp"
 
 #include <math.h>
 #include <stdio.h>
@@ -114,7 +115,7 @@ void RacerGame::testViews(float dt) {
   {
     if (t < 2.0F) return;
     float px = 27.0F, pz = -14.0F;
-    const float saz = atan2f(-0.459F, 0.408F);
+    const float saz = atan2f(Sky::kSunX, Sky::kSunZ);
     float yaw = 0.0F, pitch = 0.0F, eye = 3.0F, back = 0.0F;
     int pose = 0;
     if (t < 7.0F) { pose = 1; px = 40.0F; pz = 30.0F; yaw = 3.1415927F; pitch = -0.16F; eye = 6.0F; }  // chase

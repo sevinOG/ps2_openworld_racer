@@ -17,8 +17,7 @@ using Tyra::Vec4;
 
 namespace {
 constexpr float kChunkSize = Terrain::kCell * Terrain::kChunkCells;  // 3.904
-// Light from the upper left-front, like the crayon art's shading.
-constexpr float kLx = 0.42F, kLy = 0.82F, kLz = 0.39F;
+// Same lighting sun as Sky::kSun* and the sky dome disc.
 // Loose snow, lavender white: the ring and untouched fine cells share it.
 constexpr float kSnowR = 226.0F, kSnowG = 220.0F, kSnowB = 236.0F;
 
@@ -26,7 +25,7 @@ float shadeOf(float dhdx, float dhdz) {
   // Normal (-dh/dx, 1, -dh/dz), normalized, dot light.
   float nx = -dhdx, nz = -dhdz;
   float inv = 1.0F / sqrtf(nx * nx + 1.0F + nz * nz);
-  float d = (nx * kLx + kLy + nz * kLz) * inv;
+  float d = (nx * Sky::kSunX + Sky::kSunY + nz * Sky::kSunZ) * inv;
   if (d < 0.0F) d = 0.0F;
   return 0.58F + 0.42F * d;
 }
