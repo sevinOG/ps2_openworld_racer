@@ -170,14 +170,27 @@ Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, 
 Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {
   return litColorG(r, g, b, dhdx, dhdz, grainC(gx, gz), hueAt(gx, gz), natural, true);
 }
-Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain, float hue) {
-  Color base = matColor(c, 1.0F);
+Color litNatural(float wx, float wz, float wh, float dhdx, float dhdz, int gx, int gz) {
+  float br, bg, bb;
+  Terrain::surfaceColor(wx, wz, wh, &br, &bg, &bb);
+  return litColor(br, bg, bb, dhdx, dhdz, gx, gz, true);
+}
+Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain, float hue,
+                   float wx, float wz, float wh) {
   bool snowy = c.n == 0 || c.s[c.n - 1].mat == Terrain::MatSnow;
   bool natural = snowy && (c.n == 0 || (c.s[c.n - 1].flags & 3) == 0);
-  return litColorG(base.r, base.g, base.b, dhdx, dhdz, grain, hue, natural, snowy);
+  if (natural) {
+    float br, bg, bb;
+    Terrain::surfaceColor(wx, wz, wh, &br, &bg, &bb);
+    return litColorG(br, bg, bb, dhdx, dhdz, grain, hue, true, true);
+  }
+  Color base = matColor(c, 1.0F);
+  return litColorG(base.r, base.g, base.b, dhdx, dhdz, grain, hue, false, snowy);
 }
-Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz) {
-  return matColorLitG(c, dhdx, dhdz, grainC(gx, gz), hueAt(gx, gz));
+Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz,
+                  float wx, float wz, float wh) {
+  return matColorLitG(c, dhdx, dhdz, grainC(gx, gz), hueAt(gx, gz), wx, wz, wh);
+}
 }
 #endif
 
@@ -473,8 +486,10 @@ Color gridColour(const GridSample& s, int gx, int gz) {
   float dx = (editCellTop(gx + 2, gz, &tmp) - editCellTop(gx - 2, gz, &tmp)) / d;
   float dz = (editCellTop(gx, gz + 2, &tmp) - editCellTop(gx, gz - 2, &tmp)) / d;
 #ifndef RACER_TERRAIN_WIRE
-  if (s.col) return matColorLit(*s.col, dx, dz, gx, gz);
-  return litColor(kSnowR, kSnowG, kSnowB, dx, dz, gx, gz, true);
+  float wx = static_cast<float>(gx) * Terrain::kCell;
+  float wz = static_cast<float>(gz) * Terrain::kCell;
+  if (s.col) return matColorLit(*s.col, dx, dz, gx, gz, wx, wz, s.h);
+  return litNatural(wx, wz, s.h, dx, dz, gx, gz);
 #else
   float sh = shadeOf(dx, dz);
   if (s.col) return matColor(*s.col, sh);
@@ -613,9 +628,9 @@ void GroundRenderer::refreshEditCorner(int cx, int cz) {
     Color c;
 #ifndef RACER_TERRAIN_WIRE
     if (mc) {
-      c = matColorLit(*mc, dx, dz, cx * 16, cz * 16);
+      c = matColorLit(*mc, dx, dz, cx * 16, cz * 16, x, z, h);
     } else {
-      c = litColor(kSnowR, kSnowG, kSnowB, dx, dz, cx * 16, cz * 16, true);
+      c = litNatural(x, z, h, dx, dz, cx * 16, cz * 16);
     }
 #else
     float s = shadeOf(dx, dz);
@@ -1230,7 +1245,7 @@ void GroundRenderer::ringCorner(int cx, int cz, float* h, Color* c) {
     ringH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE
     (void)s;
-    ringC[j][i] = litColor(kSnowR, kSnowG, kSnowB, dx, dz, cx * 16, cz * 16, true);
+    ringC[j][i] = litNatural(x, z, hc, dx, dz, cx * 16, cz * 16);
 #else
     ringC[j][i] = Color(kSnowR * s, kSnowG * s, kSnowB * s, 128.0F);
 #endif
@@ -1435,7 +1450,9 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full, bool top
         float grain = splitLerp(g00, g10, g01, g11, u, v) +
                       w * kGrainFine * grainAt(s->cx * 16 + i, s->cz * 16 + j + 7919);
         float hue = splitLerp(h00, h10, h01, h11, u, v);
-        col = matColorLitG(cols ? cols[lz * 32 + lx] : none, dx, dz, grain, hue);
+        float wx = static_cast<float>(s->cx) * kChunkSize + static_cast<float>(i) * d;
+        float wz = static_cast<float>(s->cz) * kChunkSize + static_cast<float>(j) * d;
+        col = matColorLitG(cols ? cols[lz * 32 + lx] : none, dx, dz, grain, hue, wx, wz, s->h[j + 1][i + 1]);
         if (w < 1.0F) col = lerpColor(splitColor(c00, c10, c01, c11, u, v), col, w);
 #else
         col = matColor(cols ? cols[lz * 32 + lx] : none, shadeOf(dx, dz));
@@ -2646,7 +2663,7 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
     outerH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE
     (void)sh;
-    outerC[j][i] = litColor(kSnowR, kSnowG, kSnowB, dx, dz, ox * 32, oz * 32, true);
+    outerC[j][i] = litNatural(x, z, hc, dx, dz, ox * 32, oz * 32);
 #else
     outerC[j][i] = Color(kSnowR * sh, kSnowG * sh, kSnowB * sh, 128.0F);
 #endif

@@ -401,7 +401,29 @@ inline void refreshTop(Span* s) { s->top = s->bot + thicknessOf(s->massG, s->den
 
 }  // namespace
 
-float generator(float x, float z) {
+namespace {
+
+inline float smooth01(float t) {
+  if (t <= 0.0F) return 0.0F;
+  if (t >= 1.0F) return 1.0F;
+  return t * t * (3.0F - 2.0F * t);
+}
+
+inline float smoothstep(float a, float b, float x) {
+  return smooth01((x - a) / (b - a));
+}
+
+// Fast smooth radial bump (C1, compact support at r = radius): avoids expf.
+inline float ridgeBump(float x, float z, float cx, float cz, float invR2, float amp) {
+  float dx = x - cx, dz = z - cz;
+  float u = (dx * dx + dz * dz) * invR2;
+  if (u >= 1.0F) return 0.0F;
+  float t = 1.0F - u;
+  return amp * t * t * t;
+}
+
+// Spawn-yard original analytic height (preserved bit-identical for r <= 130 u).
+inline float spawnGenerator(float x, float z) {
   float h = 0.0F;
   h += 4.2F * sinf(x * 0.045F) * cosf(z * 0.038F);
   h += 6.5F * sinf(x * 0.017F + 0.6F) * sinf(z * 0.015F);
@@ -416,6 +438,226 @@ float generator(float x, float z) {
   float dz3 = z + 110.0F;
   h += 16.0F * expf(-(dx3 * dx3 + dz3 * dz3) / 2800.0F);
   return h;
+}
+
+// Grand Alpine Loop Trail (~3.5 km closed loop) + Spawn Connector Spur.
+// Waypoints carry (x, z, targetY) so the graded roadbed has smooth driveable climbs.
+struct TrailWp {
+  float x, z, y;
+};
+constexpr TrailWp kLoopWps[] = {
+    {-145.0F,  165.0F,  -2.0F},  // 0: Cabin Village
+    {-235.0F,  215.0F,  -8.0F},  // 1: Mirror Lake East Pier
+    {-360.0F,  125.0F,  -8.5F},  // 2: Mirror Lake South Shore
+    {-500.0F,  250.0F,  -7.5F},  // 3: Mirror Lake West Rim
+    {-360.0F,  420.0F,   4.0F},  // 4: North Lake Overlook
+    {-120.0F,  510.0F,  18.0F},  // 5: North Pass
+    { 160.0F,  490.0F,  28.0F},  // 6: Ridge Traverse
+    { 360.0F,  440.0F,  34.0F},  // 7: Summit Overlook
+    { 540.0F,  250.0F,  20.0F},  // 8: East Ridge Switchback
+    { 600.0F,  -20.0F,   4.0F},  // 9: East Descent
+    { 480.0F, -280.0F, -10.0F},  // 10: Timber Valley Entry
+    { 220.0F, -370.0F, -14.0F},  // 11: Timber Valley East
+    {-100.0F, -355.0F, -13.0F},  // 12: Timber Valley West
+    {-360.0F, -230.0F,  -8.0F},  // 13: Southwest Bend
+    {-330.0F,  -20.0F,  -4.0F},  // 14: West Meadow
+    {-220.0F,   95.0F,  -3.0F},  // 15: Village Approach
+};
+constexpr int kLoopN = static_cast<int>(sizeof(kLoopWps) / sizeof(kLoopWps[0]));
+
+constexpr TrailWp kSpurWps[] = {
+    {  10.0F, -165.0F,  -2.5F},  // Spawn South Loop junction
+    {  70.0F, -255.0F,  -9.0F},  // Valley ramp
+    { 150.0F, -365.0F, -13.5F},  // Joins Timber Valley straightaway
+};
+constexpr int kSpurN = static_cast<int>(sizeof(kSpurWps) / sizeof(kSpurWps[0]));
+
+inline void closestSeg(float x, float z, const TrailWp& a, const TrailWp& b,
+                       float* bestD2, float* bestY) {
+  float minX = a.x < b.x ? a.x : b.x;
+  float maxX = a.x > b.x ? a.x : b.x;
+  if (x < minX - 24.0F || x > maxX + 24.0F) return;
+  float minZ = a.z < b.z ? a.z : b.z;
+  float maxZ = a.z > b.z ? a.z : b.z;
+  if (z < minZ - 24.0F || z > maxZ + 24.0F) return;
+  float abx = b.x - a.x, abz = b.z - a.z;
+  float ab2 = abx * abx + abz * abz;
+  float t = ab2 > 1e-4F ? ((x - a.x) * abx + (z - a.z) * abz) / ab2 : 0.0F;
+  if (t < 0.0F) t = 0.0F;
+  else if (t > 1.0F) t = 1.0F;
+  float px = a.x + abx * t, pz = a.z + abz * t;
+  float dx = x - px, dz = z - pz;
+  float d2 = dx * dx + dz * dz;
+  if (d2 < *bestD2) {
+    *bestD2 = d2;
+    *bestY = a.y + (b.y - a.y) * smooth01(t);
+  }
+}
+
+inline void sampleTrail(float x, float z, float* outD2, float* outY) {
+  *outD2 = 1.0e9F;
+  *outY = 0.0F;
+  // Fast global AABB reject for the loop + spur.
+  if (x < -530.0F || x > 630.0F || z < -400.0F || z > 540.0F) return;
+  for (int i = 0; i < kLoopN; i++) {
+    closestSeg(x, z, kLoopWps[i], kLoopWps[(i + 1) % kLoopN], outD2, outY);
+  }
+  for (int i = 0; i + 1 < kSpurN; i++) {
+    closestSeg(x, z, kSpurWps[i], kSpurWps[i + 1], outD2, outY);
+  }
+}
+
+// Mirror Lake (West-Northwest frozen glacier lake) & South Tarn (Southeast alpine pond).
+inline float mirrorLakeU(float x, float z) {
+  float dx = x + 360.0F;
+  float dz = z - 260.0F;
+  // Slight rotation for organic glacial cirque shape.
+  float rx = dx * 0.94F + dz * 0.34F;
+  float rz = -dx * 0.34F + dz * 0.94F;
+  return (rx * rx) / (135.0F * 135.0F) + (rz * rz) / (102.0F * 102.0F);
+}
+
+inline float southTarnU(float x, float z) {
+  float dx = x - 560.0F;
+  float dz = z + 560.0F;
+  return (dx * dx + dz * dz) / (72.0F * 72.0F);
+}
+
+}  // namespace
+
+float trailBlend(float x, float z) {
+  float d2, ry;
+  sampleTrail(x, z, &d2, &ry);
+  if (d2 >= 100.0F) return 0.0F;  // > 10 u
+  float d = sqrtf(d2);
+  return 1.0F - smoothstep(5.5F, 10.0F, d);
+}
+
+float lakeBlend(float x, float z) {
+  float u1 = mirrorLakeU(x, z);
+  float b1 = u1 < 1.15F ? (1.0F - smoothstep(0.82F, 1.06F, u1)) : 0.0F;
+  float u2 = southTarnU(x, z);
+  float b2 = u2 < 1.15F ? (1.0F - smoothstep(0.80F, 1.06F, u2)) : 0.0F;
+  return b1 > b2 ? b1 : b2;
+}
+
+float generator(float x, float z) {
+  float r2 = x * x + z * z;
+  // Spawn depot & training hills (r <= 130 u) stay 100% bit-identical.
+  if (r2 <= 130.0F * 130.0F) {
+    return spawnGenerator(x, z);
+  }
+
+  // Smooth transition from spawn plateau (130 u) into the 4 km x 4 km alpine world (220 u).
+  float r = sqrtf(r2);
+  float worldW = r < 220.0F ? smoothstep(130.0F, 220.0F, r) : 1.0F;
+
+  // Multi-octave non-repeating macro terrain (incommensurate frequencies -> no tile repeat).
+  float w = 0.0F;
+  w += 13.5F * sinf(x * 0.0053F + 0.4F) * cosf(z * 0.0047F - 0.3F);
+  w += 9.5F * sinf(x * 0.0091F - z * 0.0067F + 1.1F);
+  w += 4.6F * cosf(x * 0.0173F + z * 0.0139F);
+  w += 2.1F * sinf(x * 0.041F + 0.7F) * cosf(z * 0.037F);
+
+  // Northwind Ridge & major alpine peaks (compact-support bumps, fast).
+  w += ridgeBump(x, z,  420.0F,  540.0F, 1.0F / (320.0F * 320.0F), 78.0F);  // Northwind Summit
+  w += ridgeBump(x, z,  -90.0F,  690.0F, 1.0F / (290.0F * 290.0F), 68.0F);  // Glacier Spire
+  w += ridgeBump(x, z,  790.0F,  160.0F, 1.0F / (310.0F * 310.0F), 58.0F);  // East Crown
+  w += ridgeBump(x, z, -760.0F,  420.0F, 1.0F / (340.0F * 340.0F), 64.0F);  // West Crag
+  w += ridgeBump(x, z, -640.0F, -680.0F, 1.0F / (380.0F * 380.0F), 54.0F);  // Southwest Massif
+  w += ridgeBump(x, z,  980.0F, -620.0F, 1.0F / (420.0F * 420.0F), 62.0F);  // Far SE Peak
+  w += ridgeBump(x, z, -1100.0F, 950.0F, 1.0F / (480.0F * 480.0F), 74.0F);  // Far NW Peak
+  w += ridgeBump(x, z, 1180.0F,  960.0F, 1.0F / (480.0F * 480.0F), 82.0F);  // Far NE Peak
+
+  // Timber Valley: wide sweeping glacial valley across the south (x in [-850, 850]).
+  if (x > -900.0F && x < 900.0F && z > -620.0F && z < -120.0F) {
+    float zCenter = -360.0F + 75.0F * sinf(x * 0.0042F);
+    float dzv = z - zCenter;
+    float vx = 1.0F - smoothstep(550.0F, 880.0F, fabsf(x));
+    float vz = 1.0F - smoothstep(0.0F, 165.0F, fabsf(dzv));
+    w -= 18.0F * vx * vz;
+  }
+
+  // Outer Mountain Amphitheater Rim near +-2440 u world boundary.
+  float ax = fabsf(x), az = fabsf(z);
+  float edge = ax > az ? ax : az;
+  if (edge > 1820.0F) {
+    float rim = smoothstep(1820.0F, 2420.0F, edge);
+    float crag = 0.72F + 0.28F * sinf(x * 0.011F + z * 0.009F);
+    w += 84.0F * rim * rim * crag;
+  }
+
+  // Blend spawn formula into expanded world.
+  float h = worldW < 1.0F ? (spawnGenerator(x, z) * (1.0F - worldW) + w * worldW) : w;
+
+  // Carve Frozen Glacier Lakes (flat driveable ice sheet + gentle shoreline bowl).
+  float u1 = mirrorLakeU(x, z);
+  if (u1 < 2.25F) {
+    float lb = 1.0F - smoothstep(0.88F, 2.25F, u1);
+    h = h * (1.0F - lb) + (-10.0F) * lb;
+  }
+  float u2 = southTarnU(x, z);
+  if (u2 < 2.25F) {
+    float lb = 1.0F - smoothstep(0.88F, 2.25F, u2);
+    h = h * (1.0F - lb) + (-6.0F) * lb;
+  }
+
+  // Grade the Grand Alpine Loop Trail + Spawn Connector Spur into the terrain.
+  float td2, trailY;
+  sampleTrail(x, z, &td2, &trailY);
+  if (td2 < 21.0F * 21.0F) {
+    float td = sqrtf(td2);
+    float tb = 1.0F - smoothstep(5.5F, 21.0F, td);
+    h = h * (1.0F - tb) + trailY * tb;
+  }
+
+  return h;
+}
+
+void surfaceColor(float x, float z, float h, float* r, float* g, float* b) {
+  // Base loose lavender-white snow (matches kSnowR/G/B).
+  float sr = 226.0F, sg = 220.0F, sb = 236.0F;
+
+  // Subtle regional snow tinting (altitude & valley depth).
+  if (h > 32.0F) {
+    float hi = smoothstep(32.0F, 68.0F, h);
+    sr += (238.0F - sr) * hi;
+    sg += (236.0F - sg) * hi;
+    sb += (248.0F - sb) * hi;
+  } else if (h < -8.0F) {
+    float lo = smoothstep(-8.0F, -18.0F, h);
+    sr += (208.0F - sr) * lo;
+    sg += (212.0F - sg) * lo;
+    sb += (232.0F - sb) * lo;
+  }
+
+  // Graded Buggy Trail: compacted gravel-snow track with lighter snow-packed centre.
+  float tb = trailBlend(x, z);
+  if (tb > 0.001F) {
+    float tr = 182.0F, tg = 175.0F, tbCol = 176.0F;
+    // Gentle non-repeating surface variation along the trail.
+    float var = 6.0F * sinf(x * 0.083F + z * 0.067F);
+    tr += var; tg += var * 0.9F; tbCol += var * 0.8F;
+    sr += (tr - sr) * tb;
+    sg += (tg - sg) * tb;
+    sb += (tbCol - sb) * tb;
+  }
+
+  // Frozen Glacier Lakes: pale glacial cyan-blue ice with subtle depth/crack sheen.
+  float lb = lakeBlend(x, z);
+  if (lb > 0.001F) {
+    float sheen = 9.0F * sinf(x * 0.037F - z * 0.029F) + 5.0F * cosf(x * 0.091F + z * 0.073F);
+    float ir = 156.0F + sheen * 0.6F;
+    float ig = 202.0F + sheen * 0.8F;
+    float ib = 234.0F + sheen * 0.5F;
+    sr += (ir - sr) * lb;
+    sg += (ig - sg) * lb;
+    sb += (ib - sb) * lb;
+  }
+
+  *r = sr;
+  *g = sg;
+  *b = sb;
 }
 
 #ifndef RACER_SIM_REF

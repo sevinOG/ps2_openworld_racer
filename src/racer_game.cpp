@@ -52,7 +52,7 @@ using Tyra::Math;
 using Tyra::Vec4;
 // M12: a 2 x 2 km world (+-1000 m). Only edited ground is stored, so the
 // size costs nothing; the ground beyond the first lattice is the generator.
-constexpr float kWorld = 1000.0F * Terrain::kUnitsPerMetre;
+constexpr float kWorld = 2000.0F * Terrain::kUnitsPerMetre;  // 4 x 4 km (4x playable area)
 constexpr float kWalk = 9.0F;
 constexpr float kLookYaw = 2.6F;
 constexpr float kLookPitch = 2.0F;
