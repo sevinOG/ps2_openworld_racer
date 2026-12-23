@@ -95,6 +95,12 @@ void mark(float x, float y, unsigned char kind) {
     line(x, y - 0.8F, x, y + 0.8F, Color(230.0F, 230.0F, 220.0F));
     return;
   }
+  if (kind == BlipGate) {
+    line(x - 2.2F, y + 1.6F, x, y - 2.0F, Color(255.0F, 220.0F, 80.0F));
+    line(x, y - 2.0F, x + 2.2F, y + 1.6F, Color(255.0F, 220.0F, 80.0F));
+    line(x - 2.2F, y + 1.6F, x + 2.2F, y + 1.6F, Color(255.0F, 220.0F, 80.0F));
+    return;
+  }
   if (kind == BlipBench) {
     cross(x, y, 2.0F, Color(255.0F, 210.0F, 90.0F));
     return;
@@ -288,11 +294,12 @@ void drawFullMap(float px, float pz, float heading, const Blip* blips, int n,
   }
 
   // Fast-travel sites, highlighted by pick.
-  const float sites[4][2] = {{0.0F, -20.0F},
+  const float sites[5][2] = {{0.0F, -20.0F},
                              {-151.0F, 156.0F},
                              {-100.0F, -86.0F},
-                             {-360.0F, 260.0F}};
-  for (int i = 0; i < 4; i++) {
+                             {-360.0F, 260.0F},
+                             {8.0F, -40.0F}};
+  for (int i = 0; i < 5; i++) {
     float sx, sy;
     fullMapToScreen(sites[i][0], sites[i][1], screenW, screenH, &sx, &sy);
     const Color c = (i == pick) ? Color(255.0F, 220.0F, 90.0F)
@@ -328,7 +335,7 @@ void drawFullMap(float px, float pz, float heading, const Blip* blips, int n,
     line(lx + lw, ly, lx + lw, ly + lh, edge);
     line(lx + lw, ly + lh, lx, ly + lh, edge);
     line(lx, ly + lh, lx, ly, edge);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
       float ry0 = ly + 28.0F + static_cast<float>(i) * 16.0F;
       if (i == pick) {
         Lines::pushScreenRect(lx + 4.0F, ry0 - 2.0F, lx + lw - 4.0F, ry0 + 10.0F,

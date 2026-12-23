@@ -12,6 +12,7 @@
 #include "racer_loader.hpp"
 #include "racer_buggy_camera.hpp"
 #include "racer_buggy_collision.hpp"
+#include "racer_hud.hpp"
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
@@ -256,6 +257,8 @@ class RacerGame : public Tyra::Game {
   void drawBubbles(float dt);
   void drawMinimap();
   void drawFullMap();
+  void drawRaceHud();
+  void addRaceBlips(Hud::Blip* blips, int* n, int cap);
   void fastTravel(int dest);
   void mapActor(float* x, float* z, float* heading) const;
   void say(const char* text);
