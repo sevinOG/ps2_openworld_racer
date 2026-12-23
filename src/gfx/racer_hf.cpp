@@ -429,6 +429,17 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
   packet2_add_float(frame, 0.0F);
   packet2_utils_vu_close_unpack(frame);
 
+  // Rotate the tile grid ~27 deg off the world axes. Same rotation
+  // everywhere, so UVs stay continuous across fine / ring / outer LODs.
+  constexpr float kUvC = 0.8910065F;  // cos(27 deg)
+  constexpr float kUvS = 0.4539905F;  // sin(27 deg)
+  packet2_utils_vu_open_unpack(frame, 8, false);
+  packet2_add_float(frame, kUvC);
+  packet2_add_float(frame, kUvS);
+  packet2_add_float(frame, -kUvS);
+  packet2_add_float(frame, kUvC);
+  packet2_utils_vu_close_unpack(frame);
+
   const float planes[7][4] = {
       {0, 0, 0, 1}, {-1, 0, 0, kGuardIn}, {1, 0, 0, kGuardIn}, {0, -1, 0, kGuardIn}, {0, 1, 0, kGuardIn}, {0, 0, -1, 1}, {0, 0, 1, 1},
   };

@@ -91,50 +91,93 @@ inline float lfLattice(int gx, int gz, float invPeriod, int salt) {
   float top = a + (b - a) * fx;
   return top + ((c + (d - c) * fx) - top) * fz;
 }
-constexpr float kLowFreqA = 0.08F;
-constexpr float kLowFreqB = 0.07F;
+constexpr float kLowFreqA = 0.10F;
+constexpr float kLowFreqB = 0.09F;
+constexpr float kLowFreqC = 0.045F;
 inline float lowFreqAt(int gx, int gz) {
 #ifdef RACER_V2_NO_LF
   (void)gx; (void)gz;
   return 0.0F;
 #else
+  // Third octave (~5.7 units) sits between the 8-unit texture tile and the
+  // vertex grain, so the tile grid is harder to pick out at walking range.
   return kLowFreqA * lfLattice(gx, gz, 1.0F / 90.0F, 40009) +
-         kLowFreqB * lfLattice(gx + 25, gz - 47, 1.0F / 238.0F, 90001);
+         kLowFreqB * lfLattice(gx + 25, gz - 47, 1.0F / 238.0F, 90001) +
+         kLowFreqC * lfLattice(gx - 13, gz + 61, 1.0F / 47.0F, 13007);
 #endif
 }
 // Coarse grain at a corner: per-vertex hash grain plus the low-frequency term.
 inline float grainC(int gx, int gz) { return grainAt(gx, gz) * kGrainCoarse + lowFreqAt(gx, gz); }
-Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, bool natural) {
-  float nx = -dhdx, nz = -dhdz;
-  float inv = 1.0F / sqrtf(nx * nx + 1.0F + nz * nz);
-  // Sun normalize(-0.45, 0.80, 0.40), as in racer_solid.
-  float d = (nx * -0.459F + 0.816F + nz * 0.408F) * inv;
-  if (d < 0.0F) d = 0.0F;
-  if (natural) {
-    float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
-    float t = (steep - 0.75F) * 2.5F;
+// Macro hue, world-anchored like grainC: warm / cool snow patches whose
+// lattice (~19 units) is not a multiple of the texture tile. Fine patches
+// interpolate the chunk-corner values so LOD rings stay matched.
+inline float hueAt(int gx, int gz) {
+#ifdef RACER_V2_NO_LF
+  (void)gx; (void)gz;
+  return 0.0F;
+#else
+  return lfLattice(gx + 11, gz + 73, 1.0F / 154.0F, 22013);
+#endif
+}
+inline float sat01(float v) { return v < 0.0F ? 0.0F : (v > 1.0F ? 1.0F : v); }
+inline float smooth01(float e0, float e1, float x) {
+  float t = sat01((x - e0) / (e1 - e0));
+  return t * t * (3.0F - 2.0F * t);
+}
+// Solid::init sun: normalize(-0.45, 0.80, 0.40). Shared so terrain and
+// machines agree on which faces are lit.
+constexpr float kSunX = -0.4494386F, kSunY = 0.7990019F, kSunZ = 0.3995010F;
+constexpr float kRockR = 118.0F, kRockG = 116.0F, kRockB = 128.0F;
+
+// Default-on terrain look (not RACER_V3_SHADE / RACER_V2_DIGTINT):
+// wrap lighting so snow keeps a soft terminator, hemisphere sky/bounce,
+// slope snow-to-rock blend, grain, and macro hue. All inputs are world
+// slope plus a world-grid grain/hue, so every LOD that shares a corner
+// lights the same way.
+Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, float hue,
+                bool natural, bool snowy) {
+  float nx = -dhdx, ny = 1.0F, nz = -dhdz;
+  float inv = 1.0F / sqrtf(nx * nx + ny * ny + nz * nz);
+  nx *= inv;
+  ny *= inv;
+  nz *= inv;
+  float ndl = nx * kSunX + ny * kSunY + nz * kSunZ;
+  float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
+  if (snowy) {
+    // Untouched snow sheds on steep faces; cut / packed snow still shows
+    // some rock on banks so dug slopes do not stay a flat lavender.
+    float t = natural ? smooth01(0.62F, 1.18F, steep) : 0.62F * smooth01(0.88F, 1.42F, steep);
     if (t > 0.0F) {
-      if (t > 1.0F) t = 1.0F;
-      r += (124.0F - r) * t;
-      g += (118.0F - g) * t;
-      b += (136.0F - b) * t;
+      r += (kRockR - r) * t;
+      g += (kRockG - g) * t;
+      b += (kRockB - b) * t;
     }
   }
-  float sun = 0.62F + 0.40F * d + grain;
-  float cool = (1.0F - d) * 0.22F;
-  return Color(clamp255(r * sun * (1.0F - cool)), clamp255(g * sun * (1.0F - cool * 0.55F)),
-               clamp255(b * sun * (1.0F + cool * 0.20F)), 128.0F);
+  float wrap = snowy ? 0.30F : 0.16F;
+  float sunT = sat01((ndl + wrap) / (1.0F + wrap));
+  float sky = 0.5F + 0.5F * ny;
+  float bounce = 0.5F - 0.5F * ny;
+  float light = 0.33F + 0.47F * sunT + 0.15F * sky + 0.05F * bounce + grain;
+  float shadeAmt = 1.0F - sunT;
+  r = r * light * (1.0F + 0.055F * sunT - 0.10F * shadeAmt);
+  g = g * light * (1.0F + 0.012F * sunT - 0.035F * shadeAmt);
+  b = b * light * (1.0F - 0.070F * sunT + 0.11F * shadeAmt);
+  r *= 1.0F + 0.050F * hue;
+  g *= 1.0F + 0.012F * hue;
+  b *= 1.0F - 0.058F * hue;
+  return Color(clamp255(r), clamp255(g), clamp255(b), 128.0F);
 }
 Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {
-  return litColorG(r, g, b, dhdx, dhdz, grainC(gx, gz), natural);
+  return litColorG(r, g, b, dhdx, dhdz, grainC(gx, gz), hueAt(gx, gz), natural, true);
 }
-Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain) {
+Color matColorLitG(const Terrain::Column& c, float dhdx, float dhdz, float grain, float hue) {
   Color base = matColor(c, 1.0F);
-  bool natural = c.n == 0 || (c.s[c.n - 1].mat == Terrain::MatSnow && (c.s[c.n - 1].flags & 3) == 0);
-  return litColorG(base.r, base.g, base.b, dhdx, dhdz, grain, natural);
+  bool snowy = c.n == 0 || c.s[c.n - 1].mat == Terrain::MatSnow;
+  bool natural = snowy && (c.n == 0 || (c.s[c.n - 1].flags & 3) == 0);
+  return litColorG(base.r, base.g, base.b, dhdx, dhdz, grain, hue, natural, snowy);
 }
 Color matColorLit(const Terrain::Column& c, float dhdx, float dhdz, int gx, int gz) {
-  return matColorLitG(c, dhdx, dhdz, grainC(gx, gz));
+  return matColorLitG(c, dhdx, dhdz, grainC(gx, gz), hueAt(gx, gz));
 }
 #endif
 
@@ -1358,6 +1401,10 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full, bool top
   const float g10 = grainC((s->cx + 1) * 16, s->cz * 16);
   const float g01 = grainC(s->cx * 16, (s->cz + 1) * 16);
   const float g11 = grainC((s->cx + 1) * 16, (s->cz + 1) * 16);
+  const float h00 = hueAt(s->cx * 16, s->cz * 16);
+  const float h10 = hueAt((s->cx + 1) * 16, s->cz * 16);
+  const float h01 = hueAt(s->cx * 16, (s->cz + 1) * 16);
+  const float h11 = hueAt((s->cx + 1) * 16, (s->cz + 1) * 16);
 #endif
   for (int j = cj0; j <= cj1; j++) {
     for (int i = ci0; i <= ci1; i++) {
@@ -1387,7 +1434,8 @@ void GroundRenderer::updateSlot(FineSlot* s, const int* box, bool full, bool top
         float w = anyMorph ? bandW(i, j) : 1.0F;
         float grain = splitLerp(g00, g10, g01, g11, u, v) +
                       w * kGrainFine * grainAt(s->cx * 16 + i, s->cz * 16 + j + 7919);
-        col = matColorLitG(cols ? cols[lz * 32 + lx] : none, dx, dz, grain);
+        float hue = splitLerp(h00, h10, h01, h11, u, v);
+        col = matColorLitG(cols ? cols[lz * 32 + lx] : none, dx, dz, grain, hue);
         if (w < 1.0F) col = lerpColor(splitColor(c00, c10, c01, c11, u, v), col, w);
 #else
         col = matColor(cols ? cols[lz * 32 + lx] : none, shadeOf(dx, dz));
@@ -1644,6 +1692,32 @@ Color spanColor(const Terrain::Span& t) {
   one.s[0] = t;
   return matColor(one, 1.0F);
 }
+Color spanLit(const Terrain::Span& t, float nx, float ny, float nz, int gx, int gz) {
+#ifdef RACER_TERRAIN_WIRE
+  (void)nx;
+  (void)ny;
+  (void)nz;
+  (void)gx;
+  (void)gz;
+  return spanColor(t);
+#else
+  Color base = spanColor(t);
+  bool snowy = t.mat == Terrain::MatSnow;
+  bool natural = snowy && (t.flags & 3) == 0;
+  // Height-field slope from the face normal. Vertical walls use a steep
+  // stand-in so the snow/rock blend still fires on cut faces.
+  float dhdx, dhdz;
+  if (ny > 0.08F) {
+    dhdx = -nx / ny;
+    dhdz = -nz / ny;
+  } else {
+    dhdx = -nx * 4.0F;
+    dhdz = -nz * 4.0F;
+  }
+  return litColorG(base.r, base.g, base.b, dhdx, dhdz, grainC(gx, gz) * 0.65F, hueAt(gx, gz),
+                   natural, snowy);
+#endif
+}
 }  // namespace
 
 // One cell as spans: a flat cap on every exposed span top, an underside under
@@ -1661,24 +1735,26 @@ void GroundRenderer::spanCell(FineSlot* s, int lx, int lz) {
   int* n = &s->detailVerts;
   Vec4* dv = dbufs[s->dbuf].v;
   Color* dc = dbufs[s->dbuf].c;
-  Color spanCol[Terrain::kMaxSpans];
+  Color spanTop[Terrain::kMaxSpans];
   for (int i = 0; i < c.n; i++) {
     const Terrain::Span& sp = c.s[i];
-    spanCol[i] = spanColor(sp);
+    spanTop[i] = spanLit(sp, 0.0F, 1.0F, 0.0F, gx, gz);
     bool topOpen = i == c.n - 1 || c.s[i + 1].bot > sp.top + 0.01F;
     if (topOpen) {
       pushQuad(dv, dc, n, kDetailVerts, Vec4(x0, sp.top, z0), Vec4(x1, sp.top, z0),
                Vec4(x1, sp.top, z1), Vec4(x0, sp.top, z1),
-               scaled(spanCol[i], i == c.n - 1 ? 0.97F : 0.50F));  // cave floor in shadow
+               scaled(spanTop[i], i == c.n - 1 ? 1.0F : 0.52F));  // cave floor in shadow
     }
     if (i > 0 && sp.bot > c.s[i - 1].top + 0.01F) {
       pushQuad(dv, dc, n, kDetailVerts, Vec4(x0, sp.bot, z0), Vec4(x1, sp.bot, z0),
-               Vec4(x1, sp.bot, z1), Vec4(x0, sp.bot, z1), scaled(spanCol[i], 0.40F));
+               Vec4(x1, sp.bot, z1), Vec4(x0, sp.bot, z1),
+               scaled(spanLit(sp, 0.0F, -1.0F, 0.0F, gx, gz), 0.55F));
     }
   }
-  // Walls: -x, +x, -z, +z.
+  // Walls: -x, +x, -z, +z. Shade from the sun and the wall normal.
   static const int ox[4] = {-1, 1, 0, 0}, oz[4] = {0, 0, -1, 1};
-  static const float shadeSide[4] = {0.66F, 0.80F, 0.60F, 0.74F};
+  static const float wallNx[4] = {-1.0F, 1.0F, 0.0F, 0.0F};
+  static const float wallNz[4] = {0.0F, 0.0F, -1.0F, 1.0F};
   const float cTop = c.n > 0 ? c.s[c.n - 1].top : -1e9F;
   for (int dir = 0; dir < 4; dir++) {
     // The neighbour by pointer: same chunk, else stored, else generated.
@@ -1721,9 +1797,10 @@ void GroundRenderer::spanCell(FineSlot* s, int lx, int lz) {
           // A wall piece under one of the neighbour's spans faces into a
           // cave: in shadow.
           bool roofed = j < nb.n && nb.n > 0 && gapEnd <= nb.s[nb.n - 1].top - 0.01F;
+          Color wall = spanLit(c.s[i], wallNx[dir], 0.0F, wallNz[dir], gx, gz);
           pushQuad(dv, dc, n, kDetailVerts, Vec4(ex0, cur, ez0), Vec4(ex1, cur, ez1),
                    Vec4(ex1, gapEnd, ez1), Vec4(ex0, gapEnd, ez0),
-                   scaled(spanCol[i], roofed ? shadeSide[dir] * 0.55F : shadeSide[dir]));
+                   roofed ? scaled(wall, 0.55F) : wall);
         }
         if (ntop > cur) cur = ntop;
       }

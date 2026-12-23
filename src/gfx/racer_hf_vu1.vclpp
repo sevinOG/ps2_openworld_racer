@@ -20,7 +20,10 @@
 ;          vertices are ST, RGBAQ, XYZ2. One buffer: the next xgkick waits
 ;          for the previous PATH1 transfer.
 ;   915/927 clip polygon UV A / B (V2)
-;   7      V2 UV scale (1/tile, 0, 1/tile, 0): u = x/tile, v = z/tile
+;   7      V2 UV scale (1/tile, height skew, 1/tile, 0)
+;   8      UV rotation (cos, sin, -sin, cos): world XZ rotated before the tile
+;          projection so the 8-unit repeat is not axis-aligned. Continuous
+;          in world space, so every LOD gets the same UV at a point.
 ;   760    16x16 mask, 256 words. 0 draws, nonzero skips (span detail).
 ;   830/842 clip polygon A, 12 verts
 ;   854/866 clip polygon B
@@ -51,15 +54,20 @@ in_hw_clip CLIP
     madd           vert,       m3,      vert[w]
 #endmacro
 
-; V2 MakeUV: world projection with height folded into both axes:
-; u = s*x + k*y and v = s*z + k*y, from 7(vi00) = (s k s 0). Walls still
-; move the UV as y changes so steep faces take texture from the side; only
-; walls whose tangent runs along (1 1) stay degenerate. Replaces the old
-; double mr32 which left v = 0.
+; V2 MakeUV: rotate world XZ by uvrot = (c, s, -s, c), then the height-
+; skewed tile projection u = s*rx + k*y, v = s*rz + k*y. Walls still move
+; the UV as y changes so steep faces take texture from the side. The
+; rotation is the same at every world point, so LOD rings cannot seam.
 #macro MakeUV: dst, w
-    mul            uvtmp,      w,       uvscale
-    mr32           uvtmp2,     uvtmp
-    add            dst,        uvtmp,   uvtmp2
+    sub            dst,        vf00,    vf00
+    mul.x          acc,        w[x],    uvrot[x]
+    madd.x         uvtmp,      w[z],    uvrot[z]
+    mul.x          acc,        w[x],    uvrot[y]
+    madd.x         uvtmp2,     w[z],    uvrot[w]
+    mul.x          dst,        uvtmp,   uvscale[x]
+    madd.x         dst,        w[y],    uvscale[y]
+    mul.y          dst,        uvtmp2,  uvscale[x]
+    madd.y         dst,        w[y],    uvscale[y]
 #endmacro
 
 #macro ShadeStore: dest
@@ -162,6 +170,7 @@ in_hw_clip CLIP
     lq             scale,      4(vi00)
     lq             guardv,     29(vi00)
     lq             uvscale,    7(vi00)
+    lq             uvrot,      8(vi00)
     iadd           bufsel,     vi00,    vi00
     iaddiu         one,        vi00,    1
     iaddiu         three,      vi00,    3
