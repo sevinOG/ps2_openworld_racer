@@ -34,6 +34,8 @@ bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look);
 unsigned zMethod();
 // Seconds since boot, advanced in drawSky (cloud scroll).
 float skyTime();
+// Horizontal wind (world units / second) matching the cloud scroll sense.
+void wind(float& x, float& z);
 
 // Hook for the terrain (V1 / V2), EE side. Fades a lit terrain vertex colour
 // toward the haze colour by its distance from the camera. Call it on every

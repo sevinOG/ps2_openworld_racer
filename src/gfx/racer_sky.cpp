@@ -428,6 +428,12 @@ bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look) {
 }
 unsigned zMethod() { return gZMethod; }
 float skyTime() { return gSkyTime; }
+void wind(float& x, float& z) {
+  // Clouds advance +azimuth. At azimuth 0 the sky tangent is +X, so snow
+  // drifts that way, with a light -Z lean so the streaks are not axis-locked.
+  x = 0.68F;
+  z = -0.16F;
+}
 
 }  // namespace Sky
 }  // namespace Racer

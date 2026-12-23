@@ -13,6 +13,7 @@
 #include "gfx/racer_sky.hpp"
 #include "racer_textures_gen.hpp"
 #include "racer_particles.hpp"
+#include "racer_weather.hpp"
 #ifdef RACER_V4_SPRAY
 #include <dma.h>
 #include <draw_buffers.h>
@@ -404,6 +405,7 @@ void init() {
 #ifdef RACER_V4_SPRAY
   makeSprayBatch();
 #endif
+  Weather::init();
   gInit = true;
 }
 
@@ -1167,6 +1169,9 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     // setZWrite(stapip, true);
     gTris += gSpray.n / 3;
   }
+#endif
+#if RACER_WEATHER_SNOW
+  Weather::updateAndDraw(stapip);
 #endif
   stapip->core.endRender();
   tyra_prof_wait_vif1();
