@@ -40,6 +40,18 @@ Right stick (on foot and in the ute only; machines use it for implements)
             back when you let go; on foot in first person the look stays.
 
 
+Navigation
+----------
+D-pad left  Show or hide the corner minimap. Works on foot and in every
+            vehicle. The bench and depot still use D-pad left for their
+            own sheets, so the map toggle is ignored while you sit there.
+
+            The map is heading-up: the arrow stays pointing up, the red
+            N tick turns with you. Crosses are nearby hills, the wax
+            bench, and parked machines. An orange mark is the world edge
+            when you are close to it.
+
+
 On foot (the penguin)
 ---------------------
 Left stick  Walk. Third person: move and turn relative to the camera.
