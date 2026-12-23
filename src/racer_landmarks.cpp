@@ -1,0 +1,437 @@
+// Map landmarks. Edit the tables below to move content when the world grows.
+// Spawn / machine / bench yard is kept clear: nothing sits inside
+// x [-20, 50], z [-36, 22].
+#include "racer_landmarks.hpp"
+
+#include <math.h>
+
+#include "racer_solid.hpp"
+#include "racer_terrain.hpp"
+
+namespace Racer {
+namespace Landmarks {
+
+using Tyra::Color;
+using Tyra::Vec4;
+using Solid::V3;
+
+namespace {
+
+// ---- placement tables (world units; 1 m ~= 1.22) ----
+
+struct Ramp {
+  float x, z;     // centre of the low lip
+  float yaw;      // climb direction, 0 = +z (same as the ute)
+  float length;
+  float width;
+  float rise;     // lip height above the terrain at the low lip
+};
+
+struct Bridge {
+  float x, z;     // deck centre
+  float yaw;      // span direction, 0 = +z
+  float length;   // deck length along yaw
+  float width;
+  float approach; // ramp-on length at each end
+};
+
+struct Cabin {
+  float x, z;
+  float yaw;
+  float w, d, h;  // width (right), depth (forward), wall height
+};
+
+struct Lake {
+  float x, z;
+  float radius;
+};
+
+struct Pole {
+  float x, z;
+  unsigned char kind;  // 0 trail, 1 start/finish, 2 jump warning
+};
+
+// Jump ramps on the south loop, clear of the yard.
+const Ramp kRamps[] = {
+    {48.0F, -52.0F, 1.15F, 11.0F, 5.2F, 2.4F},
+    {68.0F, -78.0F, 2.55F, 12.5F, 5.4F, 2.8F},
+    {86.0F, -128.0F, 3.05F, 10.0F, 5.0F, 2.2F},
+};
+const int kRampN = static_cast<int>(sizeof(kRamps) / sizeof(kRamps[0]));
+
+// Wooden bridge over the gully at x ~= -100, z ~= -84.
+const Bridge kBridges[] = {
+    {-100.0F, -86.0F, 0.0F, 28.0F, 5.6F, 7.0F},
+};
+const int kBridgeN = static_cast<int>(sizeof(kBridges) / sizeof(kBridges[0]));
+
+// Small village on the north-west flat.
+const Cabin kCabins[] = {
+    {-156.0F, 168.0F, 0.20F, 6.4F, 5.2F, 3.4F},
+    {-146.0F, 174.0F, -0.35F, 5.6F, 4.8F, 3.1F},
+    {-152.0F, 180.0F, 1.10F, 5.0F, 4.4F, 2.9F},
+};
+const int kCabinN = static_cast<int>(sizeof(kCabins) / sizeof(kCabins[0]));
+
+const Lake kLakes[] = {
+    {100.0F, -170.0F, 18.0F},
+};
+const int kLakeN = static_cast<int>(sizeof(kLakes) / sizeof(kLakes[0]));
+
+// Loop: yard south -> ramps -> lake -> bridge -> village -> yard west.
+const Pole kPoles[] = {
+    {8.0F, -40.0F, 1},    {28.0F, -46.0F, 0},   {48.0F, -52.0F, 2},
+    {62.0F, -66.0F, 0},   {68.0F, -78.0F, 2},   {78.0F, -104.0F, 0},
+    {86.0F, -128.0F, 2},  {96.0F, -148.0F, 0},  {118.0F, -170.0F, 0},
+    {100.0F, -192.0F, 0}, {60.0F, -188.0F, 0},  {10.0F, -176.0F, 0},
+    {-40.0F, -150.0F, 0}, {-78.0F, -120.0F, 0}, {-100.0F, -108.0F, 0},
+    {-100.0F, -64.0F, 0}, {-118.0F, -20.0F, 0}, {-140.0F, 40.0F, 0},
+    {-150.0F, 100.0F, 0}, {-150.0F, 150.0F, 0}, {-128.0F, 188.0F, 0},
+    {-80.0F, 120.0F, 0},  {-40.0F, 50.0F, 0},   {-16.0F, 8.0F, 1},
+};
+const int kPoleN = static_cast<int>(sizeof(kPoles) / sizeof(kPoles[0]));
+
+constexpr float kRampCull = 240.0F;
+constexpr float kBridgeCull = 280.0F;
+constexpr float kCabinCull = 260.0F;
+constexpr float kLakeCull = 340.0F;
+constexpr float kPoleCull = 200.0F;
+constexpr float kPoleFar = 120.0F;
+
+inline float terrainY(float x, float z) { return Terrain::heightAt(x, z); }
+inline float genY(float x, float z) { return Terrain::generator(x, z); }
+
+inline void axes(float yaw, float* s, float* c) {
+  *s = sinf(yaw);
+  *c = cosf(yaw);
+}
+
+// Local along (+forward) and lateral for a yawed landmark.
+inline void toLocal(float x, float z, float ox, float oz, float yaw, float* along,
+                    float* lat) {
+  float s, c;
+  axes(yaw, &s, &c);
+  float dx = x - ox;
+  float dz = z - oz;
+  *along = dx * s + dz * c;
+  *lat = dx * c - dz * s;
+}
+
+inline V3 worldP(float ox, float oy, float oz, float yaw, float along, float up,
+                 float lat) {
+  float s, c;
+  axes(yaw, &s, &c);
+  return V3(ox + lat * c + along * s, oy + up, oz - lat * s + along * c);
+}
+
+inline bool nearCam(const Vec4& cam, float x, float z, float r) {
+  float dx = cam.x - x;
+  float dz = cam.z - z;
+  return dx * dx + dz * dz <= r * r;
+}
+
+float rampBaseY(const Ramp& r) { return genY(r.x, r.z); }
+
+float bridgeDeckY(const Bridge& b) {
+  float s, c;
+  axes(b.yaw, &s, &c);
+  float half = b.length * 0.5F;
+  float h0 = genY(b.x - s * half, b.z - c * half);
+  float h1 = genY(b.x + s * half, b.z + c * half);
+  float deck = h0 > h1 ? h0 : h1;
+  return deck + 0.35F;
+}
+
+float lakeIceY(const Lake& L) {
+  float rim = 1.0e9F;
+  for (int i = 0; i < 8; i++) {
+    float a = static_cast<float>(i) * 0.78539816F;
+    float h = genY(L.x + L.radius * cosf(a), L.z + L.radius * sinf(a));
+    if (h < rim) rim = h;
+  }
+  float floor = genY(L.x, L.z);
+  float ice = rim - 0.20F;
+  if (ice < floor + 0.45F) ice = floor + 0.45F;
+  return ice;
+}
+
+float rampSurface(const Ramp& r, float x, float z) {
+  float along, lat;
+  toLocal(x, z, r.x, r.z, r.yaw, &along, &lat);
+  if (along < 0.0F || along > r.length) return -1.0e9F;
+  if (fabsf(lat) > r.width * 0.5F) return -1.0e9F;
+  float t = along / r.length;
+  return rampBaseY(r) + t * r.rise;
+}
+
+float bridgeSurface(const Bridge& b, float x, float z) {
+  float along, lat;
+  toLocal(x, z, b.x, b.z, b.yaw, &along, &lat);
+  float half = b.length * 0.5F;
+  float hw = b.width * 0.5F;
+  if (fabsf(lat) > hw) return -1.0e9F;
+  float deck = bridgeDeckY(b);
+  if (along >= -half && along <= half) return deck;
+  float extra = 0.0F;
+  if (along < -half) extra = -half - along;
+  else extra = along - half;
+  if (extra > b.approach) return -1.0e9F;
+  float endAlong = along < 0.0F ? -half - b.approach : half + b.approach;
+  float ex = b.x;
+  float ez = b.z;
+  float s, c;
+  axes(b.yaw, &s, &c);
+  ex += s * endAlong;
+  ez += c * endAlong;
+  float ground = genY(ex, ez);
+  float t = extra / b.approach;  // 0 at deck end, 1 at ground end
+  return deck + (ground - deck) * t;
+}
+
+float lakeSurface(const Lake& L, float x, float z) {
+  float dx = x - L.x;
+  float dz = z - L.z;
+  if (dx * dx + dz * dz > L.radius * L.radius) return -1.0e9F;
+  return lakeIceY(L);
+}
+
+void emitQuad(const V3& a, const V3& b, const V3& c, const V3& d, const Color& col) {
+  Solid::quad(Solid::Body, a, b, c, d, col);
+}
+
+void emitBox(float ox, float oy, float oz, float yaw, float halfF, float halfU,
+             float halfR, const Color& col) {
+  V3 p[8];
+  int n = 0;
+  for (int iu = 0; iu < 2; iu++) {
+    float u = iu ? halfU : -halfU;
+    for (int ia = -1; ia <= 1; ia += 2) {
+      for (int ir = -1; ir <= 1; ir += 2) {
+        p[n++] = worldP(ox, oy, oz, yaw, halfF * static_cast<float>(ia), u,
+                        halfR * static_cast<float>(ir));
+      }
+    }
+  }
+  // p: u- then u+, each ( -f-r, -f+r, +f-r, +f+r ) wait: ia outer, ir inner
+  // n: 0 -u-f-r, 1 -u-f+r, 2 -u+f-r, 3 -u+f+r, 4 +u-f-r, 5 +u-f+r, 6 +u+f-r, 7 +u+f+r
+  emitQuad(p[4], p[5], p[7], p[6], col);  // top
+  emitQuad(p[0], p[2], p[3], p[1], col);  // bottom
+  emitQuad(p[0], p[1], p[5], p[4], col);  // -forward
+  emitQuad(p[2], p[6], p[7], p[3], col);  // +forward
+  emitQuad(p[0], p[4], p[6], p[2], col);  // -right
+  emitQuad(p[1], p[3], p[7], p[5], col);  // +right
+}
+
+void drawRamp(const Ramp& r) {
+  Color wood(168.0F, 112.0F, 62.0F);
+  Color lip(214.0F, 176.0F, 64.0F);
+  Color side(132.0F, 86.0F, 48.0F);
+  float base = rampBaseY(r);
+  float hw = r.width * 0.5F;
+  V3 bL = worldP(r.x, base, r.z, r.yaw, 0.0F, 0.04F, -hw);
+  V3 bR = worldP(r.x, base, r.z, r.yaw, 0.0F, 0.04F, hw);
+  V3 tL = worldP(r.x, base, r.z, r.yaw, r.length, r.rise, -hw);
+  V3 tR = worldP(r.x, base, r.z, r.yaw, r.length, r.rise, hw);
+  emitQuad(bL, bR, tR, tL, wood);
+  // Underside / lip face so the kicker reads from the side.
+  V3 tL0 = worldP(r.x, base, r.z, r.yaw, r.length, 0.04F, -hw);
+  V3 tR0 = worldP(r.x, base, r.z, r.yaw, r.length, 0.04F, hw);
+  emitQuad(tL, tR, tR0, tL0, lip);
+  emitQuad(bL, tL, tL0, worldP(r.x, base, r.z, r.yaw, 0.0F, 0.0F, -hw), side);
+  emitQuad(bR, worldP(r.x, base, r.z, r.yaw, 0.0F, 0.0F, hw), tR0, tR, side);
+}
+
+void drawBridge(const Bridge& b) {
+  Color deckC(150.0F, 102.0F, 58.0F);
+  Color railC(118.0F, 78.0F, 42.0F);
+  Color postC(96.0F, 64.0F, 36.0F);
+  float deck = bridgeDeckY(b);
+  float half = b.length * 0.5F;
+  float hw = b.width * 0.5F;
+  V3 aL = worldP(b.x, deck, b.z, b.yaw, -half, 0.0F, -hw);
+  V3 aR = worldP(b.x, deck, b.z, b.yaw, -half, 0.0F, hw);
+  V3 bL = worldP(b.x, deck, b.z, b.yaw, half, 0.0F, -hw);
+  V3 bR = worldP(b.x, deck, b.z, b.yaw, half, 0.0F, hw);
+  emitQuad(aL, aR, bR, bL, deckC);
+  // Thin deck thickness.
+  V3 aL2 = worldP(b.x, deck, b.z, b.yaw, -half, -0.28F, -hw);
+  V3 aR2 = worldP(b.x, deck, b.z, b.yaw, -half, -0.28F, hw);
+  V3 bL2 = worldP(b.x, deck, b.z, b.yaw, half, -0.28F, -hw);
+  V3 bR2 = worldP(b.x, deck, b.z, b.yaw, half, -0.28F, hw);
+  emitQuad(aL, bL, bL2, aL2, railC);
+  emitQuad(aR, aR2, bR2, bR, railC);
+  // Rails and a few posts.
+  const float railH = 1.05F;
+  float s, c;
+  axes(b.yaw, &s, &c);
+  float lx = b.x - c * (hw - 0.12F);
+  float lz = b.z + s * (hw - 0.12F);
+  float rx = b.x + c * (hw - 0.12F);
+  float rz = b.z - s * (hw - 0.12F);
+  emitBox(lx, deck + railH, lz, b.yaw, half, 0.07F, 0.07F, railC);
+  emitBox(rx, deck + railH, rz, b.yaw, half, 0.07F, 0.07F, railC);
+  for (int i = 0; i < 5; i++) {
+    float t = -half + (b.length * static_cast<float>(i) / 4.0F);
+    float px = b.x + s * t;
+    float pz = b.z + c * t;
+    float gy = genY(px, pz);
+    float postH = deck - gy;
+    if (postH < 0.4F) postH = 0.4F;
+    emitBox(px - c * (hw - 0.18F), gy + postH * 0.5F, pz + s * (hw - 0.18F), b.yaw,
+            0.12F, postH * 0.5F, 0.12F, postC);
+    emitBox(px + c * (hw - 0.18F), gy + postH * 0.5F, pz - s * (hw - 0.18F), b.yaw,
+            0.12F, postH * 0.5F, 0.12F, postC);
+  }
+  // Approaches.
+  for (int e = 0; e < 2; e++) {
+    float sign = e == 0 ? -1.0F : 1.0F;
+    float a0 = sign * half;
+    float a1 = sign * (half + b.approach);
+    float x1 = b.x + s * a1;
+    float z1 = b.z + c * a1;
+    float g1 = genY(x1, z1);
+    V3 dL = worldP(b.x, deck, b.z, b.yaw, a0, 0.0F, -hw);
+    V3 dR = worldP(b.x, deck, b.z, b.yaw, a0, 0.0F, hw);
+    V3 gL = worldP(b.x, g1, b.z, b.yaw, a1, 0.04F, -hw);
+    V3 gR = worldP(b.x, g1, b.z, b.yaw, a1, 0.04F, hw);
+    if (e == 0) emitQuad(gL, gR, dR, dL, deckC);
+    else emitQuad(dL, dR, gR, gL, deckC);
+  }
+}
+
+void drawCabin(const Cabin& c) {
+  Color wall(142.0F, 92.0F, 54.0F);
+  Color roof(92.0F, 58.0F, 40.0F);
+  Color door(72.0F, 48.0F, 32.0F);
+  float gy = genY(c.x, c.z);
+  float hf = c.d * 0.5F;
+  float hr = c.w * 0.5F;
+  emitBox(c.x, gy + c.h * 0.5F, c.z, c.yaw, hf, c.h * 0.5F, hr, wall);
+  // Door on the +forward face.
+  float ds, dc;
+  axes(c.yaw, &ds, &dc);
+  emitBox(c.x + ds * hf, gy + 1.05F, c.z + dc * hf, c.yaw, 0.06F, 1.05F, 0.55F, door);
+  // Pitched roof: two quads meeting at a ridge.
+  float ridge = c.h + 1.35F;
+  V3 fl = worldP(c.x, gy, c.z, c.yaw, hf + 0.25F, c.h, -hr - 0.25F);
+  V3 fr = worldP(c.x, gy, c.z, c.yaw, hf + 0.25F, c.h, hr + 0.25F);
+  V3 bl = worldP(c.x, gy, c.z, c.yaw, -hf - 0.25F, c.h, -hr - 0.25F);
+  V3 br = worldP(c.x, gy, c.z, c.yaw, -hf - 0.25F, c.h, hr + 0.25F);
+  V3 ridgeF = worldP(c.x, gy, c.z, c.yaw, hf + 0.25F, ridge, 0.0F);
+  V3 ridgeB = worldP(c.x, gy, c.z, c.yaw, -hf - 0.25F, ridge, 0.0F);
+  emitQuad(fl, ridgeF, ridgeB, bl, roof);
+  emitQuad(fr, br, ridgeB, ridgeF, roof);
+  emitQuad(fl, fr, ridgeF, ridgeF, roof);
+  emitQuad(bl, ridgeB, ridgeB, br, roof);
+}
+
+void drawLake(const Lake& L) {
+  Color ice(168.0F, 206.0F, 222.0F);
+  Color rim(196.0F, 220.0F, 230.0F);
+  float y = lakeIceY(L) + 0.03F;
+  const int n = 10;
+  V3 mid(L.x, y, L.z);
+  V3 prev(L.x + L.radius, y, L.z);
+  for (int i = 1; i <= n; i++) {
+    float a = (static_cast<float>(i) / static_cast<float>(n)) * 6.2831853F;
+    V3 cur(L.x + L.radius * cosf(a), y, L.z + L.radius * sinf(a));
+    Solid::tri(Solid::Body, mid, prev, cur, ice);
+    prev = cur;
+  }
+  // A slightly larger pale ring so the shore reads against snow.
+  float r0 = L.radius;
+  float r1 = L.radius + 1.6F;
+  prev = V3(L.x + r0, y - 0.01F, L.z);
+  V3 prevO(L.x + r1, y - 0.02F, L.z);
+  for (int i = 1; i <= n; i++) {
+    float a = (static_cast<float>(i) / static_cast<float>(n)) * 6.2831853F;
+    V3 cur(L.x + r0 * cosf(a), y - 0.01F, L.z + r0 * sinf(a));
+    V3 curO(L.x + r1 * cosf(a), y - 0.02F, L.z + r1 * sinf(a));
+    emitQuad(prev, cur, curO, prevO, rim);
+    prev = cur;
+    prevO = curO;
+  }
+}
+
+void drawPole(const Pole& p, bool far) {
+  Color post(210.0F, 206.0F, 198.0F);
+  Color band(196.0F, 48.0F, 42.0F);
+  Color start(48.0F, 92.0F, 168.0F);
+  Color jump(220.0F, 168.0F, 36.0F);
+  float gy = genY(p.x, p.z);
+  float h = far ? 2.4F : 3.1F;
+  emitBox(p.x, gy + h * 0.5F, p.z, 0.0F, 0.09F, h * 0.5F, 0.09F, post);
+  if (far) return;
+  Color flag = p.kind == 1 ? start : (p.kind == 2 ? jump : band);
+  V3 a(p.x + 0.09F, gy + h - 0.15F, p.z);
+  V3 b(p.x + 1.15F, gy + h - 0.35F, p.z);
+  V3 c(p.x + 1.15F, gy + h - 0.95F, p.z);
+  V3 d(p.x + 0.09F, gy + h - 0.75F, p.z);
+  emitQuad(a, b, c, d, flag);
+}
+
+}  // namespace
+
+float rideY(float x, float z) {
+  float h = terrainY(x, z);
+  for (int i = 0; i < kRampN; i++) {
+    float s = rampSurface(kRamps[i], x, z);
+    if (s > h) h = s;
+  }
+  for (int i = 0; i < kBridgeN; i++) {
+    float s = bridgeSurface(kBridges[i], x, z);
+    if (s > h) h = s;
+  }
+  for (int i = 0; i < kLakeN; i++) {
+    float s = lakeSurface(kLakes[i], x, z);
+    if (s > h) h = s;
+  }
+  return h;
+}
+
+void block(float* x, float* z, float r) {
+  for (int i = 0; i < kCabinN; i++) {
+    const Cabin& c = kCabins[i];
+    float along, lat;
+    toLocal(*x, *z, c.x, c.z, c.yaw, &along, &lat);
+    float hf = c.d * 0.5F + r;
+    float hr = c.w * 0.5F + r;
+    if (fabsf(along) >= hf || fabsf(lat) >= hr) continue;
+    float penF = hf - fabsf(along);
+    float penR = hr - fabsf(lat);
+    float s, cs;
+    axes(c.yaw, &s, &cs);
+    if (penF < penR) {
+      float dir = along >= 0.0F ? 1.0F : -1.0F;
+      *x += s * dir * penF;
+      *z += cs * dir * penF;
+    } else {
+      float dir = lat >= 0.0F ? 1.0F : -1.0F;
+      *x += cs * dir * penR;
+      *z -= s * dir * penR;
+    }
+  }
+}
+
+void draw(const Vec4& cam) {
+  for (int i = 0; i < kLakeN; i++) {
+    if (nearCam(cam, kLakes[i].x, kLakes[i].z, kLakeCull)) drawLake(kLakes[i]);
+  }
+  for (int i = 0; i < kRampN; i++) {
+    if (nearCam(cam, kRamps[i].x, kRamps[i].z, kRampCull)) drawRamp(kRamps[i]);
+  }
+  for (int i = 0; i < kBridgeN; i++) {
+    if (nearCam(cam, kBridges[i].x, kBridges[i].z, kBridgeCull)) drawBridge(kBridges[i]);
+  }
+  for (int i = 0; i < kCabinN; i++) {
+    if (nearCam(cam, kCabins[i].x, kCabins[i].z, kCabinCull)) drawCabin(kCabins[i]);
+  }
+  for (int i = 0; i < kPoleN; i++) {
+    if (!nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleCull)) continue;
+    bool far = !nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleFar);
+    drawPole(kPoles[i], far);
+  }
+}
+
+}  // namespace Landmarks
+}  // namespace Racer

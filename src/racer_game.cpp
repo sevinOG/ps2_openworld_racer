@@ -17,6 +17,7 @@
 #include "racer_slope.hpp"
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
+#include "racer_landmarks.hpp"
 #include "racer_audio.hpp"
 #ifdef RACER_BENCH
 #include "racer_bench.hpp"
@@ -1033,8 +1034,9 @@ void RacerGame::updateOnFoot(float dt) {
   }
   playerPos += move * kWalk * dt;
   clampToWorld(&playerPos);
+  Landmarks::block(&playerPos.x, &playerPos.z, 0.55F);
 
-  float ground = Terrain::heightAt(playerPos.x, playerPos.z);
+  float ground = Landmarks::rideY(playerPos.x, playerPos.z);
   bool grounded = playerVelY <= 0.0F && playerPos.y <= ground + 0.12F;
   if (grounded && engine->pad.getClicked().Cross) {
     playerVelY = 8.6F;
@@ -1205,6 +1207,7 @@ void RacerGame::updateInCar(float dt) {
   carPos.x += s * carSpeed * dt;
   carPos.z += c * carSpeed * dt;
   clampToWorld(&carPos);
+  Landmarks::block(&carPos.x, &carPos.z, 2.15F);
 
   const float* wx = kWheelX;
   const float* wz = kWheelZ;
@@ -1216,7 +1219,7 @@ void RacerGame::updateInCar(float dt) {
   for (int i = 0; i < 4; i++) {
     float x = carPos.x + c * wx[i] + s * wz[i];
     float z = carPos.z - s * wx[i] + c * wz[i];
-    groundY[i] = Terrain::heightAt(x, z);
+    groundY[i] = Landmarks::rideY(x, z);
     kSum += cornerSpring(corners[i]);
   }
   // Static sag. The ute's suspension is half the size of the old buggy's
@@ -1278,6 +1281,7 @@ void RacerGame::updateInCar(float dt) {
     float cs = sinf(carYaw), cc = cosf(carYaw);
     carPos.x += cs * carSlideFwd * dt + cc * carSlideLat * dt;
     carPos.z += cc * carSlideFwd * dt - cs * carSlideLat * dt;
+    Landmarks::block(&carPos.x, &carPos.z, 2.15F);
     // A wheel that the plant left buried (a dip deeper than the strut
     // travel) gets the chassis lifted onto it. An airborne chassis is
     // dropped back onto the highest tire.
@@ -1290,7 +1294,7 @@ void RacerGame::updateInCar(float dt) {
     if (worst > sag + 0.04F) carPos.y += worst - sag;
     else if (least < -0.08F) carPos.y += least + 0.03F;
     float belly = carPos.y - 0.18F;
-    float mid = Terrain::heightAt(carPos.x, carPos.z);
+    float mid = Landmarks::rideY(carPos.x, carPos.z);
     if (belly < mid) carPos.y += mid - belly;
 #ifdef RACER_TEST_HILL
     {
@@ -1314,7 +1318,7 @@ void RacerGame::updateInCar(float dt) {
 // to the machine over it.
 void RacerGame::keepCamOverGround() {
   const float kClear = 1.2F;
-  float g = Terrain::heightAt(camPos.x, camPos.z);
+  float g = Landmarks::rideY(camPos.x, camPos.z);
   if (camPos.y < g + kClear) camPos.y = g + kClear;
   // The far half of the sight line only: near the machine the look point
   // sits at blade height, often below the ground around a cut.
@@ -1323,7 +1327,7 @@ void RacerGame::keepCamOverGround() {
     float px = camPos.x + (camLook.x - camPos.x) * t;
     float pz = camPos.z + (camLook.z - camPos.z) * t;
     float py = camPos.y + (camLook.y - camPos.y) * t;
-    float gh = Terrain::heightAt(px, pz) + 0.4F;
+    float gh = Landmarks::rideY(px, pz) + 0.4F;
     if (gh > py) camPos.y += (gh - py) / (1.0F - t);
   }
 }
@@ -5433,6 +5437,7 @@ void RacerGame::loop() {
 #ifndef RACER_EXCAV_WIRE
   // M16: solid machines (built during the draws above) go to VU1 after the
   // ground chain and before the line batch, over StaPip's own programs.
+  Landmarks::draw(camPos);
   Solid::drawAll(&stapip);
 #endif
 #ifdef RACER_V2_TEXDEMO
