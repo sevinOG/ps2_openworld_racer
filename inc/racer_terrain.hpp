@@ -74,6 +74,8 @@ float generatedCell(int ix, int iz);
 // surfaceColor: base albedo (0..255) for untouched natural ground at (x, z, h).
 float trailBlend(float x, float z);
 float lakeBlend(float x, float z);
+// True on the driveable frozen sheet of Mirror Lake or South Tarn.
+bool isIceAt(float x, float z);
 void surfaceColor(float x, float z, float h, float* r, float* g, float* b);
 
 void init();

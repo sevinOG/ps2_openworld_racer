@@ -1,4 +1,5 @@
 #include "racer_sky.hpp"
+#include "racer_terrain.hpp"
 
 #include <dma.h>
 #include <draw_tests.h>
@@ -333,6 +334,49 @@ void fogTerrain(Tyra::Color& c, float x, float y, float z) {
   c.b += (kHaze.b - c.b) * f;
 }
 
+namespace {
+
+bool meshHitsLake(float minX, float maxX, float minZ, float maxZ) {
+  // Mirror Lake ~ (-360, 260) and South Tarn ~ (560, -560), with shore pad.
+  const bool mirror = !(maxX < -520.0F || minX > -200.0F || maxZ < 130.0F || minZ > 400.0F);
+  const bool tarn = !(maxX < 470.0F || minX > 650.0F || maxZ < -650.0F || minZ > -470.0F);
+  return mirror || tarn;
+}
+
+// View sheen and sun glint. No sqrt: graze and spec use squared lengths.
+void iceShade(Tyra::Color& c, float x, float y, float z) {
+  float cover = Terrain::lakeBlend(x, z);
+  if (cover < 0.08F) return;
+  float dx = gEye.x - x, dy = gEye.y - y, dz = gEye.z - z;
+  float d2 = dx * dx + dy * dy + dz * dz;
+  if (d2 < 1.0e-4F) return;
+  float graze = (dx * dx + dz * dz) / d2;
+  float fres = graze * graze;
+  float t = cover * (0.08F + 0.34F * fres);
+  c.r += (kHaze.r - c.r) * t;
+  c.g += (kHaze.g + 6.0F - c.g) * t;
+  c.b += (kHaze.b + 10.0F - c.b) * t;
+  // Flat-ice reflection of the view ray, compared with the lighting sun.
+  float rx = -dx, ry = dy, rz = -dz;
+  float dot = rx * kSunX + ry * kSunY + rz * kSunZ;
+  if (dot <= 0.0F) return;
+  float spec = (dot * dot) / d2;
+  if (spec < 0.86F) return;
+  float g = (spec - 0.86F) / 0.14F;
+  g = g * g * cover;
+  c.r += (255.0F - c.r) * g;
+  c.g += (248.0F - c.g) * g;
+  c.b += (230.0F - c.b) * g;
+}
+
+void iceShadeMesh(Tyra::Color* cols, const Tyra::Vec4* verts, unsigned n,
+                  float minX, float maxX, float minZ, float maxZ) {
+  if (!gEyeSet || !meshHitsLake(minX, maxX, minZ, maxZ)) return;
+  for (unsigned k = 0; k < n; k++) iceShade(cols[k], verts[k].x, verts[k].y, verts[k].z);
+}
+
+}  // namespace
+
 void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
                     unsigned n) {
   if (!out || !src || n == 0) return;
@@ -363,6 +407,7 @@ void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* 
   float far2 = fx * fx + fy * fy + fz * fz;
   if (far2 <= kFogStart * kFogStart) {
     for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    iceShadeMesh(out, verts, n, minX, maxX, minZ, maxZ);
     return;
   }
   if (near2 >= kFogEnd * kFogEnd) {
@@ -374,8 +419,10 @@ void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* 
     }
     return;
   }
+  const bool ice = meshHitsLake(minX, maxX, minZ, maxZ);
   for (unsigned k = 0; k < n; k++) {
     out[k] = src[k];
+    if (ice) iceShade(out[k], verts[k].x, verts[k].y, verts[k].z);
     fogTerrain(out[k], verts[k].x, verts[k].y, verts[k].z);
   }
 }
