@@ -410,14 +410,10 @@ int updateChain(Mesh& m) {
     c->tintCap = 0;
     c->fog = nullptr;
     c->fogCap = 0;
-<<<<<<< HEAD
-    c->fogEyeX = c->fogEyeY = c->fogEyeZ = 0.0F;
-=======
     c->fogEyeX = 0.0F;
     c->fogEyeY = 0.0F;
     c->fogEyeZ = 0.0F;
     c->fogCount = 0;
->>>>>>> e9a70edfafafa89a57c013903e1a57a2323d86f5
     c->fogValid = false;
     c->fogAabbValid = false;
     *m.chain = c;
@@ -435,17 +431,7 @@ int updateChain(Mesh& m) {
   src = tintMesh(c, m);
 #endif
   const unsigned fogCapWas = c->fogCap;
-<<<<<<< HEAD
-  Tyra::Color* fogged = fogMesh(c, m, src);
-  if (haveCam) {
-    c->fogEyeX = camEye.x;
-    c->fogEyeY = camEye.y;
-    c->fogEyeZ = camEye.z;
-    c->fogValid = true;
-  }
-=======
   Tyra::Color* fogged = fogMesh(c, m, src, dirty);
->>>>>>> e9a70edfafafa89a57c013903e1a57a2323d86f5
   if (c->fogCap != fogCapWas) dirty = true;
   // Camera motion changes fog even when the mesh is still. The chain REFs
   // the fog buffer, so a colour rewrite is enough unless the tags must move.
