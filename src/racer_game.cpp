@@ -4787,17 +4787,17 @@ void RacerGame::drawBubbles(float dt) {
 void RacerGame::drawMinimap() {
 #ifndef RACER_EE_LINES
   if (!mapVisible || atBench) return;
-  Hud::Blip blips[16];
+  Hud::Blip blips[24];
   int n = 0;
-  for (int i = 0; i < Hud::kPlaceCount && n < 16; i++) blips[n++] = Hud::kPlaces[i];
-  if (n < 16) {
+  for (int i = 0; i < Hud::kPlaceCount && n < 24; i++) blips[n++] = Hud::kPlaces[i];
+  if (n < 24) {
     blips[n].x = benchPos.x;
     blips[n].z = benchPos.z;
     blips[n].kind = Hud::BlipBench;
     n++;
   }
   auto addMachine = [&](float x, float z) {
-    if (n >= 16) return;
+    if (n >= 24) return;
     blips[n].x = x;
     blips[n].z = z;
     blips[n].kind = Hud::BlipMachine;

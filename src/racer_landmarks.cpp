@@ -57,20 +57,36 @@ const Ramp kRamps[] = {
     {48.0F, -52.0F, 1.15F, 11.0F, 5.2F, 2.4F},
     {68.0F, -78.0F, 2.55F, 12.5F, 5.4F, 2.8F},
     {86.0F, -128.0F, 3.05F, 10.0F, 5.0F, 2.2F},
+    // Expanded 4 km world jump ramps (Timber Valley & Summit Overlook).
+    {60.0F, -360.0F, -1.52F, 13.0F, 5.8F, 2.9F},
+    {-240.0F, -295.0F, -1.05F, 12.0F, 5.6F, 2.6F},
+    {345.0F, 430.0F, -2.10F, 13.0F, 5.6F, 3.0F},
 };
 const int kRampN = static_cast<int>(sizeof(kRamps) / sizeof(kRamps[0]));
 
 // Wooden bridge over the gully at x ~= -100, z ~= -84.
 const Bridge kBridges[] = {
     {-100.0F, -86.0F, 0.0F, 28.0F, 5.6F, 7.0F},
+    // Timber Valley crossing bridge along the south straightaway.
+    {180.0F, -368.0F, 1.57F, 30.0F, 6.2F, 7.5F},
+    // Mirror Lake east shore pier / boardwalk bridge.
+    {-248.0F, 224.0F, -1.20F, 22.0F, 5.4F, 6.0F},
 };
 const int kBridgeN = static_cast<int>(sizeof(kBridges) / sizeof(kBridges[0]));
 
 // Small village on the north-west flat.
 const Cabin kCabins[] = {
+    // North-west Cabin Village
     {-156.0F, 168.0F, 0.20F, 6.4F, 5.2F, 3.4F},
     {-146.0F, 174.0F, -0.35F, 5.6F, 4.8F, 3.1F},
     {-152.0F, 180.0F, 1.10F, 5.0F, 4.4F, 2.9F},
+    // Mirror Lake East Shore Warming Lodge
+    {-218.0F, 206.0F, -1.10F, 7.2F, 5.6F, 3.6F},
+    {-224.0F, 236.0F, -0.45F, 5.4F, 4.6F, 3.0F},
+    // Summit Overlook Alpine Chalet
+    {374.0F, 452.0F, -2.35F, 7.0F, 5.4F, 3.5F},
+    // South Tarn Outpost
+    {485.0F, -530.0F, 0.80F, 6.2F, 5.0F, 3.2F},
 };
 const int kCabinN = static_cast<int>(sizeof(kCabins) / sizeof(kCabins[0]));
 
@@ -89,6 +105,19 @@ const Pole kPoles[] = {
     {-100.0F, -64.0F, 0}, {-118.0F, -20.0F, 0}, {-140.0F, 40.0F, 0},
     {-150.0F, 100.0F, 0}, {-150.0F, 150.0F, 0}, {-128.0F, 188.0F, 0},
     {-80.0F, 120.0F, 0},  {-40.0F, 50.0F, 0},   {-16.0F, 8.0F, 1},
+    // Grand Alpine Loop trail markers (4 km world).
+    {-190.0F, 190.0F, 0}, {-235.0F, 215.0F, 1}, {-300.0F, 160.0F, 0},
+    {-360.0F, 125.0F, 0}, {-435.0F, 185.0F, 0}, {-500.0F, 250.0F, 0},
+    {-435.0F, 345.0F, 0}, {-360.0F, 420.0F, 0}, {-240.0F, 470.0F, 0},
+    {-120.0F, 510.0F, 0}, {20.0F, 502.0F, 0},   {160.0F, 490.0F, 0},
+    {265.0F, 466.0F, 0},  {360.0F, 440.0F, 1},  {455.0F, 345.0F, 0},
+    {540.0F, 250.0F, 0},  {575.0F, 115.0F, 0},  {600.0F, -20.0F, 0},
+    {545.0F, -155.0F, 0}, {480.0F, -280.0F, 0}, {350.0F, -330.0F, 0},
+    {220.0F, -370.0F, 0}, {60.0F, -360.0F, 2},  {-100.0F, -355.0F, 0},
+    {-240.0F, -295.0F, 2},{-360.0F, -230.0F, 0},{-345.0F, -125.0F, 0},
+    {-330.0F, -20.0F, 0}, {-275.0F, 40.0F, 0},  {-220.0F, 95.0F, 0},
+    // Spawn Connector Spur markers
+    {40.0F, -210.0F, 0},  {110.0F, -310.0F, 0},
 };
 const int kPoleN = static_cast<int>(sizeof(kPoles) / sizeof(kPoles[0]));
 
@@ -424,6 +453,102 @@ void draw(const Vec4& cam) {
     if (!nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleCull)) continue;
     bool far = !nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleFar);
     drawPole(kPoles[i], far);
+  }
+
+  // Summit Overlook Beacon Tower at (360, 440) u (visible landmark from afar).
+  if (nearCam(cam, 360.0F, 440.0F, 260.0F)) {
+    float bx = 360.0F, bz = 440.0F;
+    float by = genY(bx, bz);
+    Color baseC(112.0F, 114.0F, 126.0F);
+    Color redC(206.0F, 52.0F, 46.0F);
+    Color whiteC(238.0F, 236.0F, 244.0F);
+    Color glowC(255.0F, 214.0F, 88.0F);
+    emitBox(bx, by + 0.9F, bz, 0.0F, 1.4F, 0.9F, 1.4F, baseC);
+    emitBox(bx, by + 3.4F, bz, 0.0F, 0.65F, 1.6F, 0.65F, redC);
+    emitBox(bx, by + 6.4F, bz, 0.0F, 0.52F, 1.4F, 0.52F, whiteC);
+    emitBox(bx, by + 9.0F, bz, 0.0F, 0.42F, 1.2F, 0.42F, redC);
+    emitBox(bx, by + 10.9F, bz, 0.0F, 0.68F, 0.68F, 0.68F, glowC);
+  }
+
+  // Procedural world-anchored snowy alpine pines & granite boulders.
+  // Deterministic 26 u grid around camera (+-4 cells = +-104 u), 0 static RAM.
+  constexpr float kCell = 26.0F;
+  constexpr float kMaxDist2 = 108.0F * 108.0F;
+  constexpr int kMaxProps = 32;
+  int cx0 = static_cast<int>(floorf(cam.x / kCell));
+  int cz0 = static_cast<int>(floorf(cam.z / kCell));
+  int drawn = 0;
+  Color trunkC(98.0F, 66.0F, 44.0F);
+  Color pineDark(42.0F, 84.0F, 58.0F);
+  Color pineSnow(206.0F, 216.0F, 228.0F);
+  Color rockC(122.0F, 124.0F, 136.0F);
+
+  for (int dz = -4; dz <= 4 && drawn < kMaxProps; dz++) {
+    for (int dx = -4; dx <= 4 && drawn < kMaxProps; dx++) {
+      int gx = cx0 + dx, gz = cz0 + dz;
+      unsigned h = static_cast<unsigned>(gx) * 73856093u ^ static_cast<unsigned>(gz) * 19349663u;
+      h ^= h >> 13;
+      h *= 0x5bd1e995u;
+      h ^= h >> 15;
+      // ~55% of cells hold a pine or boulder for natural alpine spacing.
+      if ((h & 15u) < 7u) continue;
+      float jx = (static_cast<float>((h >> 4) & 255u) / 255.0F - 0.5F) * 18.0F;
+      float jz = (static_cast<float>((h >> 12) & 255u) / 255.0F - 0.5F) * 18.0F;
+      float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
+      float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
+      float dcx = px - cam.x, dcz = pz - cam.z;
+      if (dcx * dcx + dcz * dcz > kMaxDist2) continue;
+      // Keep spawn yard, trail, and frozen lakes completely clear.
+      if (px * px + pz * pz < 95.0F * 95.0F) continue;
+      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
+      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
+      // Keep small south pond and cabin village clear.
+      float dlx = px - 100.0F, dlz = pz + 170.0F;
+      if (dlx * dlx + dlz * dlz < 24.0F * 24.0F) continue;
+      float dvx = px + 152.0F, dvz = pz - 174.0F;
+      if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
+
+      float gy = genY(px, pz);
+      // Skip sheer cliffs.
+      float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
+      if (slope > 2.4F) continue;
+
+      float scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
+      bool isRock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
+      if (isRock) {
+        // Faceted granite alpine boulder (1 box = 12 tris).
+        float rw = 1.2F * scale, rh = 0.85F * scale;
+        emitBox(px, gy + rh * 0.45F, pz, static_cast<float>(h & 31u) * 0.2F, rw, rh, rw * 0.85F, rockC);
+      } else {
+        // Snowy alpine pine tree: brown trunk + 2 stacked 4-sided conifer pyramid tiers (12 tris total).
+        float tw = 0.28F * scale;
+        float th = 1.6F * scale;
+        V3 t0(px - tw, gy, pz - tw), t1(px + tw, gy, pz - tw);
+        V3 t2(px + tw, gy, pz + tw), t3(px - tw, gy, pz + tw);
+        V3 u0(px - tw * 0.7F, gy + th, pz - tw * 0.7F), u1(px + tw * 0.7F, gy + th, pz - tw * 0.7F);
+        V3 u2(px + tw * 0.7F, gy + th, pz + tw * 0.7F), u3(px - tw * 0.7F, gy + th, pz + tw * 0.7F);
+        emitQuad(t0, t1, u1, u0, trunkC);
+        emitQuad(t2, t3, u3, u2, trunkC);
+        // Lower dark-pine bough pyramid
+        float r1 = 2.1F * scale, y1 = gy + th * 0.85F, tip1 = gy + th + 3.6F * scale;
+        V3 a0(px - r1, y1, pz), a1(px, y1, pz - r1), a2(px + r1, y1, pz), a3(px, y1, pz + r1);
+        V3 apex1(px, tip1, pz);
+        Solid::tri(Solid::Body, a0, a1, apex1, pineDark);
+        Solid::tri(Solid::Body, a1, a2, apex1, pineDark);
+        Solid::tri(Solid::Body, a2, a3, apex1, pineDark);
+        Solid::tri(Solid::Body, a3, a0, apex1, pineDark);
+        // Upper snow-dusted crown pyramid
+        float r2 = 1.45F * scale, y2 = gy + th + 2.1F * scale, tip2 = gy + th + 5.8F * scale;
+        V3 b0(px - r2, y2, pz - r2 * 0.7F), b1(px + r2, y2, pz - r2 * 0.7F);
+        V3 b2(px + r2, y2, pz + r2 * 0.7F), b3(px - r2, y2, pz + r2 * 0.7F);
+        V3 apex2(px, tip2, pz);
+        Solid::tri(Solid::Body, b0, b1, apex2, pineSnow);
+        Solid::tri(Solid::Body, b1, b2, apex2, pineSnow);
+        Solid::tri(Solid::Body, b2, b3, apex2, pineSnow);
+        Solid::tri(Solid::Body, b3, b0, apex2, pineSnow);
+      }
+      drawn++;
+    }
   }
 }
 

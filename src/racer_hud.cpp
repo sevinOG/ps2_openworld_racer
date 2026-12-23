@@ -14,9 +14,16 @@ using Tyra::Color;
 // Terrain generator peaks, plus room for later named sites. Edit x/z here
 // when the map lead moves content.
 const Blip kPlaces[] = {
-    {95.0F, 70.0F, BlipHill},
-    {-120.0F, 30.0F, BlipHill},
-    {20.0F, -110.0F, BlipHill},
+    {95.0F, 70.0F, BlipHill},       // Spawn Peak
+    {-120.0F, 30.0F, BlipHill},     // West Spawn Hill
+    {20.0F, -110.0F, BlipHill},     // South Spawn Hill
+    {420.0F, 540.0F, BlipHill},     // Northwind Summit
+    {-90.0F, 690.0F, BlipHill},     // Glacier Spire
+    {-360.0F, 260.0F, BlipPlace},   // Mirror Lake
+    {-152.0F, 174.0F, BlipPlace},   // Cabin Village
+    {360.0F, 440.0F, BlipPlace},    // Summit Overlook
+    {180.0F, -370.0F, BlipPlace},   // Timber Valley
+    {560.0F, -560.0F, BlipPlace},   // South Tarn
 };
 const int kPlaceCount = static_cast<int>(sizeof(kPlaces) / sizeof(kPlaces[0]));
 
