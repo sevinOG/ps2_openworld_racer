@@ -13,6 +13,7 @@
 #include "gfx/racer_sky.hpp"
 #include "racer_textures_gen.hpp"
 #include "racer_particles.hpp"
+#include "racer_weather.hpp"
 #ifdef RACER_V4_SPRAY
 #include <dma.h>
 #include <draw_buffers.h>
@@ -368,9 +369,7 @@ void sprayTri(const V3& p0, const V3& p1, const V3& p2, float u0, float v0, floa
 void init() {
   if (gInit) return;
   gModel = Tyra::M4x4::Identity;
-  float sx = -0.45F, sy = 0.80F, sz = 0.40F;
-  float sl = 1.0F / sqrtf(sx * sx + sy * sy + sz * sz);
-  gSun = Vec4(sx * sl, sy * sl, sz * sl);
+  gSun = Vec4(Sky::kSunX, Sky::kSunY, Sky::kSunZ);
   gTex[0] = makeTex(kTreadIdx, kTreadClut);
   gTex[1] = makeTex(kPaintIdx, kPaintClut);
   for (int i = 0; i < kBatches; i++) {
@@ -404,6 +403,7 @@ void init() {
 #ifdef RACER_V4_SPRAY
   makeSprayBatch();
 #endif
+  Weather::init();
   gInit = true;
 }
 
@@ -1091,59 +1091,6 @@ void drawAll(Tyra::StaticPipeline* stapip) {
       if (gActE[i] > gActS[i]) nearClipBatch(gB[i], gActS[i], gActE[i]);
     }
   }
-  // Lightweight atmospheric falling snow: 48 world-anchored flakes wrapped
-  // in a 22x11x22 volume around the camera, added to the blended Shadow batch
-  // (drawn before gSkyS[1]). ~96 tris, <0.03 ms EE.
-  {
-    Tyra::Vec4 seye, slook;
-    if (Sky::cameraState(seye, slook)) {
-      float fx = slook.x - seye.x, fy = slook.y - seye.y, fz = slook.z - seye.z;
-      float fl = sqrtf(fx * fx + fy * fy + fz * fz);
-      if (fl > 1e-4F) {
-        fx /= fl; fy /= fl; fz /= fl;
-        float rx = -fz, rz = fx;
-        float rl = sqrtf(rx * rx + rz * rz);
-        if (rl > 1e-4F) { rx /= rl; rz /= rl; } else { rx = 1.0F; rz = 0.0F; }
-        const float ux = -fy * rz, uy = fz * rx - fx * rz, uz = fy * rx;
-        const float t = Sky::skyTime();
-        const float kBoxXZ = 22.0F, kBoxY = 11.0F;
-        B& sb = gB[Shadow];
-        for (int i = 0; i < 48; i++) {
-          unsigned h = static_cast<unsigned>(i * 747796405u + 2891336453u);
-          h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-          float sx = static_cast<float>(h & 1023u) * (kBoxXZ / 1023.0F);
-          float sy = static_cast<float>((h >> 10u) & 1023u) * (kBoxY / 1023.0F);
-          float sz = static_cast<float>((h >> 20u) & 1023u) * (kBoxXZ / 1023.0F);
-          float driftX = t * (0.55F + 0.25F * static_cast<float>(i & 3)) + 0.45F * sinf(t * 0.9F + static_cast<float>(i));
-          float fallY = -t * (1.25F + 0.35F * static_cast<float>((i >> 2) & 3));
-          float driftZ = t * 0.30F + 0.35F * cosf(t * 0.7F + static_cast<float>(i) * 1.3F);
-          float px = seye.x + fmodf(sx + driftX - seye.x, kBoxXZ);
-          float py = seye.y + fmodf(sy + fallY - seye.y, kBoxY);
-          float pz = seye.z + fmodf(sz + driftZ - seye.z, kBoxXZ);
-          if (px - seye.x >  0.5F * kBoxXZ) px -= kBoxXZ;
-          if (px - seye.x < -0.5F * kBoxXZ) px += kBoxXZ;
-          if (py - seye.y >  0.5F * kBoxY)  py -= kBoxY;
-          if (py - seye.y < -0.5F * kBoxY)  py += kBoxY;
-          if (pz - seye.z >  0.5F * kBoxXZ) pz -= kBoxXZ;
-          if (pz - seye.z < -0.5F * kBoxXZ) pz += kBoxXZ;
-          float dx = px - seye.x, dy = py - seye.y, dz = pz - seye.z;
-          float depth = dx * fx + dy * fy + dz * fz;
-          if (depth < 1.8F || depth > 14.0F) continue;
-          float s = 0.032F + 0.014F * static_cast<float>(i & 1);
-          float alpha = 82.0F * (1.0F - (depth - 1.8F) * (1.0F / 12.2F));
-          if (alpha < 14.0F) continue;
-          Color fc(242.0F, 248.0F, 255.0F, alpha);
-          V3 c0(px, py + s, pz);
-          V3 c1(px + rx * s, py, pz + rz * s);
-          V3 c2(px - rx * s, py, pz - rz * s);
-          V3 c3(px - ux * s, py - uy * s, pz - uz * s);
-          if (!room(sb, 6)) break;
-          triRaw(Shadow, c0, c1, c2, fc, fc, fc);
-          triRaw(Shadow, c2, c1, c3, fc, fc, fc);
-        }
-      }
-    }
-  }
   // The ground (and lines) chains must be done before StaPip's programs go
   // back into VU1 micro memory over theirs.
 #ifndef RACER_NO_SKY
@@ -1220,6 +1167,9 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     // setZWrite(stapip, true);
     gTris += gSpray.n / 3;
   }
+#endif
+#if RACER_WEATHER_SNOW
+  Weather::updateAndDraw(stapip);
 #endif
   stapip->core.endRender();
   tyra_prof_wait_vif1();

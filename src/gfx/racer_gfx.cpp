@@ -1,4 +1,5 @@
 #include "racer_gfx.hpp"
+#include "racer_sky.hpp"
 
 #include <kernel.h>
 #include <new>
@@ -70,7 +71,20 @@ struct Chain {
   packet2_t* pkt;
   unsigned capQw;
   unsigned built;  // vertex count the live REFs name
+  Tyra::Color* fog;
+  unsigned fogCap;
 };
+
+Tyra::Color* fogColors(Chain* c, Tyra::Vec4* verts, Tyra::Color* colors, unsigned count) {
+  if (!c->fog || c->fogCap < count) {
+    delete[] c->fog;
+    c->fog = new Tyra::Color[count];
+    c->fogCap = count;
+  }
+  Sky::fogTerrainMesh(c->fog, colors, verts, count);
+  syncRange(c->fog, count * sizeof(Tyra::Color));
+  return c->fog;
+}
 
 unsigned qwordBudget(unsigned reserveVerts, unsigned maxVerts) {
   // Counted from fillChain with tte=1: a buffer is 6 qwords (CNT+scales
@@ -203,9 +217,6 @@ int chainUpdate(void** slot, Tyra::Vec4* verts, Tyra::Color* colors,
                 unsigned program, unsigned maxVerts, bool dirty) {
   if (count == 0 || reserveVerts == 0) return 0;
   Chain* c = asChain(*slot);
-  // A chain that was built for a different count still REFs the old span.
-  // Rebuild it even if the caller forgot the dirty bit.
-  if (!dirty && c && c->pkt && c->built == count) return 0;
   if ((reinterpret_cast<u32>(verts) & 15) != 0 ||
       (reinterpret_cast<u32>(colors) & 15) != 0) {
     trapChain("align", 0, 16);
@@ -216,18 +227,29 @@ int chainUpdate(void** slot, Tyra::Vec4* verts, Tyra::Color* colors,
   if ((maxVerts % step) != 0) trapChain("package", maxVerts, step);
   if ((count % step) != 0) trapChain(quads ? "quad count" : "tri count", count, step);
 
-  // The DMA reads these bytes. One writeback for the whole span.
-  syncRange(verts, count * sizeof(Tyra::Vec4));
-  syncRange(colors, count * sizeof(Tyra::Color));
-
-  unsigned cap = qwordBudget(reserveVerts, maxVerts);
   if (!c) {
     c = new Chain();
     c->pkt = nullptr;
     c->capQw = 0;
     c->built = 0;
+    c->fog = nullptr;
+    c->fogCap = 0;
     *slot = c;
+    dirty = true;
   }
+  const unsigned fogCapWas = c->fogCap;
+  Tyra::Color* fogged = fogColors(c, verts, colors, count);
+  if (c->fogCap != fogCapWas) dirty = true;
+  // Camera motion changes fog even when the mesh is still. The chain REFs
+  // the fog buffer, so a colour rewrite is enough unless the tags must move.
+  // A chain that was built for a different count still REFs the old span.
+  if (!dirty && c->pkt && c->built == count) return 0;
+
+  // The DMA reads these bytes. One writeback for the whole span.
+  syncRange(verts, count * sizeof(Tyra::Vec4));
+  syncRange(colors, count * sizeof(Tyra::Color));
+
+  unsigned cap = qwordBudget(reserveVerts, maxVerts);
   if (!c->pkt || c->capQw < cap) {
     if (c->pkt) packet2_free(c->pkt);
     c->pkt = packet2_create(static_cast<u16>(cap), P2_TYPE_NORMAL, P2_MODE_CHAIN,
@@ -238,7 +260,7 @@ int chainUpdate(void** slot, Tyra::Vec4* verts, Tyra::Color* colors,
     packet2_reset(c->pkt, false);
   }
 
-  fillChain(c->pkt, verts, colors, count, quads, program, maxVerts);
+  fillChain(c->pkt, verts, fogged, count, quads, program, maxVerts);
   c->built = count;
   unsigned used = packet2_get_qw_count(c->pkt);
   if (used > c->capQw) trapChain("overflow", used, c->capQw);
