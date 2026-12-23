@@ -279,6 +279,15 @@ void tick(float dt, float carX, float carZ, float yaw, float speed, float slideF
   gPN = wri;
 }
 
+bool pending() {
+  if (!gReady) return false;
+  if (gPN > 0) return true;
+  for (int i = 0; i < kMarks; i++) {
+    if (gM[i].str > 0.0F) return true;
+  }
+  return false;
+}
+
 void draw(StaticPipeline* stapip, const Vec4& eye) {
   if (!gReady || !stapip) return;
   gN = 0;

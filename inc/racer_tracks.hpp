@@ -28,10 +28,12 @@ void tick(float dt, float carX, float carZ, float yaw, float speed, float slideF
           float slideLat, float yawRate, bool driving);
 // After the ground, before machines: blended quads on the snow.
 void draw(Tyra::StaticPipeline* stapip, const Tyra::Vec4& eye);
+bool pending();
 #else
 inline void init() {}
 inline void tick(float, float, float, float, float, float, float, float, bool) {}
 inline void draw(Tyra::StaticPipeline*, const Tyra::Vec4&) {}
+inline bool pending() { return false; }
 #endif
 
 }  // namespace Tracks

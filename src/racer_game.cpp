@@ -5362,9 +5362,11 @@ void RacerGame::loop() {
 #if RACER_BUGGY_TRACKS
     // Ground VU1 programs just ran; reload StaPip and lay the snow marks
     // before the machines so shadows and bodies sit on top of the tracks.
-    tyra_prof_wait_vif1();
-    stapip.core.reinitVU1Programs();
-    Tracks::draw(&stapip, camPos);
+    if (Tracks::pending()) {
+      tyra_prof_wait_vif1();
+      stapip.core.reinitVU1Programs();
+      Tracks::draw(&stapip, camPos);
+    }
 #endif
     TCOST(4);
 #ifdef RACER_LOADER_TEST
