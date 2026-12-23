@@ -614,7 +614,52 @@ float generator(float x, float z) {
   return h;
 }
 
+namespace {
+constexpr int kGenXZCache = 4096;
+struct GenXZEntry {
+  float x, z, h;
+  unsigned char used;
+};
+GenXZEntry gGenXZ[kGenXZCache];
+
+constexpr int kSurfCache = 2048;
+struct SurfEntry {
+  float x, z, h, r, g, b;
+  unsigned char used;
+};
+SurfEntry gSurf[kSurfCache];
+
+unsigned hashXZ(float x, float z) {
+  union {
+    float f;
+    unsigned u;
+  } ax, az;
+  ax.f = x;
+  az.f = z;
+  return (ax.u * 73856093u ^ az.u * 19349663u);
+}
+}  // namespace
+
+float generatorCached(float x, float z) {
+  unsigned k = hashXZ(x, z) & (kGenXZCache - 1);
+  GenXZEntry& e = gGenXZ[k];
+  if (e.used && e.x == x && e.z == z) return e.h;
+  e.x = x;
+  e.z = z;
+  e.h = generator(x, z);
+  e.used = 1;
+  return e.h;
+}
+
 void surfaceColor(float x, float z, float h, float* r, float* g, float* b) {
+  unsigned k = (hashXZ(x, z) ^ hashXZ(h, 0.0F)) & (kSurfCache - 1);
+  SurfEntry& e = gSurf[k];
+  if (e.used && e.x == x && e.z == z && e.h == h) {
+    *r = e.r;
+    *g = e.g;
+    *b = e.b;
+    return;
+  }
   // Base loose lavender-white snow (matches kSnowR/G/B).
   float sr = 226.0F, sg = 220.0F, sb = 236.0F;
 
@@ -658,6 +703,13 @@ void surfaceColor(float x, float z, float h, float* r, float* g, float* b) {
   *r = sr;
   *g = sg;
   *b = sb;
+  e.x = x;
+  e.z = z;
+  e.h = h;
+  e.r = sr;
+  e.g = sg;
+  e.b = sb;
+  e.used = 1;
 }
 
 #ifndef RACER_SIM_REF
@@ -666,7 +718,7 @@ namespace {
 // it through every deposit's cap check (and through generated neighbours),
 // several times per moved cell. It is a pure function of the cell, so a
 // direct-mapped cache returns the identical float.
-constexpr int kGenCache = 4096;  // 48 KB
+constexpr int kGenCache = 16384;  // 192 KB; fine rebuilds touch more cells than 4096
 struct GenEntry {
   int ix, iz;
   float h;
@@ -700,6 +752,14 @@ inline float topOrGen(int ix, int iz, bool* stored) {
 }
 }  // namespace
 #endif
+
+float generatedCell(int ix, int iz) {
+#ifndef RACER_SIM_REF
+  return genCell(ix, iz);
+#else
+  return generator(cellCentre(ix), cellCentre(iz));
+#endif
+}
 
 void init() {
   memset(gHash, 0, sizeof(gHash));

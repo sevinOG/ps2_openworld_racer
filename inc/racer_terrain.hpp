@@ -64,6 +64,10 @@ struct Column {
 // The pre-M0 analytic surface. Only the terrain module and the init-time
 // grid cache call this directly.
 float generator(float x, float z);
+// Same height as generator(x, z), reused across chunk rebuilds.
+float generatorCached(float x, float z);
+// Same height as generator(cellCentre(ix), cellCentre(iz)).
+float generatedCell(int ix, int iz);
 // World-anchored surface/biome queries (pure functions of x, z so all LODs match):
 // trailBlend: 0..1 on the graded Grand Alpine Loop trail.
 // lakeBlend:  0..1 on frozen glacier lakes.

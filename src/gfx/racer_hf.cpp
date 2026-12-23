@@ -11,6 +11,7 @@
 #include "debug/debug.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_gfx.hpp"
+#include "racer_sky.hpp"
 #include "racer_terrain_tex.hpp"
 #include "racer_terrain.hpp"
 #include <draw_types.h>
@@ -79,6 +80,12 @@ struct Chain {
   // V2: tinted copy of the mesh colours (DMA reads it, so it lives with the chain).
   Tyra::Color* tint;
   unsigned tintCap;
+  // Distance-fog copy. REF DMA reads this every frame after the EE fade.
+  Tyra::Color* fog;
+  unsigned fogCap;
+  float fogEyeX, fogEyeY, fogEyeZ;
+  unsigned fogCount;
+  bool fogValid;
 };
 
 unsigned progWords(u32* start, u32* end) {
@@ -331,19 +338,41 @@ void fillChain(packet2_t* packet, Mesh& m, Tyra::Color* cols) {
 
 Chain* asChain(void* slot) { return static_cast<Chain*>(slot); }
 
+Tyra::Color* fogMesh(Chain* ch, Mesh& m, Tyra::Color* src, bool meshDirty) {
+  unsigned n = m.count;
+  bool grew = false;
+  if (!ch->fog || ch->fogCap < n) {
+    delete[] ch->fog;
+    ch->fog = new Tyra::Color[n];
+    ch->fogCap = n;
+    grew = true;
+  }
+  Tyra::Color* out = ch->fog;
+  Tyra::Vec4 eye, look;
+  const bool haveCam = Sky::cameraState(eye, look);
+  const bool eyeMoved = !ch->fogValid || ch->fogCount != n || !haveCam ||
+                        ch->fogEyeX != eye.x || ch->fogEyeY != eye.y || ch->fogEyeZ != eye.z;
+  if (!grew && !meshDirty && !eyeMoved) return out;
+  Sky::fogTerrainMesh(out, src, m.verts, n);
+  Gfx::syncRange(out, n * sizeof(Tyra::Color));
+  ch->fogValid = haveCam;
+  ch->fogCount = n;
+  if (haveCam) {
+    ch->fogEyeX = eye.x;
+    ch->fogEyeY = eye.y;
+    ch->fogEyeZ = eye.z;
+  }
+  return out;
+}
+
 int updateChain(Mesh& m) {
   if (m.count == 0 || m.reserve == 0) return 0;
   bool dirty = m.dirty ? *m.dirty : true;
   Chain* c = asChain(*m.chain);
-  if (!dirty && c && c->pkt && c->built == m.count) return 0;
   if ((reinterpret_cast<u32>(m.verts) & 15) != 0 || (reinterpret_cast<u32>(m.colors) & 15) != 0)
     trap("align", 0, 16);
   if (m.mask && (reinterpret_cast<u32>(m.mask) & 15) != 0) trap("mask align", 0, 16);
   if (m.count > m.reserve) trap("count", m.count, m.reserve);
-  Gfx::syncRange(m.verts, m.count * sizeof(Tyra::Vec4));
-  Gfx::syncRange(m.colors, m.count * sizeof(Tyra::Color));
-  if (m.mask) Gfx::syncRange(m.mask, 256u * sizeof(unsigned int));
-  unsigned cap = qwordBudget(m.kind, m.reserve);
   if (!c) {
     c = new Chain();
     c->pkt = nullptr;
@@ -351,8 +380,30 @@ int updateChain(Mesh& m) {
     c->built = 0;
     c->tint = nullptr;
     c->tintCap = 0;
+    c->fog = nullptr;
+    c->fogCap = 0;
+    c->fogEyeX = 0.0F;
+    c->fogEyeY = 0.0F;
+    c->fogEyeZ = 0.0F;
+    c->fogCount = 0;
+    c->fogValid = false;
     *m.chain = c;
+    dirty = true;
   }
+  Tyra::Color* src = m.colors;
+#ifdef RACER_V2_DIGTINT
+  src = tintMesh(c, m);
+#endif
+  const unsigned fogCapWas = c->fogCap;
+  Tyra::Color* fogged = fogMesh(c, m, src, dirty);
+  if (c->fogCap != fogCapWas) dirty = true;
+  // Camera motion changes fog even when the mesh is still. The chain REFs
+  // the fog buffer, so a colour rewrite is enough unless the tags must move.
+  if (!dirty && c->pkt && c->built == m.count) return 0;
+  Gfx::syncRange(m.verts, m.count * sizeof(Tyra::Vec4));
+  Gfx::syncRange(m.colors, m.count * sizeof(Tyra::Color));
+  if (m.mask) Gfx::syncRange(m.mask, 256u * sizeof(unsigned int));
+  unsigned cap = qwordBudget(m.kind, m.reserve);
   if (!c->pkt || c->capQw < cap) {
     if (c->pkt) packet2_free(c->pkt);
     c->pkt = packet2_create(static_cast<u16>(cap), P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
@@ -361,13 +412,7 @@ int updateChain(Mesh& m) {
   } else {
     packet2_reset(c->pkt, false);
   }
-#ifdef RACER_V2_DIGTINT
-  // Dig-depth / rock tint: ~1.3 us per rebuilt vertex on the EE (2-5 ms on
-  // dig frames), so it is opt-in until it moves off the per-rebuild path.
-  fillChain(c->pkt, m, tintMesh(c, m));
-#else
-  fillChain(c->pkt, m, m.colors);
-#endif
+  fillChain(c->pkt, m, fogged);
   c->built = m.count;
   unsigned used = packet2_get_qw_count(c->pkt);
   if (used > c->capQw) trap("overflow", used, c->capQw);
@@ -421,11 +466,32 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
     addPrimTex(frame, kPrimFan, 0x3006C000);
   }
 
-  // V2: UV projection (1/tile, height skew, 1/tile, 0) at qword 7.
+  // V2: rotated UV projection, continuous in world space across all LODs.
+  //   slot 7 (uvscale): (k, k, 0, 0) height skew
+  //   slot 8 (uvrotX):  ( s*cos(27),  s*sin(27), 0, 0)
+  //   slot 9 (uvrotZ):  (-s*sin(27),  s*cos(27), 0, 0)
+  const float uvS = TerrainTex::uvScale();
+  const float uvK = 0.6F * uvS;
+  constexpr float kUvC = 0.8910065F;  // cos(27 deg)
+  constexpr float kUvS = 0.4539905F;  // sin(27 deg)
   packet2_utils_vu_open_unpack(frame, 7, false);
-  packet2_add_float(frame, TerrainTex::uvScale());
-  packet2_add_float(frame, 0.6F * TerrainTex::uvScale());
-  packet2_add_float(frame, TerrainTex::uvScale());
+  packet2_add_float(frame, uvK);
+  packet2_add_float(frame, uvK);
+  packet2_add_float(frame, 0.0F);
+  packet2_add_float(frame, 0.0F);
+  packet2_utils_vu_close_unpack(frame);
+
+  packet2_utils_vu_open_unpack(frame, 8, false);
+  packet2_add_float(frame, uvS * kUvC);
+  packet2_add_float(frame, uvS * kUvS);
+  packet2_add_float(frame, 0.0F);
+  packet2_add_float(frame, 0.0F);
+  packet2_utils_vu_close_unpack(frame);
+
+  packet2_utils_vu_open_unpack(frame, 9, false);
+  packet2_add_float(frame, -uvS * kUvS);
+  packet2_add_float(frame, uvS * kUvC);
+  packet2_add_float(frame, 0.0F);
   packet2_add_float(frame, 0.0F);
   packet2_utils_vu_close_unpack(frame);
 

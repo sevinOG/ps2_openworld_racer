@@ -18,8 +18,9 @@ float rideY(float x, float z);
 void block(float* x, float* z, float r);
 
 // Emit culled meshes into the Solid Body batch. Call after Solid::begin
-// and before Solid::drawAll. No heap traffic.
-void draw(const Tyra::Vec4& cam);
+// and before Solid::drawAll. No heap traffic. look is the camera target,
+// used to drop landmarks behind the camera.
+void draw(const Tyra::Vec4& cam, const Tyra::Vec4& look);
 
 }  // namespace Landmarks
 }  // namespace Racer

@@ -5513,7 +5513,7 @@ void RacerGame::loop() {
 #ifndef RACER_EXCAV_WIRE
   // M16: solid machines (built during the draws above) go to VU1 after the
   // ground chain and before the line batch, over StaPip's own programs.
-  Landmarks::draw(camPos);
+  Landmarks::draw(camPos, camLook);
   Solid::drawAll(&stapip);
 #endif
 #ifdef RACER_V2_TEXDEMO

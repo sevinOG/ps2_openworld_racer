@@ -12,8 +12,14 @@
 namespace Racer {
 namespace Sky {
 
-const float kFogStart = 55.0F;
-const float kFogEnd = 112.0F;
+// Outer LOD reaches ~109 units from the focus. Fog is full by kFogEnd so
+// that edge, and the chase-camera offset past it, sit in horizon haze.
+const float kFogStart = 46.0F;
+const float kFogEnd = 104.0F;
+
+const float kSunX = -0.459F;
+const float kSunY = 0.816F;
+const float kSunZ = 0.408F;
 
 namespace {
 
@@ -295,6 +301,9 @@ float fogAmount(float dist) {
   float t = (dist - kFogStart) / (kFogEnd - kFogStart);
   if (t <= 0.0F) return 0.0F;
   if (t >= 1.0F) return 1.0F;
+  t = t * t * (3.0F - 2.0F * t);
+  // Second smoothstep packs the last of the fade onto the draw-distance
+  // ring so the outer LOD edge is already haze.
   return t * t * (3.0F - 2.0F * t);
 }
 
@@ -303,22 +312,79 @@ Tyra::Vec4 gEye;
 Tyra::Vec4 gLook;
 bool gEyeSet = false;
 unsigned gZMethod = 2;  // ZTEST_METHOD_GREATER_EQUAL
+float gSkyTime = 0.0F;
 }  // namespace
 
 void fogTerrain(Tyra::Color& c, float x, float y, float z) {
   if (!gEyeSet) return;
   float dx = x - gEye.x, dy = y - gEye.y, dz = z - gEye.z;
-  float f = fogAmount(sqrtf(dx * dx + dy * dy + dz * dz));
+  float d2 = dx * dx + dy * dy + dz * dz;
+  if (d2 <= kFogStart * kFogStart) return;
+  if (d2 >= kFogEnd * kFogEnd) {
+    c.r = kHaze.r;
+    c.g = kHaze.g;
+    c.b = kHaze.b;
+    return;
+  }
+  float f = fogAmount(sqrtf(d2));
   if (f <= 0.0F) return;
   c.r += (kHaze.r - c.r) * f;
   c.g += (kHaze.g - c.g) * f;
   c.b += (kHaze.b - c.b) * f;
 }
 
+void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                    unsigned n) {
+  if (!out || !src || n == 0) return;
+  if (!gEyeSet || !verts) {
+    for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    return;
+  }
+  float minX = verts[0].x, maxX = verts[0].x;
+  float minY = verts[0].y, maxY = verts[0].y;
+  float minZ = verts[0].z, maxZ = verts[0].z;
+  for (unsigned k = 1; k < n; k++) {
+    float x = verts[k].x, y = verts[k].y, z = verts[k].z;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  float cx = gEye.x < minX ? minX : (gEye.x > maxX ? maxX : gEye.x);
+  float cy = gEye.y < minY ? minY : (gEye.y > maxY ? maxY : gEye.y);
+  float cz = gEye.z < minZ ? minZ : (gEye.z > maxZ ? maxZ : gEye.z);
+  float ndx = gEye.x - cx, ndy = gEye.y - cy, ndz = gEye.z - cz;
+  float near2 = ndx * ndx + ndy * ndy + ndz * ndz;
+  float fx = (gEye.x - minX > maxX - gEye.x) ? gEye.x - minX : maxX - gEye.x;
+  float fy = (gEye.y - minY > maxY - gEye.y) ? gEye.y - minY : maxY - gEye.y;
+  float fz = (gEye.z - minZ > maxZ - gEye.z) ? gEye.z - minZ : maxZ - gEye.z;
+  float far2 = fx * fx + fy * fy + fz * fz;
+  if (far2 <= kFogStart * kFogStart) {
+    for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    return;
+  }
+  if (near2 >= kFogEnd * kFogEnd) {
+    for (unsigned k = 0; k < n; k++) {
+      out[k] = src[k];
+      out[k].r = kHaze.r;
+      out[k].g = kHaze.g;
+      out[k].b = kHaze.b;
+    }
+    return;
+  }
+  for (unsigned k = 0; k < n; k++) {
+    out[k] = src[k];
+    fogTerrain(out[k], verts[k].x, verts[k].y, verts[k].z);
+  }
+}
+
 void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Vec4& look) {
   gEye = eye;
   gLook = look;
   gEyeSet = true;
+  gSkyTime += 1.0F / 60.0F;
   if (!renderer) return;
   gZMethod = renderer->gs.zBuffer.method;
 #ifndef RACER_SKY_PATH3
@@ -416,6 +482,7 @@ bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look) {
   return gEyeSet;
 }
 unsigned zMethod() { return gZMethod; }
+float skyTime() { return gSkyTime; }
 
 }  // namespace Sky
 }  // namespace Racer
