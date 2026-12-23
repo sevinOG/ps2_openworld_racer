@@ -12,6 +12,7 @@
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
 #include "racer_particles.hpp"
+#include "gfx/racer_sky.hpp"
 #ifdef RACER_LOADER_TEST
 #include <stdio.h>
 #endif
@@ -673,6 +674,8 @@ void RacerGame::drawExcavatorSolid() {
         float a = -1.0F + 2.0F * static_cast<float>(i) / (G - 1);
         float b = -1.0F + 2.0F * static_cast<float>(j) / (G - 1);
         V3 q = TP(a * 2.1F, 0.0F, b * 1.75F);
+        q.x -= Sky::kSunX * 0.16F;
+        q.z -= Sky::kSunZ * 0.16F;
         // V4: slope-aware lift and a darker core (same as Solid::shadow).
         const float e = 0.25F;
         float gx = (Terrain::heightAt(q.x + e, q.z) - Terrain::heightAt(q.x - e, q.z)) / (2.0F * e);
@@ -686,11 +689,12 @@ void RacerGame::drawExcavatorSolid() {
         float al = 0.0F;
         if (rr < 1.0F) {
           float t = 1.0F - rr;
-          al = 70.0F * t * (0.55F + 0.45F * t);
+          t = t * t * (3.0F - 2.0F * t);
+          al = 76.0F * t;
           float cut = Terrain::generator(q.x, q.z) - h0;
           if (cut > 0.15F) al += 14.0F * (cut > 1.0F ? 1.0F : cut);
         }
-        c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
+        c[i][j] = Color(8.0F, 10.0F, 22.0F, al);
       }
     }
     for (int i = 0; i + 1 < G; i++) {
