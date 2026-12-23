@@ -59,15 +59,9 @@ in_hw_clip CLIP
 ; the UV as y changes so steep faces take texture from the side. The
 ; rotation is the same at every world point, so LOD rings cannot seam.
 #macro MakeUV: dst, w
-    sub            dst,        vf00,    vf00
-    mul.x          acc,        w[x],    uvrot[x]
-    madd.x         uvtmp,      w[z],    uvrot[z]
-    mul.x          acc,        w[x],    uvrot[y]
-    madd.x         uvtmp2,     w[z],    uvrot[w]
-    mul.x          dst,        uvtmp,   uvscale[x]
-    madd.x         dst,        w[y],    uvscale[y]
-    mul.y          dst,        uvtmp2,  uvscale[x]
-    madd.y         dst,        w[y],    uvscale[y]
+    mul            acc,        uvrotX,  w[x]
+    madd           acc,        uvrotZ,  w[z]
+    madd           dst,        uvscale, w[y]
 #endmacro
 
 #macro ShadeStore: dest
@@ -170,7 +164,8 @@ in_hw_clip CLIP
     lq             scale,      4(vi00)
     lq             guardv,     29(vi00)
     lq             uvscale,    7(vi00)
-    lq             uvrot,      8(vi00)
+    lq             uvrotX,     8(vi00)
+    lq             uvrotZ,     9(vi00)
     iadd           bufsel,     vi00,    vi00
     iaddiu         one,        vi00,    1
     iaddiu         three,      vi00,    3

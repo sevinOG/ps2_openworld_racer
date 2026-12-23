@@ -449,23 +449,33 @@ void sendFrame(const Tyra::M4x4& mvp, unsigned zMethod, void** chains, int nChai
     addPrimTex(frame, kPrimFan, 0x3006C000);
   }
 
-  // V2: UV projection (1/tile, height skew, 1/tile, 0) at qword 7.
+  // V2: rotated UV projection, continuous in world space across all LODs.
+  //   slot 7 (uvscale): (k, k, 0, 0) height skew
+  //   slot 8 (uvrotX):  ( s*cos(27),  s*sin(27), 0, 0)
+  //   slot 9 (uvrotZ):  (-s*sin(27),  s*cos(27), 0, 0)
+  const float uvS = TerrainTex::uvScale();
+  const float uvK = 0.6F * uvS;
+  constexpr float kUvC = 0.8910065F;  // cos(27 deg)
+  constexpr float kUvS = 0.4539905F;  // sin(27 deg)
   packet2_utils_vu_open_unpack(frame, 7, false);
-  packet2_add_float(frame, TerrainTex::uvScale());
-  packet2_add_float(frame, 0.6F * TerrainTex::uvScale());
-  packet2_add_float(frame, TerrainTex::uvScale());
+  packet2_add_float(frame, uvK);
+  packet2_add_float(frame, uvK);
+  packet2_add_float(frame, 0.0F);
   packet2_add_float(frame, 0.0F);
   packet2_utils_vu_close_unpack(frame);
 
-  // Rotate the tile grid ~27 deg off the world axes. Same rotation
-  // everywhere, so UVs stay continuous across fine / ring / outer LODs.
-  constexpr float kUvC = 0.8910065F;  // cos(27 deg)
-  constexpr float kUvS = 0.4539905F;  // sin(27 deg)
   packet2_utils_vu_open_unpack(frame, 8, false);
-  packet2_add_float(frame, kUvC);
-  packet2_add_float(frame, kUvS);
-  packet2_add_float(frame, -kUvS);
-  packet2_add_float(frame, kUvC);
+  packet2_add_float(frame, uvS * kUvC);
+  packet2_add_float(frame, uvS * kUvS);
+  packet2_add_float(frame, 0.0F);
+  packet2_add_float(frame, 0.0F);
+  packet2_utils_vu_close_unpack(frame);
+
+  packet2_utils_vu_open_unpack(frame, 9, false);
+  packet2_add_float(frame, -uvS * kUvS);
+  packet2_add_float(frame, uvS * kUvC);
+  packet2_add_float(frame, 0.0F);
+  packet2_add_float(frame, 0.0F);
   packet2_utils_vu_close_unpack(frame);
 
   const float planes[7][4] = {
