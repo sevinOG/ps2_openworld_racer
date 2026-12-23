@@ -3775,14 +3775,26 @@ void RacerGame::drawBench() {
     const Color wood(164.0F, 118.0F, 74.0F);
     const Color trim(120.0F, 84.0F, 52.0F);
     const Color steel(72.0F, 78.0F, 90.0F);
-    Solid::shadow(F, h * 1.12F, h * 1.12F);
-    Solid::cbox(F, -h, h, 0.80F, 0.92F, -h, h, 0.025F, wood);
-    Solid::cbox(F, -h + 0.08F, h - 0.08F, 0.68F, 0.80F, -h + 0.08F, h - 0.08F, 0.015F, trim);
+    // Cached 4-corner shadow quad under the static bench (avoids 49 heightAt/frame).
+    static bool sBenchShad = false;
+    static Solid::V3 sBS[4];
+    if (!sBenchShad) {
+      const float sh = h * 1.06F;
+      const float xs[4] = {benchPos.x - sh, benchPos.x + sh, benchPos.x + sh, benchPos.x - sh};
+      const float zs[4] = {benchPos.z - sh, benchPos.z - sh, benchPos.z + sh, benchPos.z + sh};
+      for (int k = 0; k < 4; k++) sBS[k] = Solid::V3(xs[k], Terrain::heightAt(xs[k], zs[k]) + 0.06F, zs[k]);
+      sBenchShad = true;
+    }
+    const Color sc(12.0F, 18.0F, 38.0F, 52.0F);
+    Solid::triRaw(Solid::Shadow, sBS[0], sBS[1], sBS[2], sc, sc, sc);
+    Solid::triRaw(Solid::Shadow, sBS[0], sBS[2], sBS[3], sc, sc, sc);
+    Solid::cbox(F, -h, h, 0.80F, 0.92F, -h, h, 0.0F, wood);
+    Solid::cbox(F, -h + 0.08F, h - 0.08F, 0.68F, 0.80F, -h + 0.08F, h - 0.08F, 0.0F, trim);
     const float lo = h - 0.14F, lr = 0.07F;
-    Solid::cbox(F, -lo - lr, -lo + lr, -0.05F, 0.80F, -lo - lr, -lo + lr, 0.012F, steel);
-    Solid::cbox(F,  lo - lr,  lo + lr, -0.05F, 0.80F, -lo - lr, -lo + lr, 0.012F, steel);
-    Solid::cbox(F,  lo - lr,  lo + lr, -0.05F, 0.80F,  lo - lr,  lo + lr, 0.012F, steel);
-    Solid::cbox(F, -lo - lr, -lo + lr, -0.05F, 0.80F,  lo - lr,  lo + lr, 0.012F, steel);
+    Solid::cbox(F, -lo - lr, -lo + lr, -0.05F, 0.80F, -lo - lr, -lo + lr, 0.0F, steel);
+    Solid::cbox(F,  lo - lr,  lo + lr, -0.05F, 0.80F, -lo - lr, -lo + lr, 0.0F, steel);
+    Solid::cbox(F,  lo - lr,  lo + lr, -0.05F, 0.80F,  lo - lr,  lo + lr, 0.0F, steel);
+    Solid::cbox(F, -lo - lr, -lo + lr, -0.05F, 0.80F,  lo - lr,  lo + lr, 0.0F, steel);
   }
   Color grid(210.0F, 186.0F, 152.0F);
   if (atBench || nearBench()) {
