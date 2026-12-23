@@ -1335,9 +1335,11 @@ void RacerGame::updateInCar(float dt) {
 
 void RacerGame::syncBuggySolids() {
   BuggyHit::reset();
+#ifdef RACER_WAX_BENCH
   // Wax bench: 4x4 table, solid at standing height.
   BuggyHit::addBox(benchPos.x, benchPos.y + 0.48F, benchPos.z, 0.0F, kBenchHalf,
                    0.48F, kBenchHalf, BuggyHit::TagBench, 0.12F);
+#endif
   // Depot shed: side walls, closed back, four posts. Front stays open.
   const float hx = kBayHalfX + 0.4F, hz = kBayHalfZ + 0.4F;
   BuggyHit::addBox(bayPos.x - hx, bayPos.y + 1.6F, bayPos.z, 0.0F, 0.18F, 1.6F,
@@ -3901,9 +3903,13 @@ void RacerGame::drawUteBody(const Vec4& origin, const Vec4& right,
 }
 
 bool RacerGame::nearBench() const {
+#ifdef RACER_WAX_BENCH
   float dx = playerPos.x - benchPos.x;
   float dz = playerPos.z - benchPos.z;
   return dx * dx + dz * dz < 3.6F * 3.6F;
+#else
+  return false;
+#endif
 }
 
 bool RacerGame::nearCarCraft() const {
@@ -3969,6 +3975,9 @@ void RacerGame::drawMountedArms(const Vec4& fwd) {
 }
 
 void RacerGame::drawBench() {
+#ifndef RACER_WAX_BENCH
+  return;
+#endif
   Vec4 up(0.0F, 1.0F, 0.0F);
   Vec4 right(1.0F, 0.0F, 0.0F);
   Vec4 fwd(0.0F, 0.0F, 1.0F);
@@ -5014,12 +5023,14 @@ void RacerGame::drawMinimap() {
   Hud::Blip blips[128];
   int n = 0;
   for (int i = 0; i < Hud::kPlaceCount && n < 128; i++) blips[n++] = Hud::kPlaces[i];
+#ifdef RACER_WAX_BENCH
   if (n < 128) {
     blips[n].x = benchPos.x;
     blips[n].z = benchPos.z;
     blips[n].kind = Hud::BlipBench;
     n++;
   }
+#endif
   Landmarks::Mark marks[96];
   int mn = Landmarks::fillMarks(marks, 96);
   for (int i = 0; i < mn && n < 128; i++) {
@@ -5228,12 +5239,14 @@ void RacerGame::drawFullMap() {
   Hud::Blip blips[128];
   int n = 0;
   for (int i = 0; i < Hud::kPlaceCount && n < 128; i++) blips[n++] = Hud::kPlaces[i];
+#ifdef RACER_WAX_BENCH
   if (n < 128) {
     blips[n].x = benchPos.x;
     blips[n].z = benchPos.z;
     blips[n].kind = Hud::BlipBench;
     n++;
   }
+#endif
   Landmarks::Mark marks[96];
   int mn = Landmarks::fillMarks(marks, 96);
   float trailX[32];
@@ -6325,7 +6338,9 @@ void RacerGame::loop() {
 #endif
   TCOST(6);
   PROF_LAP(ProfWorld);
+#ifdef RACER_WAX_BENCH
   drawBench();
+#endif
   drawDepot();
   PROF_LAP(ProfBench);
   TCOST(7);
