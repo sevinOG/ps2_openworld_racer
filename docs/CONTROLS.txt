@@ -53,9 +53,12 @@ R3          Call the loader over.
 
 Ute (the El Camino-style truck)
 -------------------------------
-Left stick  Steer.
+Left stick  Steer. In the air, left/right rolls and forward/back pitches.
 R2          Throttle (forward).
 L2          Brake; once you are nearly stopped, L2 reverses.
+Cross       Handbrake.
+Square      Right the buggy if it is on its side or roof.
+            If it stays flipped for 2 seconds it rights itself.
 Circle      Toggle the anti-roll bars (display only; handling is unchanged).
 Triangle    Get out the driver's door.
 Select      Driver's seat / chase camera.

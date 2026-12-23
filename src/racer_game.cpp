@@ -5,6 +5,7 @@
 #endif
 #include "racer_solidkit.hpp"
 #include "racer_game.hpp"
+#include "racer_buggy_tuning.hpp"
 #ifdef RACER_TEST_HILL
 #include "racer_hilltest.hpp"
 #endif
@@ -1099,12 +1100,21 @@ namespace {
 float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*) {
   float h = Terrain::heightAt(x, z);
   if (surfOut) {
+    Buggy::SurfaceKind sk = Buggy::SurfaceSnow;
     if (!Terrain::editedAt(x, z)) {
-      *surfOut = Buggy::SurfaceSnow;
+      float dx = x - Buggy::Tune::kLakeX;
+      float dz = z - Buggy::Tune::kLakeZ;
+      if (dx * dx + dz * dz < Buggy::Tune::kLakeRadius * Buggy::Tune::kLakeRadius) {
+        sk = Buggy::SurfaceIce;
+      } else {
+        float hx = Terrain::heightAt(x + 0.45F, z) - h;
+        float hz = Terrain::heightAt(x, z + 0.45F) - h;
+        float slope = sqrtf(hx * hx + hz * hz) / 0.45F;
+        if (slope > Buggy::Tune::kRockSlope) sk = Buggy::SurfaceRock;
+      }
     } else {
       Terrain::Column col;
       Terrain::columnAt(Terrain::cellOf(x), Terrain::cellOf(z), &col);
-      Buggy::SurfaceKind sk = Buggy::SurfaceSnow;
       if (col.n > 0) {
         const Terrain::Span& top = col.s[col.n - 1];
         if (top.mat == Terrain::MatSnow) {
@@ -1117,8 +1127,8 @@ float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*) {
           sk = Buggy::SurfaceRock;
         }
       }
-      *surfOut = sk;
     }
+    *surfOut = sk;
   }
   return h;
 }
@@ -1171,20 +1181,22 @@ void RacerGame::updateInCar(float dt) {
     swayConnected[1] = c;
     say(c ? "SWAY BARS LOCKED" : "SWAY BARS FREE");
   }
-  float lx = analog(l.h);
+  // Raw stick axes: physics applies the buggy deadzone and curve.
+  // Left stick still steers; stick Y is only used for airborne pitch.
+  float lx = (static_cast<float>(l.h) - 127.0F) / 127.0F;
+  float ly = (static_cast<float>(l.v) - 127.0F) / 127.0F;
   bool gas = held.R2;
   bool brake = held.L2;
   bool handbrake = held.Cross != 0;
   bool rightNow = engine->pad.getClicked().Square != 0;
 #ifdef RACER_TEST_FP
   lx = tin.lx;
+  ly = 0.0F;
   gas = tin.gas;
   brake = false;
   handbrake = false;
   rightNow = false;
 #endif
-  // Softer response near center; full lock is still full stick.
-  lx = turnShape(lx);
 #ifdef RACER_TEST_DRIVE
   // Auto-driver: chase a point a little ahead on a 70-unit circle around the
   // middle of the map, flat out. Crosses plenty of tiles and hills.
@@ -1198,6 +1210,7 @@ void RacerGame::updateInCar(float dt) {
     lx = -2.0F * err;
     if (lx > 1.0F) lx = 1.0F;
     if (lx < -1.0F) lx = -1.0F;
+    ly = 0.0F;
     gas = true;
     brake = false;
     handbrake = false;
@@ -1217,11 +1230,13 @@ void RacerGame::updateInCar(float dt) {
     handbrake = false;
     rightNow = false;
     lx = 0.0F;
+    ly = 0.0F;
   }
 #endif
 
   Buggy::Input bin{};
   bin.steer = lx;
+  bin.stickY = ly;
   bin.throttle = gas ? 1.0F : 0.0F;
   bin.brake = brake ? 1.0F : 0.0F;
   bin.handbrake = handbrake;
@@ -4714,8 +4729,10 @@ void inkBubble(const char* const* rows, int n, float x, float y, bool title, con
 // button does. Row 0 is the machine's name.
 static int seatControls(int seat, const char* const** out) {
   static const char* const car[] = {"UTE",
-                                    "L STICK    STEER",
+                                    "L STICK    STEER, AIR PITCH/ROLL",
                                     "R2 / L2    GAS / BRAKE+REVERSE",
+                                    "CROSS      HANDBRAKE",
+                                    "SQUARE     RIGHT THE BUGGY",
                                     "CIRCLE     SWAY BARS LOCK/FREE",
                                     "SELECT     COCKPIT / CHASE VIEW",
                                     "TRIANGLE   GET OUT"};

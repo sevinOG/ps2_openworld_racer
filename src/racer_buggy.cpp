@@ -1,4 +1,5 @@
 #include "racer_buggy.hpp"
+#include "racer_buggy_tuning.hpp"
 
 #include <math.h>
 
@@ -7,61 +8,10 @@ namespace Buggy {
 
 namespace {
 
-// Geometry matching RacerGame (src/racer_game.cpp)
-constexpr float kUnitsPerMetre = 1.22F;
-constexpr float kGravity = 9.81F * kUnitsPerMetre;  // 11.9682 u/s^2
-constexpr float kHalfTrack = 0.915F;
-constexpr float kAxleFrontZ = 1.47F;
-constexpr float kAxleRearZ = -1.824F;
+using namespace Tune;
+
 constexpr float kWheelX[4] = {-kHalfTrack, kHalfTrack, -kHalfTrack, kHalfTrack};
 constexpr float kWheelZ[4] = {kAxleRearZ, kAxleRearZ, kAxleFrontZ, kAxleFrontZ};
-
-// Fixed physics substep: 240 Hz (4 substeps per 60 Hz frame)
-constexpr float kSubDt = 1.0F / 240.0F;
-constexpr int kMaxSubSteps = 8;
-
-// Suspension datum: at design ride height (carPos.y = ground + radius),
-// physics compression is kStaticSag, which maps to kDesignSag visually.
-constexpr float kRestDroop = 0.095F;  // full droop below carPos (u)
-constexpr float kDesignSag = 0.06F;
-
-// CoG offset in car-local coordinates (relative to carPos):
-// Slightly above hub height (+0.26 u) for authentic weight transfer & body roll,
-// and slightly behind carPos (-0.12 u) for ~52/48 front/rear weight balance.
-constexpr float kCogY = 0.26F;
-constexpr float kCogZ = -0.12F;
-
-// Normalized rigid-body inertia (mass = 1.0; forces are accelerations in u/s^2).
-// Real RX-8 / desert ute radii of gyration scaled by kUnitsPerMetre:
-//   Ix (pitch): ~1.35 m -> 1.65 u -> I_pitch = 2.72
-//   Iz (roll):  ~0.68 m -> 0.83 u -> I_roll  = 0.72
-//   Iy (yaw):   ~1.42 m -> 1.73 u -> I_yaw   = 2.85
-constexpr float kInvIPitch = 1.0F / 2.72F;
-constexpr float kInvIRoll = 1.0F / 0.78F;
-constexpr float kInvIYaw = 1.0F / 2.65F;
-
-// Reference stock corner spring (~55) scaled to give natural ride frequency ~1.9 Hz
-// (4 corners * kSpring = ~135 s^-2 -> static sag = g / 135 ≈ 0.089 u).
-constexpr float kSpringScale = 0.62F;
-constexpr float kBumpScale = 0.085F;
-constexpr float kReboundScale = 0.072F;
-constexpr float kArbStiffness = 26.0F;  // anti-roll bar force per unit delta compression
-
-// Drivetrain: 5-speed automatic + Reverse
-constexpr float kIdleRpm = 1000.0F;
-constexpr float kRedlineRpm = 7200.0F;
-constexpr float kUpshiftRpm = 6350.0F;
-constexpr float kDownshiftRpm = 2500.0F;
-// Gear ratios (final drive baked in) tuned for ~26 u/s (~21.3 m/s, ~77 km/h) on snow
-constexpr float kGearRatios[6] = {
-    -15.0F,  // index 0 -> Reverse (gear == -1)
-    16.5F,   // 1st
-    11.6F,   // 2nd
-    8.4F,    // 3rd
-    6.4F,    // 4th
-    4.9F     // 5th
-};
-constexpr float kPeakEngineTorque = 1.38F;  // normalized wheel-accel units at ratio=1
 
 // Surface properties: {gripMult, rollingDrag}
 struct SurfProps {
@@ -69,12 +19,13 @@ struct SurfProps {
   float rollDrag;
 };
 
-constexpr SurfProps kSurfProps[5] = {
-    {0.72F, 0.050F},  // SurfaceSnow (loose snow)
-    {0.88F, 0.032F},  // SurfacePackedSnow
-    {0.98F, 0.030F},  // SurfaceSoil
-    {0.84F, 0.044F},  // SurfaceRubble
-    {1.15F, 0.020F},  // SurfaceRock
+constexpr SurfProps kSurfProps[6] = {
+    {kGripSnow, kDragSnow},      // SurfaceSnow
+    {kGripPacked, kDragPacked},  // SurfacePackedSnow
+    {kGripSoil, kDragSoil},      // SurfaceSoil
+    {kGripRubble, kDragRubble},  // SurfaceRubble
+    {kGripRock, kDragRock},      // SurfaceRock
+    {kGripIce, kDragIce},        // SurfaceIce
 };
 
 inline float clampf(float v, float lo, float hi) {
@@ -120,9 +71,9 @@ inline float tireCurve(float u) {
     // Smooth rise: 2u / (1 + u^2), peak 1.0 at u = 1
     return (2.0F * u) / (1.0F + u * u);
   }
-  // Progressive slide decay past peak, asymptoting to 0.78
+  // Progressive slide decay past peak, asymptoting to kSlideFloor
   float ex = u - 1.0F;
-  return 0.78F + 0.22F / (1.0F + 0.85F * ex * ex);
+  return kSlideFloor + (1.0F - kSlideFloor) / (1.0F + 0.85F * ex * ex);
 }
 
 // Smooth engine torque curve vs RPM (0.55..1.00, peaking at 4500 RPM)
@@ -158,12 +109,36 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   float fwd[3], right[3], up[3];
   basis(s->yaw, s->pitch, s->roll, fwd, right, up);
 
-  // Speed-sensitive steering: full lock at low speed, calmer at high speed
+  // Speed-sensitive steering: full lock at low speed, calmer at high speed.
+  // Deadzone and curve live here so the pad mapping itself stays the same.
   float vFwd = s->vx * fwd[0] + s->vy * fwd[1] + s->vz * fwd[2];
   float absSpeed = fabsf(vFwd);
-  float maxSteer = 0.56F / (1.0F + 0.032F * absSpeed);
-  float wantSteer = -clampf(in.steer, -1.0F, 1.0F) * maxSteer;
-  float steerRate = 1.0F - expf(-11.0F * dt);
+  float stick = clampf(in.steer, -1.0F, 1.0F);
+  float stickAbs = fabsf(stick);
+  float shaped = 0.0F;
+  if (stickAbs > kSteerDeadzone) {
+    float t = (stickAbs - kSteerDeadzone) / (1.0F - kSteerDeadzone);
+    t = t * (kSteerCurveLin + kSteerCurveCub * t * t);
+    if (t > 1.0F) t = 1.0F;
+    shaped = stick < 0.0F ? -t : t;
+  }
+  float maxSteer = kSteerLockLow / (1.0F + kSteerSpeedFalloff * absSpeed);
+  if (maxSteer < kSteerLockMin) maxSteer = kSteerLockMin;
+  float wantSteer = -shaped * maxSteer;
+
+  // Mild counter-steer: if yaw is running ahead of the road wheels, add a
+  // little opposite lock. Stick sign matches wantSteer (stick right -> negative).
+  int groundedNow = 0;
+  for (int i = 0; i < 4; i++)
+    if (s->wheels[i].grounded) groundedNow++;
+  if (groundedNow >= 2 && absSpeed > kCounterSteerMinSpeed) {
+    float wantYaw = (vFwd / kWheelbase) * s->steerAngle;
+    float over = s->yawRate - wantYaw;
+    float assist = clampf(-kCounterSteerGain * over, -kCounterSteerMax, kCounterSteerMax);
+    wantSteer += assist;
+  }
+
+  float steerRate = 1.0F - expf(-kSteerRate * dt);
   s->steerAngle += (wantSteer - s->steerAngle) * steerRate;
 
   // Automatic transmission + reverse logic (compatible with CONTROLS.txt:
@@ -176,11 +151,11 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   bool wantReverse = false;
   float driveThrottle = clampf(in.throttle, 0.0F, 1.0F);
   float serviceBrake = clampf(in.brake, 0.0F, 1.0F);
-  if (serviceBrake > 0.05F && driveThrottle < 0.05F && vFwd < 0.65F) {
+  if (serviceBrake > 0.05F && driveThrottle < 0.05F && vFwd < kReverseEngageSpeed) {
     wantReverse = true;
-    driveThrottle = serviceBrake * 0.72F;
+    driveThrottle = serviceBrake * kReverseScale;
     serviceBrake = 0.0F;
-  } else if (driveThrottle > 0.05F && vFwd < -0.65F) {
+  } else if (driveThrottle > 0.05F && vFwd < -kReverseEngageSpeed) {
     // Pressing gas while rolling backward brakes first
     serviceBrake = driveThrottle;
     driveThrottle = 0.0F;
@@ -193,10 +168,10 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     if (s->shiftCooldown <= 0.0F) {
       if (s->engineRpm > kUpshiftRpm && s->gear < 5 && driveThrottle > 0.1F) {
         s->gear++;
-        s->shiftCooldown = 0.28F;
+        s->shiftCooldown = kShiftUpHold;
       } else if (s->engineRpm < kDownshiftRpm && s->gear > 1) {
         s->gear--;
-        s->shiftCooldown = 0.22F;
+        s->shiftCooldown = kShiftDownHold;
       }
     }
   }
@@ -215,7 +190,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   float engTorque = kPeakEngineTorque * engineTorqueCurve(s->engineRpm) *
                     driveThrottle * ratio;
   // Engine braking when off throttle
-  float engBrake = (driveThrottle < 0.05F) ? 0.35F : 0.0F;
+  float engBrake = (driveThrottle < 0.05F) ? kEngineBrake : 0.0F;
 
   // Accumulate world force (acceleration, since mass = 1) and car-frame torques
   float force[3] = {0.0F, -kGravity, 0.0F};
@@ -293,7 +268,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
       if (comp > cfg.travel) {
         // Progressive bumpstop prevents chassis bottoming explosion
         float over = comp - cfg.travel;
-        bumpStop = over * 260.0F;
+        bumpStop = over * kBumpStopRate;
         clampedComp = cfg.travel;
       }
       w.compression = clampedComp;
@@ -328,7 +303,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     } else {
       w.grounded = false;
       // Smoothly droop toward 0 when airborne
-      float droopRate = 1.0F - expf(-16.0F * dt);
+      float droopRate = 1.0F - expf(-kDroopRate * dt);
       w.compression += (0.0F - w.compression) * droopRate;
       if (w.compression < 1.0e-4F) w.compression = 0.0F;
       w.normalLoad = 0.0F;
@@ -363,10 +338,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
 
   // --- Pass 2: Apply suspension & tire forces ---
   // AWD torque split: 35% front (17.5% each), 65% rear (32.5% each)
-  constexpr float kDriveSplit[4] = {0.325F, 0.325F, 0.175F, 0.175F};
-  // Brake bias: 62% front, 38% rear
-  constexpr float kBrakeSplit[4] = {0.19F, 0.19F, 0.31F, 0.31F};
-  constexpr float kMaxBrakeForce = 28.0F;
+  // Drive and brake splits come from Tune.
 
   for (int i = 0; i < 4; i++) {
     WheelState& w = s->wheels[i];
@@ -402,7 +374,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     if (i >= 2) {
       // Slight Ackermann steering geometry
       float sideSign = (i == 3) ? 1.0F : -1.0F;
-      steer = s->steerAngle * (1.0F + 0.08F * sideSign * s->steerAngle);
+      steer = s->steerAngle * (1.0F + kAckermann * sideSign * s->steerAngle);
     }
     float cs = cosf(steer);
     float ss = sinf(steer);
@@ -438,9 +410,11 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     float vLat = dot3(vc, wr);
 
     // 4) Tire grip & surface multiplier with subtle load sensitivity
-    const SurfProps& sp = kSurfProps[static_cast<int>(w.surface)];
+    int surfIdx = static_cast<int>(w.surface);
+    if (surfIdx < 0 || surfIdx > 5) surfIdx = 0;
+    const SurfProps& sp = kSurfProps[surfIdx];
     float fzNom = kGravity * 0.25F;
-    float fzEff = Fz / (1.0F + 0.08F * (Fz / fzNom));
+    float fzEff = Fz / (1.0F + kLoadSens * (Fz / fzNom));
     float mu = cfg.tireGrip * sp.grip;
     float maxGrip = mu * fzEff;
 
@@ -451,7 +425,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
 
     float fBrake = 0.0F;
     if (rearLock) {
-      fBrake = 16.0F;
+      fBrake = kHandbrakeForce;
     } else if (serviceBrake > 0.01F) {
       fBrake = serviceBrake * kMaxBrakeForce * kBrakeSplit[i];
     }
@@ -491,8 +465,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     w.slipAngle = alpha;
 
     // Combined friction circle (Pacejka-like peak around kappaPeak=0.18, alphaPeak=0.20 rad)
-    constexpr float kKappaPeak = 0.20F;
-    constexpr float kAlphaPeak = 0.22F;
+    // Peak slip ratios come from Tune.
     float nx = kappa / kKappaPeak;
     float ny = alpha / kAlphaPeak;
 
@@ -510,7 +483,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     // Add direct drive torque assistance up to grip limit so low-speed launch is snappy
     if (!rearLock && fabsf(fDrive) > 0.01F) {
       float wantLong = fDrive;
-      fLong = 0.45F * fLong + 0.55F * clampf(wantLong, -maxGrip, maxGrip);
+      fLong = (1.0F - kDriveBlend) * fLong + kDriveBlend * clampf(wantLong, -maxGrip, maxGrip);
     }
 
     // Service brake / handbrake / rolling resistance opposing vLong cleanly without jitter
@@ -525,7 +498,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
 
     // Handbrake reduces rear lateral grip so the tail steps out cleanly on snow
     if (rearLock) {
-      fLat *= 0.42F;
+      fLat *= kHandbrakeLatKeep;
     }
 
     // Clamp combined planar tire force to the friction circle
@@ -551,17 +524,33 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   float spd2 = s->vx * s->vx + s->vy * s->vy + s->vz * s->vz;
   if (spd2 > 1.0e-4F) {
     float spd = sqrtf(spd2);
-    float drag = 0.0042F * spd + 0.015F;
+    float drag = kDragLin * spd + kDragConst;
     force[0] -= s->vx * drag;
     force[1] -= s->vy * (drag * 0.5F);
     force[2] -= s->vz * drag;
   }
 
   // Subtle air/chassis angular damping (stronger when grounded, light in air)
-  float angDamp = (grounded > 0) ? 1.8F : 0.45F;
+  float angDamp = (grounded > 0) ? kAngDampGround : kAngDampAir;
   tauPitch -= s->pitchVel * angDamp;
   tauRoll -= s->rollVel * angDamp;
-  tauYaw -= s->yawRate * (grounded > 0 ? 1.2F : 0.30F);
+  tauYaw -= s->yawRate * (grounded > 0 ? kYawDampGround : kYawDampAir);
+
+  // Anti-rollover while the tires are loaded. Fade out once the chassis is
+  // already past the catch angle so a bad landing can still flip.
+  if (grounded >= kAntiRollMinWheels && up[1] > kAntiRollMinUp) {
+    float catchW = (up[1] - kAntiRollMinUp) / (1.0F - kAntiRollMinUp);
+    tauRoll -= (kAntiRollTorque * s->roll + kAntiRollDamp * s->rollVel) * catchW;
+  }
+
+  // Gentle air control: stick X rolls, stick Y pitches. Does nothing on the ground.
+  if (grounded == 0 && s->airTime > kAirControlMinTime) {
+    float ax = clampf(in.steer, -1.0F, 1.0F);
+    float ay = clampf(in.stickY, -1.0F, 1.0F);
+    tauRoll += ax * kAirRollTorque;
+    // Stick forward is negative Y in this pad read; nose down.
+    tauPitch += ay * kAirPitchTorque;
+  }
 
   // --- Chassis belly / roof / bumper ground collision ---
   // 6 hull sample points in car-local space: 4 roof corners + front/rear belly
@@ -604,7 +593,6 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   s->vz += force[2] * dt;
 
   // Safety velocity clamp against extreme terrain discontinuities
-  constexpr float kMaxSpeed = 42.0F;
   float vMag2 = s->vx * s->vx + s->vy * s->vy + s->vz * s->vz;
   if (vMag2 > kMaxSpeed * kMaxSpeed) {
     float sc = kMaxSpeed / sqrtf(vMag2);
@@ -639,7 +627,6 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   }
 
   // World obstacle collisions (parked heavy machines, wax bench)
-  constexpr float kCarRadius = 1.95F;
   if (world.obstacles && world.obstacleCount > 0) {
     for (int i = 0; i < world.obstacleCount; i++) {
       const Obstacle& ob = world.obstacles[i];
@@ -693,13 +680,14 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
   basis(s->yaw, s->pitch, s->roll, fwd, right, up);
   float horizSpeed = sqrtf(s->vx * s->vx + s->vz * s->vz);
   bool inverted = (up[1] < 0.30F);
-  if (inverted && horizSpeed < 3.5F) {
+  if (inverted && horizSpeed < kRightMaxSpeed) {
     s->invertedTime += dt;
   } else if (!inverted) {
     s->invertedTime = 0.0F;
   }
 
-  if ((inverted && s->invertedTime >= 2.5F) ||
+  // Auto-right after 2 s flipped, or Square at any time while over.
+  if ((inverted && s->invertedTime >= kRightHoldSec) ||
       (in.rightNow && (inverted || fabsf(s->roll) > 0.95F))) {
     // Pop upright cleanly above local terrain
     float g = terrain(s->x, s->z, nullptr, terrainCtx);
@@ -711,7 +699,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     s->yawRate = 0.0F;
     s->vx *= 0.2F;
     s->vz *= 0.2F;
-    s->vy = 1.8F;
+    s->vy = kRightPopVy;
     s->invertedTime = 0.0F;
     s->justRighted = true;
   }
@@ -726,6 +714,9 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
 
 void reset(State* s, float x, float y, float z, float yaw) {
   if (!s) return;
+  using Tune::kDesignSag;
+  using Tune::kGravity;
+  using Tune::kIdleRpm;
   s->x = x;
   s->y = y;
   s->z = z;
@@ -808,12 +799,12 @@ void step(State* s, float dt, const Input& in, const CornerConfig corners[4],
   s->subAcc += dt;
 
   int n = 0;
-  while (s->subAcc >= kSubDt && n < kMaxSubSteps) {
-    subStep(s, kSubDt, in, corners, world, terrain, terrainCtx);
-    s->subAcc -= kSubDt;
+  while (s->subAcc >= Tune::kSubDt && n < Tune::kMaxSubSteps) {
+    subStep(s, Tune::kSubDt, in, corners, world, terrain, terrainCtx);
+    s->subAcc -= Tune::kSubDt;
     n++;
   }
-  if (n == kMaxSubSteps && s->subAcc > kSubDt) {
+  if (n == Tune::kMaxSubSteps && s->subAcc > Tune::kSubDt) {
     s->subAcc = 0.0F;
   }
 }
