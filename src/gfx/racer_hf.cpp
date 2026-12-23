@@ -86,6 +86,8 @@ struct Chain {
   float fogEyeX, fogEyeY, fogEyeZ;
   unsigned fogCount;
   bool fogValid;
+  float fogMinX, fogMaxX, fogMinY, fogMaxY, fogMinZ, fogMaxZ;
+  bool fogAabbValid;
 };
 
 unsigned progWords(u32* start, u32* end) {
@@ -353,7 +355,33 @@ Tyra::Color* fogMesh(Chain* ch, Mesh& m, Tyra::Color* src, bool meshDirty) {
   const bool eyeMoved = !ch->fogValid || ch->fogCount != n || !haveCam ||
                         ch->fogEyeX != eye.x || ch->fogEyeY != eye.y || ch->fogEyeZ != eye.z;
   if (!grew && !meshDirty && !eyeMoved) return out;
-  Sky::fogTerrainMesh(out, src, m.verts, n);
+  if ((grew || meshDirty || !ch->fogAabbValid || ch->fogCount != n) && m.verts && n > 0) {
+    float minX = m.verts[0].x, maxX = minX;
+    float minY = m.verts[0].y, maxY = minY;
+    float minZ = m.verts[0].z, maxZ = minZ;
+    for (unsigned k = 1; k < n; k++) {
+      float x = m.verts[k].x, y = m.verts[k].y, z = m.verts[k].z;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    ch->fogMinX = minX;
+    ch->fogMaxX = maxX;
+    ch->fogMinY = minY;
+    ch->fogMaxY = maxY;
+    ch->fogMinZ = minZ;
+    ch->fogMaxZ = maxZ;
+    ch->fogAabbValid = true;
+  }
+  if (ch->fogAabbValid) {
+    Sky::fogTerrainMeshBox(out, src, m.verts, n, ch->fogMinX, ch->fogMaxX, ch->fogMinY,
+                           ch->fogMaxY, ch->fogMinZ, ch->fogMaxZ);
+  } else {
+    Sky::fogTerrainMesh(out, src, m.verts, n);
+  }
   Gfx::syncRange(out, n * sizeof(Tyra::Color));
   ch->fogValid = haveCam;
   ch->fogCount = n;
@@ -387,6 +415,7 @@ int updateChain(Mesh& m) {
     c->fogEyeZ = 0.0F;
     c->fogCount = 0;
     c->fogValid = false;
+    c->fogAabbValid = false;
     *m.chain = c;
     dirty = true;
   }

@@ -411,6 +411,8 @@ int gatherProps(float fx, float fz, PropSpot* out, int cap) {
   constexpr float kCell = 26.0F;
   constexpr float kMaxDist2 = 108.0F * 108.0F;
   constexpr int kCandMax = 81;
+  static_assert(kCandMax == 9 * 9, "prop grid is +/- 4 cells");
+  static_assert(kPropCap == 32, "draw and collision share the nearest 32 props");
   if (cap > kPropCap) cap = kPropCap;
   if (cap < 0) cap = 0;
   PropSpot cand[kCandMax];

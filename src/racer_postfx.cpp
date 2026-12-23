@@ -22,6 +22,8 @@ constexpr float kScrW = 512.0F, kScrH = 448.0F;
 constexpr float kOfsX = 2048.0F - kScrW / 2, kOfsY = 2048.0F - kScrH / 2;
 constexpr float kGsScale = 2048.0F;
 constexpr unsigned kPktQw = 1024;
+// Grade, vignette, glare, and six 8-triangle flare blobs stay well under this.
+static_assert(kPktQw >= 512, "postfx packet must hold the worst-case flare");
 
 packet2_t* gPkt = nullptr;
 u64* gP = nullptr;

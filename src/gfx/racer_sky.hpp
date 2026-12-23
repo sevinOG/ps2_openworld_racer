@@ -46,6 +46,11 @@ void fogTerrain(Tyra::Color& c, float x, float y, float z);
 // and only the band between kFogStart and kFogEnd pays a per-vertex sqrt.
 void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
                     unsigned n);
+// Same fade, using a mesh AABB already measured when the mesh was built.
+// Camera motion then skips the per-vertex bounds walk.
+void fogTerrainMeshBox(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                       unsigned n, float minX, float maxX, float minY, float maxY,
+                       float minZ, float maxZ);
 
 // 0 = no fog .. 1 = full haze, for a distance in world units.
 float fogAmount(float dist);

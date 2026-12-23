@@ -14,6 +14,7 @@ namespace {
 
 constexpr int kFlakes = 96;
 constexpr int kVerts = kFlakes * 6;
+static_assert(kVerts == 576, "weather draw buffer holds every flake quad");
 constexpr float kHalfX = 9.0F;
 constexpr float kHalfY = 5.5F;
 constexpr float kHalfZ = 9.0F;

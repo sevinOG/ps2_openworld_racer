@@ -1,0 +1,178 @@
+PS2 resource budget — swarm-budget-audit
+=========================================
+
+Static audit of the near-final tree: swarm-perf-bigmap, plus
+swarm-graphics-combined (weather, models, postfx) and swarm-buggy-visual
+(buggy physics, tracks, gauges). Numbers below are from the source and
+from the linked ELF. Hardware fill rate and FPS are not measured here.
+
+Screen is Tyra's default 512 x 448. GS VRAM is 4 MB. EE RAM is 32 MB.
+The job baseline for the EE image is 14.83 MB.
+
+
+1. GS VRAM
+----------
+
+Tyra allocates frame and z buffers on 8 KB pages, and textures on
+256-byte blocks. Texture allocations also add Tyra's 2048-word overlap
+pad. PSM below is the GS format.
+
+Item                         Size        PSM        Bytes
+---------------------------  ----------  ---------  ----------
+Framebuffer 0                512x448     PSMCT32      917,504
+Framebuffer 1                512x448     PSMCT32      917,504
+Z buffer                     512x448     PSMZ32       917,504
+Procedural snow (ground)     128x128     PSMT8         24,576
+Snow CLUT                    16x16       PSMCT32        9,216
+Tread                        64x64       PSMT8         16,384
+Tread CLUT                   16x16       PSMCT32        9,216
+Paint                        64x64       PSMT8         16,384
+Paint CLUT                   16x16       PSMCT32        9,216
+---------------------------  ----------  ---------  ----------
+Default resident total                               2,837,504
+4 MB VRAM                                            4,194,304
+Margin                                               1,356,800
+
+About 1.29 MB stays free. Postfx, the sky, weather streaks, tracks, and
+the HUD draw untextured quads or lines into the framebuffer. They add no
+VRAM.
+
+The other terrain maps (Snow, DugSnow, Dirt, Rock, Detail) live in the
+ELF. The default ground path uploads only the modulated snow texture.
+Those maps are uploaded only if the V2 texture demo is built. Uploading
+all of them still fits: four more 128x128 maps and one 64x64 map, plus
+CLUTs, are under 150 KB with Tyra's pad.
+
+Uploads
+-------
+Textures are sent once, on the first useTexture of that id. Later frames
+reuse the VRAM copy. Ground bindTexture writes TEX0 / CLAMP / CLUT
+registers every frame and does not resend the texels. The terrain VU1
+program is uploaded once. StaPip reloads its own programs when the
+ground program has been swapped in; that is microcode, not a texture.
+
+RACER_V4_SPRAY stays off, so the 64x64 puff texture is not allocated.
+
+
+2. EE RAM
+---------
+
+Linked ELF after the audit fixes (text+data+bss):
+
+  text   2,501,768
+  data     507,448
+  bss   12,254,553
+  total 15,263,769 bytes = 14.56 MB
+
+That sits under the 14.83 MB baseline by about 280 KB. The 32 MB EE
+still has room for the stack, the heap, and the IRX modules.
+
+Large static stores already in that image:
+
+  Terrain chunk pool     64 chunks x 32 x 32 columns     about 4.5 MB
+  GroundRenderer         mesh, ring, and detail buffers  about 2.4 MB
+  Line batch             8192 world segs + 2048 screen   about 0.5 MB
+  Generator cell cache   16384 entries                   192 KB
+  Generator xz cache     4096 entries                     64 KB
+  Surface colour cache   2048 entries                     about 56 KB
+  Snow-grid height table 121 x 121 floats                 58 KB
+
+Swarm additions, static:
+
+  Track ring             256 marks                        about 18 KB
+  Track puffs            28                               about 1 KB
+  Collider hash          320 colliders, 4096 links        about 34 KB
+  Weather flakes         96                               about 2 KB
+  Prop lists             32 spots, stack only             about 1 KB
+
+Heap, allocated once at init (not per frame):
+
+  Solid batches          30000+3000 verts x 32 B,
+                         3600+2400 verts x 48 B           about 1.28 MB
+  Track draw buffers     1704 verts x 32 B                54 KB
+  Weather draw buffers   576 verts x 32 B                 18 KB
+  Terrain fog copies     one Color per live mesh vertex   grows with meshes
+  Postfx / sky packets   1024 and 2048 qwords             about 48 KB
+
+Worst-case collider registrations: bench, depot, 7 crates, 7 machines,
+7 cabins, 56 poles, 6 bridge rails, the beacon, and 32 props. That is
+about 124, under the 320 cap. addSphere / addCapsule / addBox return -1
+when the table is full. Hash links stop at 4096.
+
+
+3. Per-frame worst cases
+------------------------
+
+Draw calls, default build, upper bound:
+
+  Sky                         1 PATH3 packet
+  Ground                      up to 56 HF meshes
+                              (16 fine + 6 detail + 16 ring + 16 outer + 2)
+  Tracks                      1 StaPip batch
+  Solid                       shadow, body, tread, paint
+  Weather                     1 StaPip batch
+  Line batch                  1 or more flushes if a cap is hit
+  Postfx                      1 PATH3 packet
+  HUD                         screen lines inside the line batch
+
+Vertices submitted, upper bound:
+
+  Fine grids                  16 x 289 corners
+  Span detail                 6 x 6144 verts
+  Ring                        29 x 29 x 6
+  Outer                       28 x 28 x 6
+  Solid                       30000 + 3000 + 3600 + 2400, then drops
+  Weather                     96 x 6 = 576
+  Tracks                      256 x 6 + 28 x 6 = 1704
+
+Line-batch segments: 8192 world, 2048 screen, 64 rects. A full buffer
+flushes and continues, so the arrays do not overflow.
+
+gatherProps: 9 x 9 = 81 cells, twice per frame (collision focus and
+camera). Each call keeps the nearest 32. Draw then applies behind-camera
+rejection and LOD. RACER_PROP_BUDGET defaults to 32.
+
+Clamps and asserts added on this branch:
+
+  Ground mesh list            static_assert <= 64, Hf::send traps above that
+  Reject batch list           static_assert <= 64, Hf::sendReject traps above that
+  gatherProps                 static_assert 81 cells and cap 32
+  Collider table              static_assert >= 160 colliders
+  Track buffers               static_assert 256 marks, 1704 verts
+  Weather buffer              static_assert 576 verts, put() drops overflow
+  Line batch                  static_assert 8192 / 2048 / 64, flush on full
+  Postfx packet               static_assert >= 512 qwords; extra writes drop
+  Solid batches               room() refuses vertices past the cap
+
+
+4. Float-heavy per-vertex loops
+-------------------------------
+
+Still running when the camera moves:
+
+  Terrain fog. Near meshes copy, far meshes fill haze, and only the
+  46..104 band pays a sqrt per vertex. The mesh AABB is now cached, so a
+  camera move does not rewalk every vertex just to classify the mesh.
+  A still camera reuses the previous fog colours. The RACER_HF_OFF /
+  RACER_GROUND_TRIS reject path still measures the AABB on every fog
+  rewrite.
+
+Not per terrain vertex, but every frame:
+
+  Weather: 96 flakes, a few sqrts for the shared streak axes.
+  Tracks: fade uses a squared-distance reject; sqrt runs only for marks
+  between 26 and 52 units.
+  Postfx flare blobs: 6 discs x 8 triangles of sin/cos.
+  Machine fog stays compiled out (RACER_MACHINE_FOG).
+
+Rebuild-only, not every frame:
+
+  surfaceColor, generator, and lit colour run when a ground chunk or
+  ring corner is rebuilt. The generator and colour caches cover repeats.
+
+
+Unverified
+----------
+No PCSX2 or console run. VRAM totals use Tyra's allocator formula, not a
+live GS dump. Heap fog copies depend on how many meshes stay live.
+Draw-call and vertex counts are source caps, not a captured frame.

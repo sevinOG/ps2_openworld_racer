@@ -45,6 +45,8 @@ struct Pix {
   Tyra::Color c;
 };
 
+static_assert(kMaxSeg == 8192, "line batch world-segment cap");
+static_assert(kMaxScreen == 2048, "line batch screen-segment cap");
 Seg segs[kMaxSeg];
 int nSeg = 0;
 Pix pix[kMaxScreen];
@@ -52,6 +54,7 @@ int nPix = 0;
 // M14: screen rectangles (GS sprites), drawn before the screen lines so a
 // panel fill sits under its text. One sprite replaces a scanline per row.
 constexpr int kMaxRect = 64;
+static_assert(kMaxRect == 64, "screen rectangle cap");
 Pix rects[kMaxRect];
 int nRect = 0;
 Tyra::M4x4 parts[kMaxParts];
