@@ -12,6 +12,7 @@
 #include "racer_loader.hpp"
 #include "racer_buggy_camera.hpp"
 #include "racer_buggy_collision.hpp"
+#include "racer_buggy.hpp"
 
 // Scripted loader test builds share the loader test harness.
 #if defined(RACER_TEST_SCOOP) || defined(RACER_TEST_DUMP) || defined(RACER_TEST_LOADER) || \
@@ -232,6 +233,9 @@ class RacerGame : public Tyra::Game {
   void enterBench();
   void updateCamera(float dt);
   BuggyCam::State carCam{};
+  Buggy::State buggy{};
+  void buildBuggyCorners(Buggy::CornerConfig out[4]) const;
+  void syncCarFromBuggy();
   void initCubes();
   void updateCubes(float dt);
   void pushCubesFromCircle(float cx, float cz, float radius, float vx,
