@@ -819,7 +819,6 @@ const SC kSWarm = {236.0F, 214.0F, 186.0F, 128.0F};
 const SC kSFarM = {146.0F, 162.0F, 202.0F, 128.0F};
 const SC kSNearM = {104.0F, 118.0F, 162.0F, 128.0F};
 const SC kSSnow = {236.0F, 240.0F, 250.0F, 128.0F};
-const SC kSSun = {255.0F, 246.0F, 214.0F, 128.0F};
 inline SC mixSC(const SC& a, const SC& b, float t) {
   if (t < 0) t = 0;
   if (t > 1) t = 1;
@@ -831,15 +830,7 @@ struct SkyCam {
   float e[3], f[3], r[3], u[3];
   float tanY, tanX;
 };
-// point on the plane at depth d (along f), at camera-plane offsets x (right), y (up)
 float gSkyK = 1.0F;  // layer depth scale: later layers sit nearer (no z-fighting)
-inline V3 skyPt(const SkyCam& c, float d, float x, float y) {
-  d *= gSkyK;
-  x *= gSkyK;
-  y *= gSkyK;
-  return V3(c.e[0] + c.f[0] * d + c.r[0] * x + c.u[0] * y, c.e[1] + c.f[1] * d + c.r[1] * x + c.u[1] * y,
-            c.e[2] + c.f[2] * d + c.r[2] * x + c.u[2] * y);
-}
 void skyQuad(B& b, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const SC& c0, const SC& c1, const SC& c2,
              const SC& c3) {
   if (!room(b, 6)) return;
@@ -870,17 +861,7 @@ void skyTri(B& b, const V3& p0, const V3& p1, const V3& p2, const SC& c0, const 
   }
 }
 
-constexpr float kSkyD = 6000.0F;
 constexpr float kSkyR = 5200.0F;
-
-// camera-plane offset of a world direction (false if behind)
-bool skyOffset(const SkyCam& c, float dx, float dy, float dz, float d, float& x, float& y) {
-  float z = dx * c.f[0] + dy * c.f[1] + dz * c.f[2];
-  if (z < 0.05F) return false;
-  x = (dx * c.r[0] + dy * c.r[1] + dz * c.r[2]) / z * d;
-  y = (dx * c.u[0] + dy * c.u[1] + dz * c.u[2]) / z * d;
-  return true;
-}
 
 float skyRidge(float az, float seed) {
   float v = 0.50F + 0.22F * sinf(az * 3.0F + seed) + 0.14F * sinf(az * 7.0F + seed * 2.3F) +
@@ -889,20 +870,6 @@ float skyRidge(float az, float seed) {
   if (v > 1.0F) v = 1.0F;
   if (v < 0.04F) v = 0.04F;
   return v;
-}
-
-// Horizontal gradient band between elevations y0..y1 (camera-plane units), colours c0 (bottom) c1 (top)
-void skyBand(B& b, const SkyCam& c, float y0, float y1, const SC& c0, const SC& c1, float X) {
-  const float d = kSkyD;
-  skyQuad(b, skyPt(c, d, -X, y0), skyPt(c, d, X, y0), skyPt(c, d, X, y1), skyPt(c, d, -X, y1), c0, c0, c1, c1);
-}
-
-// skyBand clipped to [lo, hi] (screen extent), colours interpolated at the cut.
-void skyBandClip(B& b, const SkyCam& c, float y0, float y1, const SC& c0, const SC& c1, float X, float lo, float hi) {
-  if (y1 <= y0 || y1 <= lo || y0 >= hi) return;
-  float a = y0 < lo ? lo : y0, e = y1 > hi ? hi : y1;
-  SC ca = mixSC(c0, c1, (a - y0) / (y1 - y0)), ce = mixSC(c0, c1, (e - y0) / (y1 - y0));
-  skyBand(b, c, a, e, ca, ce, X);
 }
 
 inline V3 skySph(const SkyCam& c, float az, float el, float R) {
@@ -966,81 +933,6 @@ inline float ridgeAt(int r, float az) {
   int j = (i + 1) % kRidgeN;
   return gRidge[r][i] + (gRidge[r][j] - gRidge[r][i]) * t;
 }
-inline float fastAtan(float t) {  // |err| < 0.005 rad
-  float a = t < 0.0F ? -t : t;
-  float r;
-  if (a <= 1.0F) {
-    r = a / (1.0F + 0.28F * a * a);
-  } else {
-    r = 1.5707963F - a / (a * a + 0.28F);
-  }
-  return t < 0.0F ? -r : r;
-}
-
-// Silhouette strip of one mountain range, x columns across the backdrop
-// plane, ridge from the azimuth table. All sky pieces sit on the SAME plane
-// (depth d) and are drawn in painter's order: equal depth passes GEQUAL, so
-// Each layer is drawn on its own plane, 4% nearer than the previous one
-// (gSkyK), so later layers win by a wide depth margin. Layers 0.1% apart
-// z-fought and showed as pale vertical bars; equal planes z-fought too.
-void skyMountains(B& b, const SkyCam& c, float yH, float yaw, float hl, int range, const SC& body, float hazeMix,
-                  float d) {
-  const int N = 32;
-  const float X = d * c.tanX * 1.06F;
-  const float step = 2.0F * X / N;
-  const float hmax = range == 0 ? tanf(0.20F) : tanf(0.115F);
-  SC top = mixSC(body, kSHaze, hazeMix);
-  SC foot = mixSC(body, kSHaze, hazeMix + 0.6F);
-  float px[N + 1], py[N + 1];
-  SC pc[N + 1];
-  const float inv = 1.0F / (d * hl);
-  for (int i = 0; i <= N; i++) {
-    float x = -X + step * i;
-    // Azimuth of the ray through plane offset x is yaw MINUS the offset
-    // angle: the camera's screen right is (-fz, fx), i.e. yaw - 90 deg.
-    // With + the ranges were mirrored left-right and slid the wrong way
-    // when the camera turned.
-    float h = ridgeAt(range, yaw - fastAtan(x * inv));
-    px[i] = x;
-    // ridge elevation is an angle above the horizontal; on the plane that
-    // is h * d / hl in the up direction (ignores roll, which is zero)
-    py[i] = yH + h * d;
-    float rel = h / hmax;
-    pc[i] = rel > 0.6F ? mixSC(top, kSSnow, (rel - 0.6F) * 2.2F * (1.0F - hazeMix)) : top;
-  }
-  // Far range: down to just under the horizon (the near range covers
-  // below). Near range: down to cover the terrain edge, not past the screen.
-  float yBase = range == 0 ? yH - d * 0.03F : yH - d * c.tanY * 0.6F;
-  const float yBot = -d * c.tanY * 1.06F;
-  if (yBase < yBot) yBase = yBot;
-  // Snow only above the snow line: a column whose peak reaches it is split
-  // there (body gradient below, white cap above). One gradient from the
-  // foot to a white peak painted the whole column pale, which showed as a
-  // pale vertical pillar in the sky over the higher peaks.
-  const float ySnow = yH + 0.6F * hmax * d;
-  float ys[N + 1];
-  for (int i = 0; i <= N; i++) ys[i] = py[i] < ySnow ? py[i] : ySnow;
-  for (int i = 0; i < N; i++) {
-    const bool cap = py[i] > ys[i] || py[i + 1] > ys[i + 1];
-    skyQuad(b, skyPt(c, d, px[i], yBase), skyPt(c, d, px[i + 1], yBase), skyPt(c, d, px[i + 1], ys[i + 1]),
-            skyPt(c, d, px[i], ys[i]), foot, foot, cap ? top : pc[i + 1], cap ? top : pc[i]);
-    if (cap) {
-      skyQuad(b, skyPt(c, d, px[i], ys[i]), skyPt(c, d, px[i + 1], ys[i + 1]), skyPt(c, d, px[i + 1], py[i + 1]),
-              skyPt(c, d, px[i], py[i]), top, top, pc[i + 1], pc[i]);
-    }
-  }
-}
-
-void skyDisc(B& b, const SkyCam& c, float cx, float cy, float rx, float ry, const SC& centre, const SC& edge, float d,
-             int n) {
-  V3 pc = skyPt(c, d, cx, cy);
-  for (int i = 0; i < n; i++) {
-    float a0 = 6.2831853F * i / n, a1 = 6.2831853F * (i + 1) / n;
-    skyTri(b, pc, skyPt(c, d, cx + cosf(a0) * rx, cy + sinf(a0) * ry), skyPt(c, d, cx + cosf(a1) * rx, cy + sinf(a1) * ry),
-           centre, edge, edge);
-  }
-}
-
 void skyMtnRing(B& b, const SkyCam& c, int range, const SC& body, float hazeMix, float R, float sunAz) {
   const int N = 48;
   const float hmax = range == 0 ? tanf(0.20F) : tanf(0.115F);
@@ -1086,24 +978,7 @@ void skySphDisc(B& b, const SkyCam& c, float az, float el, float ang, const SC& 
   }
 }
 
-// Low-poly cloud bank: flat-ish bottom, lumpy top, white top and a light
-// blue-grey underside. w, h in plane units.
-void skyBank(B& b, const SkyCam& c, float cx, float cy, float w, float h, float d) {
-  static const float px[12] = {-1.00F, -0.62F, -0.30F, 0.05F, 0.38F, 0.72F, 1.00F, 0.80F, 0.30F, -0.25F, -0.75F, -0.95F};
-  static const float py[12] = {-0.30F, -0.40F, -0.36F, -0.42F, -0.38F, -0.40F, -0.25F, 0.40F, 1.00F, 0.62F, 0.85F, 0.22F};
-  static const SC top = {255.0F, 255.0F, 255.0F, 128.0F};
-  static const SC mid = {240.0F, 244.0F, 252.0F, 128.0F};
-  static const SC bot = {196.0F, 208.0F, 232.0F, 128.0F};
-  V3 pv[12];
-  for (int i = 0; i < 12; i++) pv[i] = skyPt(c, d, cx + px[i] * w, cy + py[i] * h);
-  V3 m = skyPt(c, d, cx, cy + 0.1F * h);
-  for (int i = 0; i < 12; i++) {
-    int j = (i + 1) % 12;
-    skyTri(b, m, pv[i], pv[j], mid, py[i] < 0.0F ? bot : top, py[j] < 0.0F ? bot : top);
-  }
-}
-
-// Same bank, laid on the sky sphere so it stays in front of the dome.
+// Low-poly cloud bank on the sky sphere: flat-ish bottom, lumpy top.
 void skySphBank(B& b, const SkyCam& c, float az, float el, float wAng, float hAng, float R) {
   static const float px[12] = {-1.00F, -0.62F, -0.30F, 0.05F, 0.38F, 0.72F, 1.00F, 0.80F, 0.30F, -0.25F, -0.75F, -0.95F};
   static const float py[12] = {-0.30F, -0.40F, -0.36F, -0.42F, -0.38F, -0.40F, -0.25F, 0.40F, 1.00F, 0.62F, 0.85F, 0.22F};
@@ -1138,21 +1013,12 @@ void buildSky() {
   c.f[0] = fx / fl;
   c.f[1] = fy / fl;
   c.f[2] = fz / fl;
-  // right = f x worldUp
-  float rx = -c.f[2], rz = c.f[0];
-  float rl = sqrtf(rx * rx + rz * rz);
-  if (rl < 1e-3F) {
-    rx = 1.0F;
-    rz = 0.0F;
-    rl = 1.0F;
-  }
-  c.r[0] = rx / rl;
+  c.r[0] = 1.0F;
   c.r[1] = 0.0F;
-  c.r[2] = rz / rl;
-  // up = r x f
-  c.u[0] = c.r[1] * c.f[2] - c.r[2] * c.f[1];
-  c.u[1] = c.r[2] * c.f[0] - c.r[0] * c.f[2];
-  c.u[2] = c.r[0] * c.f[1] - c.r[1] * c.f[0];
+  c.r[2] = 0.0F;
+  c.u[0] = 0.0F;
+  c.u[1] = 1.0F;
+  c.u[2] = 0.0F;
   c.tanY = 0.6009F;  // tan(31 deg), fov 62
   c.tanX = c.tanY * (512.0F / 448.0F);
   if (!gRidgeInit) initRidges();
