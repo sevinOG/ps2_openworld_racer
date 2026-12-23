@@ -18,9 +18,11 @@ namespace Sky {
 const float kFogStart = 46.0F;
 const float kFogEnd = 104.0F;
 
-const float kSunX = -0.459F;
-const float kSunY = 0.816F;
-const float kSunZ = 0.408F;
+// normalize(-0.45, 0.80, 0.40). Terrain lighting, machine lighting, and the
+// sky sun disc all read these three values.
+const float kSunX = -0.4494386F;
+const float kSunY = 0.7990019F;
+const float kSunZ = 0.3995010F;
 
 namespace {
 
@@ -484,7 +486,7 @@ void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Ve
   // sun
   {
     float sx, sy;
-    if (pr.dir(-0.459F, 0.816F, 0.408F, sx, sy)) sunGlow(sx, sy);
+    if (pr.dir(kSunX, kSunY, kSunZ, sx, sy)) sunGlow(sx, sy);
   }
 
   // clouds: fixed world azimuth / elevation, so they pan with the camera
@@ -541,6 +543,12 @@ bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look) {
 }
 unsigned zMethod() { return gZMethod; }
 float skyTime() { return gSkyTime; }
+void wind(float& x, float& z) {
+  // Clouds advance +azimuth. At azimuth 0 the sky tangent is +X, so snow
+  // drifts that way, with a light -Z lean so the streaks are not axis-locked.
+  x = 0.68F;
+  z = -0.16F;
+}
 
 }  // namespace Sky
 }  // namespace Racer
