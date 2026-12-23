@@ -1374,9 +1374,35 @@ void RacerGame::syncBuggySolids() {
     BuggyHit::addBox(adt.joint.x, adt.joint.y + 1.2F, adt.joint.z, adt.yawC,
                      1.30F, 1.30F, 3.05F, BuggyHit::TagMachine, 0.16F);
   }
-  // Cabins, trail poles and bridge rails. Ramps and the lake stay surfaces.
-  // Master has no tree or rock props to register.
-  Landmarks::addSolids();
+  // Cabins, poles, rails, beacon, and nearby pines and boulders.
+  float fx = playerPos.x;
+  float fz = playerPos.z;
+  if (inCar) {
+    fx = carPos.x;
+    fz = carPos.z;
+  } else if (inLoader) {
+    fx = loader.joint.x;
+    fz = loader.joint.z;
+  } else if (inExcav) {
+    fx = excav.x;
+    fz = excav.z;
+  } else if (inDozer) {
+    fx = dozer.x;
+    fz = dozer.z;
+  } else if (inSkid) {
+    fx = skid.x;
+    fz = skid.z;
+  } else if (inGrader) {
+    fx = grader.x;
+    fz = grader.z;
+  } else if (inCrane) {
+    fx = crane.x;
+    fz = crane.z;
+  } else if (inAdt) {
+    fx = adt.cx;
+    fz = adt.cz;
+  }
+  Landmarks::addSolids(fx, fz);
   BuggyHit::rebuild();
 }
 
@@ -5045,8 +5071,9 @@ void RacerGame::fastTravel(int dest) {
     x = -100.0F;
     z = seated && !inCar ? -110.0F : -86.0F;
   } else if (dest == 3) {
-    x = 100.0F;
-    z = seated && !inCar ? -192.0F : -170.0F;
+    // Mirror Lake ice. Machines land on the south shore, off the ice sheet.
+    x = -360.0F;
+    z = seated && !inCar ? 125.0F : 260.0F;
   } else if (seated) {
     x = 4.0F;
     z = -6.0F;
@@ -5117,39 +5144,32 @@ void RacerGame::fastTravel(int dest) {
 void RacerGame::drawFullMap() {
 #ifndef RACER_EE_LINES
   if (!fullMapOpen || atBench) return;
-  Hud::Blip blips[64];
+  Hud::Blip blips[128];
   int n = 0;
-  for (int i = 0; i < Hud::kPlaceCount && n < 64; i++) blips[n++] = Hud::kPlaces[i];
-  if (n < 64) {
+  for (int i = 0; i < Hud::kPlaceCount && n < 128; i++) blips[n++] = Hud::kPlaces[i];
+  if (n < 128) {
     blips[n].x = benchPos.x;
     blips[n].z = benchPos.z;
     blips[n].kind = Hud::BlipBench;
     n++;
   }
-  Landmarks::Mark marks[40];
-  int mn = Landmarks::fillMarks(marks, 40);
-  float trailX[24];
-  float trailZ[24];
-  int trailN = 0;
-  for (int i = 0; i < mn && n < 64; i++) {
+  Landmarks::Mark marks[96];
+  int mn = Landmarks::fillMarks(marks, 96);
+  float trailX[32];
+  float trailZ[32];
+  int trailN = Landmarks::fillTrail(trailX, trailZ, 32);
+  for (int i = 0; i < mn && n < 128; i++) {
     blips[n].x = marks[i].x;
     blips[n].z = marks[i].z;
     if (marks[i].kind == Landmarks::MarkCabin) blips[n].kind = Hud::BlipCabin;
     else if (marks[i].kind == Landmarks::MarkBridge) blips[n].kind = Hud::BlipBridge;
     else if (marks[i].kind == Landmarks::MarkLake) blips[n].kind = Hud::BlipLake;
     else if (marks[i].kind == Landmarks::MarkRamp) blips[n].kind = Hud::BlipRamp;
-    else {
-      blips[n].kind = Hud::BlipPole;
-      if (trailN < 24) {
-        trailX[trailN] = marks[i].x;
-        trailZ[trailN] = marks[i].z;
-        trailN++;
-      }
-    }
+    else blips[n].kind = Hud::BlipPole;
     n++;
   }
   auto addMachine = [&](float x, float z) {
-    if (n >= 64) return;
+    if (n >= 128) return;
     blips[n].x = x;
     blips[n].z = z;
     blips[n].kind = Hud::BlipMachine;
@@ -5177,10 +5197,14 @@ void RacerGame::drawFullMap() {
   inkText("CABINS", sx + 6.0F, sy - 4.0F, ink);
   Hud::fullMapToScreen(-100.0F, -86.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
   inkText("BRIDGE", sx + 6.0F, sy - 10.0F, ink);
-  Hud::fullMapToScreen(100.0F, -170.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
+  Hud::fullMapToScreen(-360.0F, 260.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
   inkText("LAKE", sx + 6.0F, sy - 4.0F, ink);
+  Hud::fullMapToScreen(560.0F, -560.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
+  inkText("TARN", sx + 6.0F, sy - 4.0F, ink);
   Hud::fullMapToScreen(0.0F, -12.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
   inkText("YARD", sx + 6.0F, sy - 4.0F, ink);
+  Hud::fullMapToScreen(360.0F, 440.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
+  inkText("SUMMIT", sx + 6.0F, sy - 4.0F, ink);
   Hud::fullMapToScreen(68.0F, -78.0F, rs.getWidth(), rs.getHeight(), &sx, &sy);
   inkText("RAMPS", sx + 6.0F, sy - 4.0F, ink);
 

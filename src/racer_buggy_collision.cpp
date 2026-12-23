@@ -12,7 +12,7 @@ namespace {
 // local; extra buckets and links cover more solids spread across that map.
 constexpr float kCell = 10.0F;
 constexpr int kBuckets = 256;
-constexpr int kMaxLinks = 2048;
+constexpr int kMaxLinks = 4096;
 constexpr float kSkin = 0.02F;
 constexpr float kInertia = 4.2F;
 constexpr float kMinBounceSpeed = 1.4F;

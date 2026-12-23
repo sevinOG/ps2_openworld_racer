@@ -19,11 +19,8 @@ const Blip kPlaces[] = {
     {20.0F, -110.0F, BlipHill},     // South Spawn Hill
     {420.0F, 540.0F, BlipHill},     // Northwind Summit
     {-90.0F, 690.0F, BlipHill},     // Glacier Spire
-    {-360.0F, 260.0F, BlipPlace},   // Mirror Lake
-    {-152.0F, 174.0F, BlipPlace},   // Cabin Village
     {360.0F, 440.0F, BlipPlace},    // Summit Overlook
     {180.0F, -370.0F, BlipPlace},   // Timber Valley
-    {560.0F, -560.0F, BlipPlace},   // South Tarn
 };
 const int kPlaceCount = static_cast<int>(sizeof(kPlaces) / sizeof(kPlaces[0]));
 
@@ -294,7 +291,7 @@ void drawFullMap(float px, float pz, float heading, const Blip* blips, int n,
   const float sites[4][2] = {{0.0F, -20.0F},
                              {-151.0F, 156.0F},
                              {-100.0F, -86.0F},
-                             {100.0F, -170.0F}};
+                             {-360.0F, 260.0F}};
   for (int i = 0; i < 4; i++) {
     float sx, sy;
     fullMapToScreen(sites[i][0], sites[i][1], screenW, screenH, &sx, &sy);

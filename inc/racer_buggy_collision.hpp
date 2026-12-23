@@ -40,9 +40,10 @@ struct Contact {
   float speed;  // closing speed, positive into the solid
 };
 
-// 256 leaves room for yard solids plus landmark cabins, poles and rails
-// if the tables grow with a 4 km map.
-static const int kMaxColliders = 256;
+// Yard solids, landmark cabins, poles, rails, the beacon, and the nearby
+// pine/boulder set. The 4 km prop field is culled to nearby instances, so
+// this cap stays well above one frame's registrations.
+static const int kMaxColliders = 320;
 static const int kMaxContacts = 8;
 
 void reset();

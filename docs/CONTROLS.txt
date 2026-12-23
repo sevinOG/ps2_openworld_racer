@@ -61,11 +61,12 @@ D-pad right Show or hide the full-screen map. Works on foot and in every
             The full map pauses the game. It draws the whole world square
             from the world half-size, north up. The arrow is you and your
             heading. The same marks as the corner map appear, with short
-            labels for the yard, cabins, bridge, lake and ramps. Lines join
-            the trail-pole loop. Crosses are parked machines.
+            labels for the yard, cabins, bridge, Mirror Lake, South Tarn,
+            summit and ramps. Lines join the Grand Alpine Loop poles.
+            Crosses are parked machines.
 
             D-pad up / down picks a fast-travel stop: yard, village,
-            bridge, or lake. Cross teleports you there, on foot or in the
+            bridge, or Mirror Lake. Cross teleports you there, on foot or in the
             vehicle you are sitting in, onto a safe spot at ground height.
             Triangle closes the map. D-pad right closes it too.
 
