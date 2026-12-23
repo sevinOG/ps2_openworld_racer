@@ -34,11 +34,76 @@ void cross(float x, float y, float r, const Color& c) {
   line(x, y - r, x, y + r, c);
 }
 
-Color colorOf(unsigned char kind) {
-  if (kind == BlipBench) return Color(255.0F, 210.0F, 90.0F);
-  if (kind == BlipMachine) return Color(120.0F, 210.0F, 255.0F);
-  if (kind == BlipHill) return Color(230.0F, 230.0F, 240.0F);
-  return Color(180.0F, 255.0F, 170.0F);
+void box(float x, float y, float r, const Color& c) {
+  line(x - r, y - r, x + r, y - r, c);
+  line(x + r, y - r, x + r, y + r, c);
+  line(x + r, y + r, x - r, y + r, c);
+  line(x - r, y + r, x - r, y - r, c);
+}
+
+void diamond(float x, float y, float r, const Color& c) {
+  line(x, y - r, x + r, y, c);
+  line(x + r, y, x, y + r, c);
+  line(x, y + r, x - r, y, c);
+  line(x - r, y, x, y - r, c);
+}
+
+void tri(float x, float y, float r, const Color& c) {
+  line(x, y - r, x + r, y + r, c);
+  line(x + r, y + r, x - r, y + r, c);
+  line(x - r, y + r, x, y - r, c);
+}
+
+void ring(float x, float y, float r, const Color& c) {
+  float px = x + r;
+  float py = y;
+  for (int i = 1; i <= 6; i++) {
+    float a = (static_cast<float>(i) / 6.0F) * 6.2831853F;
+    float nx = x + r * cosf(a);
+    float ny = y + r * sinf(a);
+    line(px, py, nx, ny, c);
+    px = nx;
+    py = ny;
+  }
+}
+
+void mark(float x, float y, unsigned char kind) {
+  if (kind == BlipCabin) {
+    box(x, y, 2.4F, Color(214.0F, 156.0F, 86.0F));
+    return;
+  }
+  if (kind == BlipBridge) {
+    line(x - 3.2F, y, x + 3.2F, y, Color(196.0F, 132.0F, 64.0F));
+    line(x - 3.2F, y - 1.6F, x - 3.2F, y + 1.6F, Color(196.0F, 132.0F, 64.0F));
+    line(x + 3.2F, y - 1.6F, x + 3.2F, y + 1.6F, Color(196.0F, 132.0F, 64.0F));
+    return;
+  }
+  if (kind == BlipLake) {
+    ring(x, y, 3.0F, Color(120.0F, 196.0F, 230.0F));
+    return;
+  }
+  if (kind == BlipRamp) {
+    tri(x, y, 2.6F, Color(240.0F, 196.0F, 64.0F));
+    return;
+  }
+  if (kind == BlipPole) {
+    line(x - 0.8F, y, x + 0.8F, y, Color(230.0F, 230.0F, 220.0F));
+    line(x, y - 0.8F, x, y + 0.8F, Color(230.0F, 230.0F, 220.0F));
+    return;
+  }
+  if (kind == BlipBench) {
+    cross(x, y, 2.0F, Color(255.0F, 210.0F, 90.0F));
+    return;
+  }
+  if (kind == BlipMachine) {
+    cross(x, y, 2.0F, Color(120.0F, 210.0F, 255.0F));
+    return;
+  }
+  if (kind == BlipHill) {
+    diamond(x, y, 2.4F, Color(230.0F, 230.0F, 240.0F));
+    return;
+  }
+  cross(x, y, 2.0F, Color(180.0F, 255.0F, 170.0F));
 }
 
 }  // namespace
@@ -105,7 +170,7 @@ void drawMinimap(float px, float pz, float heading, const Blip* blips, int n,
     if (sx < x0 + 3.0F || sx > x0 + size - 3.0F || syy < y0 + 3.0F ||
         syy > y0 + size - 3.0F)
       continue;
-    cross(sx, syy, blips[i].kind == BlipHill ? 2.4F : 2.0F, colorOf(blips[i].kind));
+    mark(sx, syy, blips[i].kind);
   }
 
   // Player arrow, pointing up (heading-up).

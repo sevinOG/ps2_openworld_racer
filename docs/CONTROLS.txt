@@ -48,8 +48,10 @@ D-pad left  Show or hide the corner minimap. Works on foot and in every
 
             The map is heading-up: the arrow stays pointing up, the red
             N tick turns with you. Crosses are nearby hills, the wax
-            bench, and parked machines. An orange mark is the world edge
-            when you are close to it.
+            bench, and parked machines. Squares are cabins, a bar is the
+            bridge, a ring is the frozen lake, triangles are jump ramps,
+            and small dots are the trail-pole loop. An orange mark is the
+            world edge when you are close to it.
 
 
 On foot (the penguin)

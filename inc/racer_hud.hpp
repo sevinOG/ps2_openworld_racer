@@ -11,7 +11,12 @@ enum BlipKind : unsigned char {
   BlipHill = 0,
   BlipBench = 1,
   BlipMachine = 2,
-  BlipPlace = 3
+  BlipPlace = 3,
+  BlipCabin = 4,
+  BlipBridge = 5,
+  BlipLake = 6,
+  BlipRamp = 7,
+  BlipPole = 8
 };
 
 struct Blip {

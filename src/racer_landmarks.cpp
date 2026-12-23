@@ -440,6 +440,23 @@ void addSolids() {
   }
 }
 
+int fillMarks(Mark* out, int cap) {
+  int n = 0;
+  auto put = [&](float x, float z, unsigned char kind) {
+    if (n >= cap || out == nullptr) return;
+    out[n].x = x;
+    out[n].z = z;
+    out[n].kind = kind;
+    n++;
+  };
+  for (int i = 0; i < kCabinN; i++) put(kCabins[i].x, kCabins[i].z, MarkCabin);
+  for (int i = 0; i < kBridgeN; i++) put(kBridges[i].x, kBridges[i].z, MarkBridge);
+  for (int i = 0; i < kLakeN; i++) put(kLakes[i].x, kLakes[i].z, MarkLake);
+  for (int i = 0; i < kRampN; i++) put(kRamps[i].x, kRamps[i].z, MarkRamp);
+  for (int i = 0; i < kPoleN; i++) put(kPoles[i].x, kPoles[i].z, MarkPole);
+  return n;
+}
+
 void draw(const Vec4& cam) {
   for (int i = 0; i < kLakeN; i++) {
     if (nearCam(cam, kLakes[i].x, kLakes[i].z, kLakeCull)) drawLake(kLakes[i]);
