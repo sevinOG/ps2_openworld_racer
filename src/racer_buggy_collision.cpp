@@ -32,6 +32,8 @@ struct Link {
   short id;
 };
 
+static_assert(kMaxColliders >= 160, "yard, landmarks, and 32 props must fit");
+static_assert(kMaxLinks >= kMaxColliders, "hash needs at least one link per collider");
 Collider gItems[kMaxColliders];
 int gCount = 0;
 short gHead[kBuckets];

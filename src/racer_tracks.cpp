@@ -26,6 +26,8 @@ constexpr int kPuffs = 28;      // live snow kick-up quads
 constexpr int kMarkVerts = kMarks * 6;
 constexpr int kPuffVerts = kPuffs * 6;
 constexpr int kCap = kMarkVerts + kPuffVerts;
+static_assert(kMarks == 256, "track ring size");
+static_assert(kCap == 1704, "track draw buffer holds marks and puffs");
 constexpr float kStamp = 0.30F;     // world units between ute / loader stamps
 constexpr float kHalfW = 0.13F;     // half tire print width
 constexpr float kLife = 18.0F;      // seconds until a mark is gone
@@ -443,9 +445,11 @@ void draw(StaticPipeline* stapip, const Vec4& eye) {
     float fadeT = 1.0F - t;
     fadeT *= fadeT;
     float dx = m.cx - gFadeX, dz = m.cz - gFadeZ;
-    float dist = sqrtf(dx * dx + dz * dz);
+    float dist2 = dx * dx + dz * dz;
+    if (dist2 >= kFadeFar * kFadeFar) continue;
     float fadeD = 1.0F;
-    if (dist > kFadeNear) {
+    if (dist2 > kFadeNear * kFadeNear) {
+      float dist = sqrtf(dist2);
       fadeD = 1.0F - (dist - kFadeNear) / (kFadeFar - kFadeNear);
       if (fadeD <= 0.0F) continue;
     }

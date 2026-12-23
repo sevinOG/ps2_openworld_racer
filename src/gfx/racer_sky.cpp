@@ -377,24 +377,13 @@ void iceShadeMesh(Tyra::Color* cols, const Tyra::Vec4* verts, unsigned n,
 
 }  // namespace
 
-void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
-                    unsigned n) {
+void fogTerrainMeshBox(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                       unsigned n, float minX, float maxX, float minY, float maxY,
+                       float minZ, float maxZ) {
   if (!out || !src || n == 0) return;
   if (!gEyeSet || !verts) {
     for (unsigned k = 0; k < n; k++) out[k] = src[k];
     return;
-  }
-  float minX = verts[0].x, maxX = verts[0].x;
-  float minY = verts[0].y, maxY = verts[0].y;
-  float minZ = verts[0].z, maxZ = verts[0].z;
-  for (unsigned k = 1; k < n; k++) {
-    float x = verts[k].x, y = verts[k].y, z = verts[k].z;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
   }
   float cx = gEye.x < minX ? minX : (gEye.x > maxX ? maxX : gEye.x);
   float cy = gEye.y < minY ? minY : (gEye.y > maxY ? maxY : gEye.y);
@@ -425,6 +414,28 @@ void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* 
     if (ice) iceShade(out[k], verts[k].x, verts[k].y, verts[k].z);
     fogTerrain(out[k], verts[k].x, verts[k].y, verts[k].z);
   }
+}
+
+void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
+                    unsigned n) {
+  if (!out || !src || n == 0) return;
+  if (!verts) {
+    for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    return;
+  }
+  float minX = verts[0].x, maxX = verts[0].x;
+  float minY = verts[0].y, maxY = verts[0].y;
+  float minZ = verts[0].z, maxZ = verts[0].z;
+  for (unsigned k = 1; k < n; k++) {
+    float x = verts[k].x, y = verts[k].y, z = verts[k].z;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  fogTerrainMeshBox(out, src, verts, n, minX, maxX, minY, maxY, minZ, maxZ);
 }
 
 void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Vec4& look) {

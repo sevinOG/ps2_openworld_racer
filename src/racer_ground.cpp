@@ -2331,6 +2331,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   constexpr unsigned kGridVerts = (kFineQuads + 1) * (kFineQuads + 1);
   static_assert(kGridVerts == 289, "VU grid is 17x17");
   constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 2;
+  static_assert(kSubMax <= 64, "Hf::send accepts at most 64 meshes");
   Hf::Mesh meshes[kSubMax];
   int nMeshes = 0;
   int culledN = 0;
@@ -2498,6 +2499,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   unsigned progQuad = Gfx::cullProgram(true);
   unsigned progTri = Gfx::cullProgram(false);
   constexpr int kSubMax = kFineSlots + kDetailBufs + kGroups * 2 + 3;
+  static_assert(kSubMax <= 64, "Hf::sendReject accepts at most 64 batches");
   Hf::Batch batches[kSubMax];
   int nBatches = 0;
   int culledN = 0;
