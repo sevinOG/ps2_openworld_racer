@@ -18,6 +18,8 @@
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
 #include "racer_landmarks.hpp"
+#include "racer_world.hpp"
+#include "racer_hud.hpp"
 #include "racer_audio.hpp"
 #ifdef RACER_BENCH
 #include "racer_bench.hpp"
@@ -50,9 +52,8 @@ using Tyra::Color;
 using Tyra::Engine;
 using Tyra::Math;
 using Tyra::Vec4;
-// M12: a 2 x 2 km world (+-1000 m). Only edited ground is stored, so the
-// size costs nothing; the ground beyond the first lattice is the generator.
-constexpr float kWorld = 1000.0F * Terrain::kUnitsPerMetre;
+// World half-extent lives in racer_world.hpp so the map lead can grow it.
+constexpr float kWorld = World::kHalfUnits;
 constexpr float kWalk = 9.0F;
 constexpr float kLookYaw = 2.6F;
 constexpr float kLookPitch = 2.0F;
@@ -4908,6 +4909,77 @@ void RacerGame::drawBubbles(float dt) {
 #endif
 }
 
+void RacerGame::drawMinimap() {
+#ifndef RACER_EE_LINES
+  if (!mapVisible || atBench) return;
+  Hud::Blip blips[16];
+  int n = 0;
+  for (int i = 0; i < Hud::kPlaceCount && n < 16; i++) blips[n++] = Hud::kPlaces[i];
+  if (n < 16) {
+    blips[n].x = benchPos.x;
+    blips[n].z = benchPos.z;
+    blips[n].kind = Hud::BlipBench;
+    n++;
+  }
+  auto addMachine = [&](float x, float z) {
+    if (n >= 16) return;
+    blips[n].x = x;
+    blips[n].z = z;
+    blips[n].kind = Hud::BlipMachine;
+    n++;
+  };
+  if (!inCar) addMachine(carPos.x, carPos.z);
+  if (!inLoader) addMachine(loader.joint.x, loader.joint.z);
+  if (!inExcav) addMachine(excav.x, excav.z);
+  if (!inDozer) addMachine(dozer.x, dozer.z);
+  if (!inSkid) addMachine(skid.x, skid.z);
+  if (!inGrader) addMachine(grader.x, grader.z);
+  if (!inCrane) addMachine(crane.x, crane.z);
+  if (!inAdt) addMachine(adt.cx, adt.cz);
+
+  float px = playerPos.x;
+  float pz = playerPos.z;
+  float heading = playerYaw;
+  if (inCar) {
+    px = carPos.x;
+    pz = carPos.z;
+    heading = carYaw;
+  } else if (inLoader) {
+    px = loader.joint.x;
+    pz = loader.joint.z;
+    heading = loader.yawR;
+  } else if (inExcav) {
+    px = excav.x;
+    pz = excav.z;
+    heading = excav.yaw;
+  } else if (inDozer) {
+    px = dozer.x;
+    pz = dozer.z;
+    heading = dozer.yaw;
+  } else if (inSkid) {
+    px = skid.x;
+    pz = skid.z;
+    heading = skid.yaw;
+  } else if (inGrader) {
+    px = grader.x;
+    pz = grader.z;
+    heading = grader.yaw;
+  } else if (inCrane) {
+    px = crane.x;
+    pz = crane.z;
+    heading = crane.yaw;
+  } else if (inAdt) {
+    px = adt.cx;
+    pz = adt.cz;
+    heading = adt.yawC;
+  }
+  const auto& rs = engine->renderer.core.getSettings();
+  Hud::drawMinimap(px, pz, heading, blips, n, rs.getWidth(), rs.getHeight());
+#else
+  (void)0;
+#endif
+}
+
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
   bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
@@ -5248,6 +5320,9 @@ void RacerGame::loop() {
   // Select flips first/third person on foot and in the car (driver's seat
   // vs chase camera). The bench keeps its own camera and ignores it.
   if (!atBench && selectClick) toggleView();
+  // D-pad left is free on foot and in every vehicle. The bench and depot
+  // keep it for the wax guide and the service sheet.
+  if (!atBench && engine->pad.getClicked().DpadLeft) mapVisible = !mapVisible;
 #ifndef RACER_LOADER_TEST
   // M14: START shows or hides the controls bubble while seated.
   if (!atBench && seatId() != 0 && engine->pad.getClicked().Start) {
@@ -5557,6 +5632,7 @@ void RacerGame::loop() {
   drawPlayer();
   PROF_LAP(ProfPlayer);
   drawHelp(dt);
+  drawMinimap();
   PROF_LAP(ProfHelp);
   TCOST(7);
 #ifndef RACER_EXCAV_WIRE
