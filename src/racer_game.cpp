@@ -18,6 +18,7 @@
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
 #include "racer_audio.hpp"
+#include "racer_buggy_hud.hpp"
 #ifdef RACER_BENCH
 #include "racer_bench.hpp"
 #endif
@@ -5270,6 +5271,8 @@ void RacerGame::loop() {
   Terrain::gSimRelax = true;
   if (simSteps == 0) serviceTerrain();
   challengeUpdate(dt);
+  BuggyHud::fillFromSpeed(carSpeed);
+  BuggyHud::setVisible(inCar);
   Audio::update(*this, dt);  // burn/A1
   PROF_LAP(ProfUpdate);
   PROF_LAP(ProfPhysics);
@@ -5428,6 +5431,7 @@ void RacerGame::loop() {
   drawPlayer();
   PROF_LAP(ProfPlayer);
   drawHelp(dt);
+  BuggyHud::draw();
   PROF_LAP(ProfHelp);
   TCOST(7);
 #ifndef RACER_EXCAV_WIRE
