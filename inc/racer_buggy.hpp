@@ -12,7 +12,8 @@ enum SurfaceKind : unsigned char {
   SurfacePackedSnow = 1, // compacted snow
   SurfaceSoil = 2,       // dirt / soil
   SurfaceRubble = 3,     // ripped rock / loose rubble
-  SurfaceRock = 4        // bedrock
+  SurfaceRock = 4,       // bedrock and steep untouched faces
+  SurfaceIce = 5         // frozen lake
 };
 
 struct CornerConfig {
@@ -27,7 +28,8 @@ struct CornerConfig {
 };
 
 struct Input {
-  float steer;      // -1..+1 (already turnShape'd; +steer = left stick right -> nose turns -steer)
+  float steer;      // -1..+1 left stick X; + = stick right. Mapping unchanged.
+  float stickY;     // -1..+1 left stick Y; used only for airborne pitch
   float throttle;   // 0..1 (R2)
   float brake;      // 0..1 (L2; reverses when nearly stopped)
   bool handbrake;   // Cross: locks rear wheels for slides

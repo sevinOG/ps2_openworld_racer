@@ -12,6 +12,21 @@
 // skipped took the mix from ~0.84 to ~0.29 ms a frame (dozer away bench).
 #include "racer_audio.hpp"
 
+#if !RACER_AUDIO
+
+namespace Racer {
+namespace Audio {
+void init() {}
+bool ready() { return false; }
+void update(const RacerGame&, float) {}
+}  // namespace Audio
+}  // namespace Racer
+
+#else
+
+#include "racer_buggy_audio_samples.hpp"
+#include "racer_buggy_collision.hpp"
+
 #include <audsrv.h>
 #include <loadfile.h>
 #include <math.h>
@@ -55,12 +70,13 @@ enum SampleId {
   SDieselBig, SDieselMid, SDieselSmall, SPetrol, SHydro, STrack, SRoll,
   SScrape, SWind, SStep, SDump, SClunk, SBlip, SBeep, SStart, SStop, SCount
 };
+enum SampleIdBuggy { SEngLow = SCount, SEngMid, SEngHigh, SSlip, SLand, SBump, SBuggyCount };
 struct Sample {
   const short* data;
   int len;
   bool loop;
 };
-Sample gSmp[SCount];
+Sample gSmp[SBuggyCount];
 
 constexpr int kLoopLen = 4096;
 constexpr int kWindLen = 57344;  // 2.6 s ambience loop (phase is 16.16 in 32 bits: len must stay < 65536)
@@ -430,6 +446,12 @@ void buildSamples() {
   gSmp[SBeep] = {bBeep, kBeepLen, true};
   gSmp[SStart] = {bStart, kStartLen, false};
   gSmp[SStop] = {bStop, kStopLen, false};
+  gSmp[SEngLow] = {BuggyAudio::kEngLow, BuggyAudio::kEngLowLen, true};
+  gSmp[SEngMid] = {BuggyAudio::kEngMid, BuggyAudio::kEngMidLen, true};
+  gSmp[SEngHigh] = {BuggyAudio::kEngHigh, BuggyAudio::kEngHighLen, true};
+  gSmp[SSlip] = {BuggyAudio::kSlip, BuggyAudio::kSlipLen, true};
+  gSmp[SLand] = {BuggyAudio::kLand, BuggyAudio::kLandLen, false};
+  gSmp[SBump] = {BuggyAudio::kBump, BuggyAudio::kBumpLen, false};
 }
 
 // ---------------------------------------------------------------- voices
@@ -442,8 +464,8 @@ struct Voice {
   float gain = 1.0F;     // fixed voice gain
   bool on = false;
 };
-enum LoopVoice { VEngine, VHydro, VTrack, VRoll, VScrape, VWind, VBeep, VLoopCount };
-enum OneVoice { OStep, ODump, OEngine, OClunk, OBlip, OCount };
+enum LoopVoice { VEngine, VHydro, VTrack, VRoll, VScrape, VWind, VBeep, VEngLow, VEngMid, VEngHigh, VSlip, VLoopCount };
+enum OneVoice { OStep, ODump, OEngine, OClunk, OBlip, OLand, OBump, OCount };
 Voice gLoop[VLoopCount];
 Voice gOne[OCount];
 
@@ -562,6 +584,10 @@ bool gKicked = false;
 int gSteps = 0, gDumpFrames = 0, gDumpSounds = 0;
 float gStartT = 0.0F;
 float gStride = 0.5F;
+int gPrevGnd = 4;
+float gPrevVy = 0.0F;
+float gBumpCool = 0.0F;
+float gLandCool = 0.0F;
 
 }  // namespace
 
@@ -608,6 +634,10 @@ void init() {
   setLoop(VScrape, SScrape, 0.45F);
   setLoop(VWind, SWind, 0.16F);
   setLoop(VBeep, SBeep, 0.35F);
+  setLoop(VEngLow, SEngLow, 0.42F);
+  setLoop(VEngMid, SEngMid, 0.40F);
+  setLoop(VEngHigh, SEngHigh, 0.36F);
+  setLoop(VSlip, SSlip, 0.38F);
   gReady = true;
   printf("AUDIO ready: audsrv stream %d Hz 16-bit stereo, master %d, ring %d bytes free\n", kRate,
          kMasterVolume, audsrv_available());
@@ -746,15 +776,88 @@ void update(const RacerGame& g, float dt) {
   if (eng.smp != engSmp) {
     eng.smp = engSmp;
   }
-  if (seated || gRpm > 0.02F) {
+  if (seat == 1) {
+    // Layered buggy loops replace the single petrol voice.
+    eng.target = 0.0F;
+  } else if (seated || gRpm > 0.02F) {
     eng.target = seated ? 0.35F + 0.45F * gRpm + 0.1F * load : 0.0F;
     if (gStartT > 0.0F) eng.target *= 0.25F;
-    float pitch = 0.75F + 0.85F * gRpm;
-    if (seat == 1) pitch = 0.7F + 1.3F * gRpm;
-    eng.rate = pitch;
+    eng.rate = 0.75F + 0.85F * gRpm;
   } else {
     eng.target = 0.0F;
   }
+
+  // Buggy engine: three loops crossfaded by rpm, pitched by wheel speed,
+  // louder on throttle.
+  float wheelRpm = 0.0F;
+  float slip = 0.0F;
+  int snowWheels = 0;
+  if (seat == 1) {
+    for (int i = 0; i < 4; i++) {
+      wheelRpm += absf(g.buggy.wheels[i].omega);
+      float sr = absf(g.buggy.wheels[i].slipRatio);
+      float sa = absf(g.buggy.wheels[i].slipAngle);
+      float s = sr > sa * 1.6F ? sr : sa * 1.6F;
+      if (s > slip) slip = s;
+      if (g.buggy.wheels[i].surface == Buggy::SurfaceSnow ||
+          g.buggy.wheels[i].surface == Buggy::SurfaceIce)
+        snowWheels++;
+    }
+    wheelRpm *= 0.25F;
+  }
+  float thr = 0.0F;
+  if (seat == 1 && g.engine) {
+    thr = g.engine->pad.getPressed().R2 ? 1.0F : 0.0F;
+  }
+  float rpm01 = clampf(g.buggy.engineRpm > 1.0F ? (g.buggy.engineRpm - 1000.0F) / 6200.0F : gRpm, 0.0F, 1.0F);
+  float wheel01 = clampf(wheelRpm / 55.0F, 0.0F, 1.2F);
+  float pitch = 0.72F + 0.55F * rpm01 + 0.45F * wheel01;
+  float vol = (seat == 1) ? (0.22F + 0.28F * rpm01 + 0.32F * thr) : 0.0F;
+  if (gStartT > 0.0F) vol *= 0.25F;
+  float lo = clampf(1.0F - rpm01 * 1.6F, 0.0F, 1.0F);
+  float hi = clampf((rpm01 - 0.45F) * 1.8F, 0.0F, 1.0F);
+  float mid = clampf(1.0F - absf(rpm01 - 0.48F) * 2.1F, 0.0F, 1.0F);
+  gLoop[VEngLow].target = vol * lo;
+  gLoop[VEngMid].target = vol * mid;
+  gLoop[VEngHigh].target = vol * hi;
+  gLoop[VEngLow].rate = pitch * 0.92F;
+  gLoop[VEngMid].rate = pitch;
+  gLoop[VEngHigh].rate = pitch * 1.08F;
+
+  float slipVol = 0.0F;
+  if (seat == 1 && g.buggy.groundedCount > 0) {
+    float snow = snowWheels > 0 ? 1.0F : 0.45F;
+    slipVol = clampf((slip - 0.12F) / 0.70F, 0.0F, 1.0F) * snow;
+    slipVol *= clampf(absf(g.buggy.forwardSpeed) / 6.0F, 0.0F, 1.0F);
+  }
+  gLoop[VSlip].target = slipVol;
+  gLoop[VSlip].rate = 0.85F + 0.4F * clampf(slip, 0.0F, 1.0F);
+
+  gLandCool -= dt;
+  gBumpCool -= dt;
+  if (seat == 1 && gPrev.valid) {
+    if (gPrevGnd == 0 && g.buggy.groundedCount > 0 && gLandCool <= 0.0F) {
+      float impact = gPrevVy < 0.0F ? -gPrevVy : 0.0F;
+      if (impact > 1.4F) {
+        float v = clampf(0.28F + impact * 0.07F, 0.28F, 0.95F);
+        trigger(OLand, SLand, v, 0.92F + 0.08F * clampf(impact / 10.0F, 0.0F, 1.0F));
+        gLandCool = 0.18F;
+      }
+    }
+    int hits = BuggyHit::lastContacts();
+    float hitSpd = 0.0F;
+    for (int i = 0; i < hits; i++) {
+      const BuggyHit::Contact* c = BuggyHit::lastContact(i);
+      if (c && c->speed > hitSpd) hitSpd = c->speed;
+    }
+    if (hitSpd > 1.2F && gBumpCool <= 0.0F) {
+      float v = clampf(0.25F + hitSpd * 0.06F, 0.25F, 0.9F);
+      trigger(OBump, SBump, v, 0.9F + 0.15F * clampf(hitSpd / 12.0F, 0.0F, 1.0F));
+      gBumpCool = 0.16F;
+    }
+  }
+  gPrevGnd = g.buggy.groundedCount;
+  gPrevVy = g.buggy.vy;
 
   // Hydraulics.
   gLoop[VHydro].target = seated && seat != 1 ? gHyd * (0.6F + 0.4F * gRpm) : 0.0F;
@@ -901,3 +1004,5 @@ void update(const RacerGame& g, float dt) {
 
 }  // namespace Audio
 }  // namespace Racer
+
+#endif  // RACER_AUDIO

@@ -300,6 +300,68 @@ int main() {
     if (!ok) fails++;
   }
 
+  // 10. Anti-rollover: a flat, full-lock turn at speed stays on its wheels.
+  {
+    TestTerrain terr{0, SurfaceRock};
+    State s{};
+    reset(&s, 0.0F, 0.42F, 0.0F, 0.0F);
+    s.vz = 20.0F;
+    for (int i = 0; i < 4; i++) s.wheels[i].omega = 20.0F / 0.40F;
+    Input in{};
+    in.throttle = 0.70F;
+    in.steer = -1.0F;
+    in.swayFront = in.swayRear = true;
+    float peakRoll = 0.0F;
+    float minUp = 1.0F;
+    bool flipped = false;
+    for (int f = 0; f < 180; f++) {
+      step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+      if (fabsf(s.roll) > peakRoll) peakRoll = fabsf(s.roll);
+      float fwd[3], right[3], up[3];
+      basis(s.yaw, s.pitch, s.roll, fwd, right, up);
+      if (up[1] < minUp) minUp = up[1];
+      if (up[1] < 0.35F || fabsf(s.roll) > 1.05F) flipped = true;
+    }
+    bool ok = finiteState(s) && !flipped && minUp > 0.70F && peakRoll < 0.55F;
+    printf("[10] ANTI-ROLL: peakRoll=%.3f minUp=%.3f flipped=%d endUp check %s\n",
+           peakRoll, minUp, flipped ? 1 : 0, ok ? "PASS" : "FAIL");
+    if (!ok) fails++;
+  }
+
+  // 11. Ice grip is clearly lower than packed trail.
+  {
+    float dist[2] = {0, 0};
+    float lat[2] = {0, 0};
+    SurfaceKind kinds[2] = {SurfacePackedSnow, SurfaceIce};
+    for (int k = 0; k < 2; k++) {
+      TestTerrain terr{0, kinds[k]};
+      State s{};
+      reset(&s, 0.0F, 0.42F, 0.0F, 0.0F);
+      Input in{};
+      in.throttle = 1.0F;
+      in.swayFront = in.swayRear = true;
+      for (int f = 0; f < 240; f++) {
+        step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+      }
+      dist[k] = s.z;
+      s.vz = 14.0F;
+      s.vx = 0.0F;
+      for (int i = 0; i < 4; i++) s.wheels[i].omega = 14.0F / 0.40F;
+      in.throttle = 0.25F;
+      in.steer = -0.80F;
+      float maxLat = 0.0F;
+      for (int f = 0; f < 90; f++) {
+        step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+        if (fabsf(s.lateralSpeed) > maxLat) maxLat = fabsf(s.lateralSpeed);
+      }
+      lat[k] = maxLat;
+    }
+    bool ok = dist[0] > dist[1] + 4.0F && lat[1] > lat[0] + 0.35F;
+    printf("[11] ICE GRIP: packedZ=%.1f iceZ=%.1f packedLat=%.2f iceLat=%.2f %s\n",
+           dist[0], dist[1], lat[0], lat[1], ok ? "PASS" : "FAIL");
+    if (!ok) fails++;
+  }
+
   printf("\nSUMMARY: %d failures\n", fails);
   return fails;
 }

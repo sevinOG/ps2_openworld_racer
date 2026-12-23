@@ -5,6 +5,7 @@
 #endif
 #include "racer_solidkit.hpp"
 #include "racer_game.hpp"
+#include "racer_buggy_tuning.hpp"
 #ifdef RACER_TEST_HILL
 #include "racer_hilltest.hpp"
 #endif
@@ -1103,12 +1104,21 @@ namespace {
 float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*) {
   float h = Terrain::heightAt(x, z);
   if (surfOut) {
+    Buggy::SurfaceKind sk = Buggy::SurfaceSnow;
     if (!Terrain::editedAt(x, z)) {
-      *surfOut = Buggy::SurfaceSnow;
+      float dx = x - Buggy::Tune::kLakeX;
+      float dz = z - Buggy::Tune::kLakeZ;
+      if (dx * dx + dz * dz < Buggy::Tune::kLakeRadius * Buggy::Tune::kLakeRadius) {
+        sk = Buggy::SurfaceIce;
+      } else {
+        float hx = Terrain::heightAt(x + 0.45F, z) - h;
+        float hz = Terrain::heightAt(x, z + 0.45F) - h;
+        float slope = sqrtf(hx * hx + hz * hz) / 0.45F;
+        if (slope > Buggy::Tune::kRockSlope) sk = Buggy::SurfaceRock;
+      }
     } else {
       Terrain::Column col;
       Terrain::columnAt(Terrain::cellOf(x), Terrain::cellOf(z), &col);
-      Buggy::SurfaceKind sk = Buggy::SurfaceSnow;
       if (col.n > 0) {
         const Terrain::Span& top = col.s[col.n - 1];
         if (top.mat == Terrain::MatSnow) {
@@ -1121,8 +1131,8 @@ float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*) {
           sk = Buggy::SurfaceRock;
         }
       }
-      *surfOut = sk;
     }
+    *surfOut = sk;
   }
   return h;
 }
@@ -1175,20 +1185,22 @@ void RacerGame::updateInCar(float dt) {
     swayConnected[1] = c;
     say(c ? "SWAY BARS LOCKED" : "SWAY BARS FREE");
   }
-  float lx = analog(l.h);
+  // Raw stick axes: physics applies the buggy deadzone and curve.
+  // Left stick still steers; stick Y is only used for airborne pitch.
+  float lx = (static_cast<float>(l.h) - 127.0F) / 127.0F;
+  float ly = (static_cast<float>(l.v) - 127.0F) / 127.0F;
   bool gas = held.R2;
   bool brake = held.L2;
   bool handbrake = held.Cross != 0;
   bool rightNow = engine->pad.getClicked().Square != 0;
 #ifdef RACER_TEST_FP
   lx = tin.lx;
+  ly = 0.0F;
   gas = tin.gas;
   brake = false;
   handbrake = false;
   rightNow = false;
 #endif
-  // Softer response near center; full lock is still full stick.
-  lx = turnShape(lx);
 #ifdef RACER_TEST_DRIVE
   // Auto-driver: chase a point a little ahead on a 70-unit circle around the
   // middle of the map, flat out. Crosses plenty of tiles and hills.
@@ -1202,6 +1214,7 @@ void RacerGame::updateInCar(float dt) {
     lx = -2.0F * err;
     if (lx > 1.0F) lx = 1.0F;
     if (lx < -1.0F) lx = -1.0F;
+    ly = 0.0F;
     gas = true;
     brake = false;
     handbrake = false;
@@ -1221,11 +1234,13 @@ void RacerGame::updateInCar(float dt) {
     handbrake = false;
     rightNow = false;
     lx = 0.0F;
+    ly = 0.0F;
   }
 #endif
 
   Buggy::Input bin{};
   bin.steer = lx;
+  bin.stickY = ly;
   bin.throttle = gas ? 1.0F : 0.0F;
   bin.brake = brake ? 1.0F : 0.0F;
   bin.handbrake = handbrake;
@@ -1478,6 +1493,24 @@ void RacerGame::updateCamera(float dt) {
       pitch = carPitch + fpPitch - 0.10F;
       if (pitch > kFpPitchMax) pitch = kFpPitchMax;
       if (pitch < -kFpPitchMax) pitch = -kFpPitchMax;
+      BuggyCam::Target t;
+      t.x = carPos.x;
+      t.y = carPos.y;
+      t.z = carPos.z;
+      t.vx = buggy.vx;
+      t.vy = buggy.vy;
+      t.vz = buggy.vz;
+      t.yaw = carYaw;
+      t.pitch = carPitch;
+      t.lookYaw = camYaw;
+      t.lookPitch = camPitch;
+      t.airborne = (buggy.groundedCount == 0 || fabsf(buggy.vy) > 1.6F) ? 1 : 0;
+      t.landImpact = 0.0F;
+      if (!carCam.primed) BuggyCam::reset(&carCam, &t);
+      BuggyCam::update(&carCam, &t, dt);
+      eye.x += carCam.shakeX * 0.45F;
+      eye.y += carCam.shakeY * 0.45F;
+      eye.z += carCam.shakeZ * 0.45F;
     } else {
       eye = Vec4(playerPos.x, playerPos.y + kFpEye, playerPos.z);
       yaw = fpYaw;
@@ -1525,10 +1558,14 @@ void RacerGame::updateCamera(float dt) {
     t.lookYaw = camYaw;
     t.lookPitch = camPitch;
     t.airborne = (buggy.groundedCount == 0 || fabsf(buggy.vy) > 1.6F) ? 1 : 0;
+    t.landImpact = 0.0F;
     if (!carCam.primed) BuggyCam::reset(&carCam, &t);
     BuggyCam::update(&carCam, &t, dt);
-    camPos = Vec4(carCam.x, carCam.y, carCam.z);
-    camLook = Vec4(carCam.lx, carCam.ly, carCam.lz);
+    camPos = Vec4(carCam.x + carCam.shakeX, carCam.y + carCam.shakeY,
+                  carCam.z + carCam.shakeZ);
+    camLook = Vec4(carCam.lx + carCam.shakeX * 0.35F,
+                   carCam.ly + carCam.shakeY * 0.35F,
+                   carCam.lz + carCam.shakeZ * 0.35F);
     return;
   }
 
@@ -1785,12 +1822,32 @@ void RacerGame::doorHint(const Vec4& d) {
 }
 
 void RacerGame::drawWheel(const Vec4& center, const Vec4& axleIn, float spin,
-                          float radius, const Color& rubber, const Color& hub) {
+                          float radius, const Color& rubber, const Color& hub, float omega) {
 #ifndef RACER_CAR_WIRE
   if (solidWheels) {
     Solid::V3 c = Solid::v3(center), ax = Solid::v3(axleIn);
     if (Solid::dot(ax, c - Solid::v3(wheelHubRef)) < 0.0F) ax = ax * -1.0F;
     Solid::wheel(c, ax, radius, 0.137F, spin, Color(40.0F, 38.0F, 48.0F), hub);
+    // Cheap motion cue: two trailing spokes once the tire is spinning fast.
+    float wabs = omega < 0.0F ? -omega : omega;
+    if (wabs > 18.0F) {
+      Vec4 axle = axleIn;
+      axle.normalize();
+      Vec4 tmp(0.0F, 1.0F, 0.0F);
+      if (fabsf(axle.y) > 0.85F) tmp = Vec4(0.0F, 0.0F, 1.0F);
+      Vec4 u = tmp.cross(axle);
+      u.normalize();
+      Vec4 v = axle.cross(u);
+      v.normalize();
+      Color blur(210.0F, 196.0F, 170.0F);
+      float trail = 0.28F + 0.012F * (wabs > 40.0F ? 40.0F : wabs);
+      for (int k = 1; k <= 2; k++) {
+        float a = spin - trail * static_cast<float>(k);
+        Vec4 tip = center + u * (Math::cos(a) * radius * 0.72F) +
+                   v * (Math::sin(a) * radius * 0.72F);
+        line(center, tip, blur);
+      }
+    }
     return;
   }
 #endif
@@ -2513,8 +2570,8 @@ void RacerGame::drawCorner(int i, const Vec4& origin, const Vec4& right,
   }
   drawShock(h.shockTop, h.shockEye, fwd);
 
-  drawWheel(h.wheel, h.axle, wheelSpin, corners[i].tire.radius, rubber,
-            upright);
+  drawWheel(h.wheel, h.axle, buggy.wheels[i].spin, corners[i].tire.radius, rubber,
+            upright, buggy.wheels[i].omega);
 }
 
 // Far LOD: just the tire and hub on the solved corner pose.
@@ -2523,7 +2580,8 @@ void RacerGame::drawCornerWheelOnly(int i, const Vec4& right) {
   Color upright(255.0F, 228.0F, 196.0F);
   Color rubber(48.0F, 32.0F, 64.0F);
   const HubPose& h = hubs[i];
-  drawWheel(h.wheel, h.axle, wheelSpin, corners[i].tire.radius, rubber, upright);
+  drawWheel(h.wheel, h.axle, buggy.wheels[i].spin, corners[i].tire.radius, rubber, upright,
+            buggy.wheels[i].omega);
 }
 
 // ---------------------------------------------------------------------------
@@ -3235,7 +3293,7 @@ void RacerGame::drawDrivetrain(const Vec4& origin, const Vec4& right,
     const Systems::HydraulicMotor& mo = Systems::kMotors[front ? 0 : 1];
     Vec4 inner =
         P(sx * mo.cvInnerX, mo.p0[1], front ? kFrontAxleZ : kRearAxleZ);
-    shaft(inner, hubs[i].spindleRoot, wheelSpin * sx, 0.045F);
+    shaft(inner, hubs[i].spindleRoot, buggy.wheels[i].spin * sx, 0.045F);
   }
 
   // --- Frame rails: tie the two subframes together along the lower pivot
@@ -4733,8 +4791,10 @@ void inkBubble(const char* const* rows, int n, float x, float y, bool title, con
 // button does. Row 0 is the machine's name.
 static int seatControls(int seat, const char* const** out) {
   static const char* const car[] = {"UTE",
-                                    "L STICK    STEER",
+                                    "L STICK    STEER, AIR PITCH/ROLL",
                                     "R2 / L2    GAS / BRAKE+REVERSE",
+                                    "CROSS      HANDBRAKE",
+                                    "SQUARE     RIGHT THE BUGGY",
                                     "CIRCLE     SWAY BARS LOCK/FREE",
                                     "SELECT     COCKPIT / CHASE VIEW",
                                     "TRIANGLE   GET OUT"};
@@ -5832,8 +5892,32 @@ void RacerGame::loop() {
       resolveBuggySolids(dt);
     }
 #if RACER_BUGGY_TRACKS
-    Tracks::tick(dt, carPos.x, carPos.z, carYaw, carSpeed, carSlideFwd,
-                 carSlideLat, yawRate, inCar && buggy.groundedCount > 0);
+    {
+      Tracks::WheelContact wc[4];
+      for (int i = 0; i < 4; i++) {
+        wc[i].x = buggy.wheels[i].contactX;
+        wc[i].y = buggy.wheels[i].contactY;
+        wc[i].z = buggy.wheels[i].contactZ;
+        wc[i].slipRatio = buggy.wheels[i].slipRatio;
+        wc[i].slipAngle = buggy.wheels[i].slipAngle;
+        wc[i].grounded = buggy.wheels[i].grounded;
+      }
+      Tracks::tick(dt, carYaw, inCar, wc);
+    }
+#if RACER_WORLD_TRACKS
+    {
+      const bool onFoot = !inCar && !inLoader && !inExcav && !inDozer && !inSkid && !inGrader &&
+                          !inCrane && !inAdt && !atBench;
+      const bool grounded = onFoot && playerVelY <= 0.0F;
+      float lw[8];
+      for (int i = 0; i < 4; i++) {
+        lw[i * 2] = loader.wheel[i].x;
+        lw[i * 2 + 1] = loader.wheel[i].z;
+      }
+      Tracks::tickWorld(dt, onFoot, grounded, playerPos.x, playerPos.z, playerYaw, excav.x, excav.z,
+                        excav.yaw, dozer.x, dozer.z, dozer.yaw, lw, skid.x, skid.z, skid.yaw);
+    }
+#endif
 #endif
     challengeUpdate(dt);
   }
@@ -5855,16 +5939,6 @@ void RacerGame::loop() {
   PROF_LAP(ProfUpdate);
   PROF_LAP(ProfPhysics);
   updateCamera(dt);
-#ifdef RACER_TEST_CAR
-  testCarCamera(dt);
-#endif
-#ifdef RACER_TEST_VIEWS
-  testViews(dt);
-#endif
-#ifdef RACER_TEST_SELFCLIP
-  testSelfclip(dt);
-#endif
-  PROF_LAP(ProfUpdate);
 
 #ifdef RACER_EE_LINES
   Tyra::PlanesClipAlgorithm::clipMargin =
@@ -5875,6 +5949,26 @@ void RacerGame::loop() {
 #ifdef RACER_PROFILE
   unsigned int beginMark = eeCycles();
 #endif
+  if (!atBench) {
+    float fov = 62.0F;
+    if (inCar) {
+      float spd = fabsf(buggy.forwardSpeed);
+      float nudge = spd * (3.4F / 34.0F);
+      if (nudge > 3.4F) nudge = 3.4F;
+      fov += nudge;
+    }
+    engine->renderer.core.renderer3D.setFov(fov);
+  }
+#ifdef RACER_TEST_CAR
+  testCarCamera(dt);
+#endif
+#ifdef RACER_TEST_VIEWS
+  testViews(dt);
+#endif
+#ifdef RACER_TEST_SELFCLIP
+  testSelfclip(dt);
+#endif
+  PROF_LAP(ProfUpdate);
   engine->renderer.beginFrame(CameraInfo3D(&camPos, &camLook));
 #ifndef RACER_NO_SKY
   Sky::drawSky(&engine->renderer.core, camPos, camLook);  // V3 sky (PATH3, before the ground)
@@ -5938,9 +6032,11 @@ void RacerGame::loop() {
 #if RACER_BUGGY_TRACKS
     // Ground VU1 programs just ran; reload StaPip and lay the snow marks
     // before the machines so shadows and bodies sit on top of the tracks.
-    tyra_prof_wait_vif1();
-    stapip.core.reinitVU1Programs();
-    Tracks::draw(&stapip, camPos);
+    if (Tracks::pending()) {
+      tyra_prof_wait_vif1();
+      stapip.core.reinitVU1Programs();
+      Tracks::draw(&stapip, camPos);
+    }
 #endif
     TCOST(4);
 #ifdef RACER_LOADER_TEST
