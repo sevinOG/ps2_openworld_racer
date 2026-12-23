@@ -144,7 +144,7 @@ void RacerGame::drawDepot() {
     Solid::cbox(F, -hz - p, -hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.02F, roofC);
     Solid::cbox(F,  hz - p,  hz + p, roof - 0.18F, roof + 0.04F, -hx, hx, 0.02F, roofC);
     // Closed back wall (+z end): horizontal steel cladding rails
-    for (int k = 1; k <= 3; k++) {
+    for (int k = 2; k <= 3; k++) {
       float y = roof * 0.25F * static_cast<float>(k);
       Solid::cbox(F, hz - 0.07F, hz + 0.07F, y - 0.10F, y + 0.10F, -hx, hx, 0.015F, steel);
     }

@@ -46,7 +46,7 @@ void spawn(Flake& f, const Tyra::Vec4& eye, bool anywhere) {
   f.x = eye.x + (frand() * 2.0F - 1.0F) * kHalfX;
   f.z = eye.z + (frand() * 2.0F - 1.0F) * kHalfZ;
   f.y = anywhere ? eye.y + (frand() * 2.0F - 1.0F) * kHalfY : eye.y + kHalfY * (0.55F + 0.45F * frand());
-  f.size = 0.035F + frand() * 0.045F;
+  f.size = 0.020F + frand() * 0.022F;
 }
 
 void wrap(Flake& f, const Tyra::Vec4& eye) {
@@ -146,8 +146,10 @@ void updateAndDraw(Tyra::StaticPipeline* stapip) {
     f.y -= kFall * kDt;
     f.z += wz * kDt;
     wrap(f, eye);
+    float depth = (f.x - eye.x) * fx + (f.y - eye.y) * fy + (f.z - eye.z) * fz;
+    if (depth < 1.8F) continue;
     float sx = ax * f.size, sy = ay * f.size, sz = az * f.size;
-    float lx = vx * f.size * 2.4F, ly = vy * f.size * 2.4F, lz = vz * f.size * 2.4F;
+    float lx = vx * f.size * 1.85F, ly = vy * f.size * 1.85F, lz = vz * f.size * 1.85F;
     Tyra::Vec4 a(f.x - sx - lx, f.y - sy - ly, f.z - sz - lz, 1.0F);
     Tyra::Vec4 b(f.x + sx - lx, f.y + sy - ly, f.z + sz - lz, 1.0F);
     Tyra::Vec4 c(f.x + sx + lx, f.y + sy + ly, f.z + sz + lz, 1.0F);
