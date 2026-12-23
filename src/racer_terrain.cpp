@@ -541,6 +541,20 @@ float lakeBlend(float x, float z) {
   return b1 > b2 ? b1 : b2;
 }
 
+bool isIceAt(float x, float z) {
+  return lakeBlend(x, z) >= 0.50F;
+}
+
+// Wider colour-only shore so snow drifts onto the ice edge. lakeBlend itself
+// stays the prop / query mask.
+float iceCover(float x, float z) {
+  float u1 = mirrorLakeU(x, z);
+  float b1 = u1 < 1.28F ? (1.0F - smoothstep(0.62F, 1.18F, u1)) : 0.0F;
+  float u2 = southTarnU(x, z);
+  float b2 = u2 < 1.28F ? (1.0F - smoothstep(0.58F, 1.18F, u2)) : 0.0F;
+  return b1 > b2 ? b1 : b2;
+}
+
 float generator(float x, float z) {
   float r2 = x * x + z * z;
   // Spawn depot & training hills (r <= 130 u) stay 100% bit-identical.
@@ -618,7 +632,52 @@ float generator(float x, float z) {
   return h;
 }
 
+namespace {
+constexpr int kGenXZCache = 4096;
+struct GenXZEntry {
+  float x, z, h;
+  unsigned char used;
+};
+GenXZEntry gGenXZ[kGenXZCache];
+
+constexpr int kSurfCache = 2048;
+struct SurfEntry {
+  float x, z, h, r, g, b;
+  unsigned char used;
+};
+SurfEntry gSurf[kSurfCache];
+
+unsigned hashXZ(float x, float z) {
+  union {
+    float f;
+    unsigned u;
+  } ax, az;
+  ax.f = x;
+  az.f = z;
+  return (ax.u * 73856093u ^ az.u * 19349663u);
+}
+}  // namespace
+
+float generatorCached(float x, float z) {
+  unsigned k = hashXZ(x, z) & (kGenXZCache - 1);
+  GenXZEntry& e = gGenXZ[k];
+  if (e.used && e.x == x && e.z == z) return e.h;
+  e.x = x;
+  e.z = z;
+  e.h = generator(x, z);
+  e.used = 1;
+  return e.h;
+}
+
 void surfaceColor(float x, float z, float h, float* r, float* g, float* b) {
+  unsigned k = (hashXZ(x, z) ^ hashXZ(h, 0.0F)) & (kSurfCache - 1);
+  SurfEntry& e = gSurf[k];
+  if (e.used && e.x == x && e.z == z && e.h == h) {
+    *r = e.r;
+    *g = e.g;
+    *b = e.b;
+    return;
+  }
   // Base loose lavender-white snow (matches kSnowR/G/B).
   float sr = 226.0F, sg = 220.0F, sb = 236.0F;
 
@@ -647,21 +706,40 @@ void surfaceColor(float x, float z, float h, float* r, float* g, float* b) {
     sb += (tbCol - sb) * tb;
   }
 
-  // Frozen Glacier Lakes: pale glacial cyan-blue ice with subtle depth/crack sheen.
-  float lb = lakeBlend(x, z);
+  // Frozen lakes: blue-white ice, world-anchored cracks and wind streaks,
+  // and a soft snow shore. Frequencies are incommensurate so the pattern
+  // does not tile with the terrain texture.
+  float lb = iceCover(x, z);
   if (lb > 0.001F) {
-    float sheen = 9.0F * sinf(x * 0.037F - z * 0.029F) + 5.0F * cosf(x * 0.091F + z * 0.073F);
-    float ir = 156.0F + sheen * 0.6F;
-    float ig = 202.0F + sheen * 0.8F;
-    float ib = 234.0F + sheen * 0.5F;
-    sr += (ir - sr) * lb;
-    sg += (ig - sg) * lb;
-    sb += (ib - sb) * lb;
+    float warp = 3.4F * sinf(x * 0.021F + z * 0.017F) + 2.1F * cosf(x * 0.013F - z * 0.019F);
+    float crackA = fabsf(sinf((x + warp) * 0.093F + z * 0.061F));
+    float crackB = fabsf(sinf(x * 0.047F - (z - warp) * 0.081F + 1.7F));
+    float crack = crackA * crackB;
+    crack = crack * crack;
+    float streak = 0.5F + 0.5F * sinf(x * 0.028F - z * 0.033F + 0.6F * sinf(z * 0.011F));
+    float depth = lakeBlend(x, z);
+    float ir = 198.0F + 10.0F * streak - 28.0F * (1.0F - crack) * depth;
+    float ig = 220.0F + 8.0F * streak - 18.0F * (1.0F - crack) * depth;
+    float ib = 242.0F + 4.0F * streak - 6.0F * (1.0F - crack) * depth;
+    // Snow drifts across the shore: broken ice edge, not a hard ring.
+    float drift = 0.55F + 0.45F * sinf(x * 0.067F + z * 0.053F);
+    float mix = lb;
+    if (lb < 0.92F) mix *= 0.72F + 0.28F * drift;
+    sr += (ir - sr) * mix;
+    sg += (ig - sg) * mix;
+    sb += (ib - sb) * mix;
   }
 
   *r = sr;
   *g = sg;
   *b = sb;
+  e.x = x;
+  e.z = z;
+  e.h = h;
+  e.r = sr;
+  e.g = sg;
+  e.b = sb;
+  e.used = 1;
 }
 
 #ifndef RACER_SIM_REF
@@ -670,7 +748,7 @@ namespace {
 // it through every deposit's cap check (and through generated neighbours),
 // several times per moved cell. It is a pure function of the cell, so a
 // direct-mapped cache returns the identical float.
-constexpr int kGenCache = 4096;  // 48 KB
+constexpr int kGenCache = 16384;  // 192 KB; fine rebuilds touch more cells than 4096
 struct GenEntry {
   int ix, iz;
   float h;
@@ -704,6 +782,14 @@ inline float topOrGen(int ix, int iz, bool* stored) {
 }
 }  // namespace
 #endif
+
+float generatedCell(int ix, int iz) {
+#ifndef RACER_SIM_REF
+  return genCell(ix, iz);
+#else
+  return generator(cellCentre(ix), cellCentre(iz));
+#endif
+}
 
 void init() {
   memset(gHash, 0, sizeof(gHash));

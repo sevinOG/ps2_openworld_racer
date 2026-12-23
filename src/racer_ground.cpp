@@ -472,8 +472,8 @@ GridSample sampleGridPoint(int gx, int gz) {
       }
     }
   }
-  float hg = Terrain::generator(static_cast<float>(gx) * Terrain::kCell,
-                                static_cast<float>(gz) * Terrain::kCell);
+  float hg = Terrain::generatorCached(static_cast<float>(gx) * Terrain::kCell,
+                                      static_cast<float>(gz) * Terrain::kCell);
   if (fabsf(s.h - hg) > 0.01F) s.edited = true;
   return s;
 }
@@ -570,7 +570,7 @@ float editCellTop(int ix, int iz, const Terrain::Column** col) {
   float t = c ? Terrain::columnTop(*c) : -1000.0F;
   if (t < -500.0F) {
     c = nullptr;
-    t = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz));
+    t = Terrain::generatedCell(ix, iz);
   }
   *col = c;
   return t;
@@ -595,7 +595,7 @@ void GroundRenderer::refreshEditCorner(int cx, int cz) {
   float x = static_cast<float>(cx) * kChunkSize;
   float z = static_cast<float>(cz) * kChunkSize;
   const float e = kChunkSize;
-  float hg = Terrain::generator(x, z);
+  float hg = Terrain::generatorCached(x, z);
   // Material: the first stored of the four cells (same pick as the fine
   // patch corner colours use for their cell).
   const Terrain::Column* mc = nullptr;
@@ -620,8 +620,8 @@ void GroundRenderer::refreshEditCorner(int cx, int cz) {
       dx = (xa - xb) / d;
       dz = (za - zb) / d;
     } else {
-      dx = (Terrain::generator(x + e, z) - Terrain::generator(x - e, z)) / (2.0F * e);
-      dz = (Terrain::generator(x, z + e) - Terrain::generator(x, z - e)) / (2.0F * e);
+      dx = (Terrain::generatorCached(x + e, z) - Terrain::generatorCached(x - e, z)) / (2.0F * e);
+      dz = (Terrain::generatorCached(x, z + e) - Terrain::generatorCached(x, z - e)) / (2.0F * e);
     }
     Color c;
 #ifndef RACER_TERRAIN_WIRE
@@ -1236,9 +1236,9 @@ void GroundRenderer::ringCorner(int cx, int cz, float* h, Color* c) {
     float x = static_cast<float>(cx) * kChunkSize;
     float z = static_cast<float>(cz) * kChunkSize;
     const float e = kChunkSize;
-    float hc = Terrain::generator(x, z);
-    float dx = (Terrain::generator(x + e, z) - Terrain::generator(x - e, z)) / (2.0F * e);
-    float dz = (Terrain::generator(x, z + e) - Terrain::generator(x, z - e)) / (2.0F * e);
+    float hc = Terrain::generatorCached(x, z);
+    float dx = (Terrain::generatorCached(x + e, z) - Terrain::generatorCached(x - e, z)) / (2.0F * e);
+    float dz = (Terrain::generatorCached(x, z + e) - Terrain::generatorCached(x, z - e)) / (2.0F * e);
     float s = shadeOf(dx, dz);
     ringH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE
@@ -1277,7 +1277,7 @@ void GroundRenderer::fillTops(FineSlot* s, int x0, int z0, int x1, int z1) {
       }
       float t = c ? Terrain::columnTop(*c) : -1000.0F;
       if (t < -500.0F) {
-        t = Terrain::generator(Terrain::cellCentre(gx + lx), Terrain::cellCentre(gz + lz));
+        t = Terrain::generatedCell(gx + lx, gz + lz);
       }
       s->top[lz + kApron][lx + kApron] = t;
     }
@@ -2651,12 +2651,12 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
     (*budget)--;
     const float e = 2.0F * kChunkSize;
     float x = static_cast<float>(ox) * e, z = static_cast<float>(oz) * e;
-    float hc = Terrain::generator(x, z);
+    float hc = Terrain::generatorCached(x, z);
     // V1: same normal as ringCorner (central difference over one chunk),
     // so the shared even corners light identically in both LODs.
     const float d = kChunkSize;
-    float dx = (Terrain::generator(x + d, z) - Terrain::generator(x - d, z)) / (2.0F * d);
-    float dz = (Terrain::generator(x, z + d) - Terrain::generator(x, z - d)) / (2.0F * d);
+    float dx = (Terrain::generatorCached(x + d, z) - Terrain::generatorCached(x - d, z)) / (2.0F * d);
+    float dz = (Terrain::generatorCached(x, z + d) - Terrain::generatorCached(x, z - d)) / (2.0F * d);
     float sh = shadeOf(dx, dz);
     outerH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE

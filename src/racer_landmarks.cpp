@@ -5,9 +5,17 @@
 
 #include <math.h>
 
+#include "gfx/racer_linemodel.hpp"
 #include "racer_buggy_collision.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
+
+#ifndef RACER_PROP_BUDGET
+// Full pines cost the most EE light work. 32 matches the nearby collider
+// cap so a solid prop beside the car is also drawn; raise or lower it with
+// -DRACER_PROP_BUDGET.
+#define RACER_PROP_BUDGET 32
+#endif
 
 namespace Racer {
 namespace Landmarks {
@@ -128,11 +136,32 @@ constexpr float kPoleCull = 200.0F;
 constexpr float kPoleFar = 120.0F;
 
 inline float terrainY(float x, float z) { return Terrain::heightAt(x, z); }
-inline float genY(float x, float z) { return Terrain::generator(x, z); }
+inline float genY(float x, float z) { return Terrain::generatorCached(x, z); }
+
+struct Axes {
+  float yaw, s, c;
+  bool ready;
+};
+Axes gAxes[32];
+int gAxesN = 0;
 
 inline void axes(float yaw, float* s, float* c) {
+  for (int i = 0; i < gAxesN; i++) {
+    if (gAxes[i].ready && gAxes[i].yaw == yaw) {
+      *s = gAxes[i].s;
+      *c = gAxes[i].c;
+      return;
+    }
+  }
   *s = sinf(yaw);
   *c = cosf(yaw);
+  if (gAxesN < 32) {
+    gAxes[gAxesN].yaw = yaw;
+    gAxes[gAxesN].s = *s;
+    gAxes[gAxesN].c = *c;
+    gAxes[gAxesN].ready = true;
+    gAxesN++;
+  }
 }
 
 // Local along (+forward) and lateral for a yawed landmark.
@@ -157,6 +186,19 @@ inline bool nearCam(const Vec4& cam, float x, float z, float r) {
   float dx = cam.x - x;
   float dz = cam.z - z;
   return dx * dx + dz * dz <= r * r;
+}
+
+inline bool inFront(const Vec4& cam, const Vec4& look, float x, float z, float r) {
+  float lx = look.x - cam.x;
+  float lz = look.z - cam.z;
+  float dx = x - cam.x;
+  float dz = z - cam.z;
+  float fl2 = lx * lx + lz * lz;
+  if (fl2 < 1.0e-6F) return true;
+  float along = dx * lx + dz * lz;
+  // Keep anything whose disc still crosses the camera plane.
+  if (along >= 0.0F) return true;
+  return along * along <= r * r * fl2;
 }
 
 float rampBaseY(const Ramp& r) { return genY(r.x, r.z); }
@@ -351,51 +393,75 @@ void drawPole(const Pole& p, bool far) {
   emitQuad(a, b, c, d, flag);
 }
 
+constexpr int kPropCap = 32;
+
 struct PropSpot {
-  float x, z, gy, scale;
+  float x, z, gy, scale, dist2;
+  unsigned h;
   bool rock;
 };
 
-// Same placement the draw uses. Culled to the nearby disc so the 4 km
-// field never has to enter the collision hash at once.
+// Nearby pines and boulders around (fx, fz). Draw and collision both call
+// this, so the solid set and the drawn set come from one placement query.
+// Behind-camera rejection and LOD stay in draw: a prop beside the car must
+// still collide when the camera is looking the other way. The result is
+// the nearest `cap` props (cap is at most kPropCap), not the first cells
+// in scan order, so a far prop cannot crowd out one next to the focus.
 int gatherProps(float fx, float fz, PropSpot* out, int cap) {
   constexpr float kCell = 26.0F;
   constexpr float kMaxDist2 = 108.0F * 108.0F;
+  constexpr int kCandMax = 81;
+  if (cap > kPropCap) cap = kPropCap;
+  if (cap < 0) cap = 0;
+  PropSpot cand[kCandMax];
+  int candN = 0;
   int cx0 = static_cast<int>(floorf(fx / kCell));
   int cz0 = static_cast<int>(floorf(fz / kCell));
-  int n = 0;
-  for (int dz = -4; dz <= 4 && n < cap; dz++) {
-    for (int dx = -4; dx <= 4 && n < cap; dx++) {
+  for (int dz = -4; dz <= 4; dz++) {
+    for (int dx = -4; dx <= 4; dx++) {
       int gx = cx0 + dx, gz = cz0 + dz;
       unsigned h = static_cast<unsigned>(gx) * 73856093u ^
                    static_cast<unsigned>(gz) * 19349663u;
       h ^= h >> 13;
       h *= 0x5bd1e995u;
       h ^= h >> 15;
+      // ~55% of cells hold a pine or boulder for natural alpine spacing.
       if ((h & 15u) < 7u) continue;
       float jx = (static_cast<float>((h >> 4) & 255u) / 255.0F - 0.5F) * 18.0F;
       float jz = (static_cast<float>((h >> 12) & 255u) / 255.0F - 0.5F) * 18.0F;
       float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
       float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
       float dcx = px - fx, dcz = pz - fz;
-      if (dcx * dcx + dcz * dcz > kMaxDist2) continue;
+      float dist2 = dcx * dcx + dcz * dcz;
+      if (dist2 > kMaxDist2) continue;
       if (px * px + pz * pz < 95.0F * 95.0F) continue;
-      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
-      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
       float dvx = px + 152.0F, dvz = pz - 174.0F;
       if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
+      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
+      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
       float gy = genY(px, pz);
       float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
       if (slope > 2.4F) continue;
-      if (out != nullptr) {
-        out[n].x = px;
-        out[n].z = pz;
-        out[n].gy = gy;
-        out[n].scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
-        out[n].rock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
-      }
-      n++;
+      if (candN >= kCandMax) continue;
+      PropSpot& c = cand[candN++];
+      c.x = px;
+      c.z = pz;
+      c.gy = gy;
+      c.scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
+      c.dist2 = dist2;
+      c.h = h;
+      c.rock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
     }
+  }
+  int n = 0;
+  while (n < cap && candN > 0) {
+    int best = 0;
+    for (int i = 1; i < candN; i++) {
+      if (cand[i].dist2 < cand[best].dist2) best = i;
+    }
+    if (out != nullptr) out[n] = cand[best];
+    cand[best] = cand[--candN];
+    n++;
   }
   return n;
 }
@@ -477,8 +543,8 @@ void addSolids(float focusX, float focusZ) {
     BuggyHit::addBox(360.0F, by + 5.5F, 440.0F, 0.0F, 1.4F, 5.5F, 1.4F,
                      BuggyHit::TagWorld, 0.10F);
   }
-  PropSpot props[32];
-  int pn = gatherProps(focusX, focusZ, props, 32);
+  PropSpot props[kPropCap];
+  int pn = gatherProps(focusX, focusZ, props, kPropCap);
   for (int i = 0; i < pn; i++) {
     const PropSpot& p = props[i];
     if (p.rock) {
@@ -523,24 +589,31 @@ int fillTrail(float* x, float* z, int cap) {
   return n;
 }
 
-void draw(const Vec4& cam) {
+void draw(const Vec4& cam, const Vec4& look) {
   for (int i = 0; i < kRampN; i++) {
-    if (nearCam(cam, kRamps[i].x, kRamps[i].z, kRampCull)) drawRamp(kRamps[i]);
+    if (nearCam(cam, kRamps[i].x, kRamps[i].z, kRampCull) &&
+        inFront(cam, look, kRamps[i].x, kRamps[i].z, kRamps[i].length))
+      drawRamp(kRamps[i]);
   }
   for (int i = 0; i < kBridgeN; i++) {
-    if (nearCam(cam, kBridges[i].x, kBridges[i].z, kBridgeCull)) drawBridge(kBridges[i]);
+    if (nearCam(cam, kBridges[i].x, kBridges[i].z, kBridgeCull) &&
+        inFront(cam, look, kBridges[i].x, kBridges[i].z, kBridges[i].length))
+      drawBridge(kBridges[i]);
   }
   for (int i = 0; i < kCabinN; i++) {
-    if (nearCam(cam, kCabins[i].x, kCabins[i].z, kCabinCull)) drawCabin(kCabins[i]);
+    if (nearCam(cam, kCabins[i].x, kCabins[i].z, kCabinCull) &&
+        inFront(cam, look, kCabins[i].x, kCabins[i].z, kCabins[i].w + kCabins[i].d))
+      drawCabin(kCabins[i]);
   }
   for (int i = 0; i < kPoleN; i++) {
     if (!nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleCull)) continue;
+    if (!inFront(cam, look, kPoles[i].x, kPoles[i].z, 2.0F)) continue;
     bool far = !nearCam(cam, kPoles[i].x, kPoles[i].z, kPoleFar);
     drawPole(kPoles[i], far);
   }
 
   // Summit Overlook Beacon Tower at (360, 440) u (visible landmark from afar).
-  if (nearCam(cam, 360.0F, 440.0F, 260.0F)) {
+  if (nearCam(cam, 360.0F, 440.0F, 260.0F) && inFront(cam, look, 360.0F, 440.0F, 12.0F)) {
     float bx = 360.0F, bz = 440.0F;
     float by = genY(bx, bz);
     Color baseC(112.0F, 114.0F, 126.0F);
@@ -554,23 +627,36 @@ void draw(const Vec4& cam) {
     emitBox(bx, by + 10.9F, bz, 0.0F, 0.68F, 0.68F, 0.68F, glowC);
   }
 
-  // Procedural pines and boulders, same nearby set the collision hash uses.
-  PropSpot props[32];
-  int pn = gatherProps(cam.x, cam.z, props, 32);
+  // Same nearby query the collision hash uses. LOD and behind-camera
+  // rejection apply only here. Switches are dithered and sit in fog.
+  PropSpot props[kPropCap];
+  int pn = gatherProps(cam.x, cam.z, props, kPropCap);
   gDrawnProps = pn;
   Color trunkC(98.0F, 66.0F, 44.0F);
   Color pineDark(42.0F, 84.0F, 58.0F);
   Color pineSnow(206.0F, 216.0F, 228.0F);
   Color rockC(122.0F, 124.0F, 136.0F);
-  for (int i = 0; i < pn; i++) {
+  int drawn = 0;
+  for (int i = 0; i < pn && drawn < RACER_PROP_BUDGET; i++) {
     const PropSpot& p = props[i];
+    if (!inFront(cam, look, p.x, p.z, 6.0F)) continue;
+    float dith = static_cast<float>((p.h >> 8) & 7u) * 0.7F;
+    float dist = p.dist2;
+    float full2 = (40.0F + dith) * (40.0F + dith);
+    float cone2 = (68.0F + dith) * (68.0F + dith);
+    float cross2 = (96.0F + dith) * (96.0F + dith);
     float px = p.x, pz = p.z, gy = p.gy, scale = p.scale;
     if (p.rock) {
+      if (dist > cone2) continue;  // boulder fades out inside the fog band
       float rw = 1.2F * scale, rh = 0.85F * scale;
+      if (dist > full2) {
+        rw *= 0.82F;
+        rh *= 0.82F;
+      }
       unsigned yawBits = static_cast<unsigned>((px + 4000.0F) * 3.0F) & 31u;
       emitBox(px, gy + rh * 0.45F, pz, static_cast<float>(yawBits) * 0.2F, rw, rh,
               rw * 0.85F, rockC);
-    } else {
+    } else if (dist <= full2) {
       float tw = 0.28F * scale;
       float th = 1.6F * scale;
       V3 t0(px - tw, gy, pz - tw), t1(px + tw, gy, pz - tw);
@@ -594,7 +680,29 @@ void draw(const Vec4& cam) {
       Solid::tri(Solid::Body, b1, b2, apex2, pineSnow);
       Solid::tri(Solid::Body, b2, b3, apex2, pineSnow);
       Solid::tri(Solid::Body, b3, b0, apex2, pineSnow);
+    } else if (dist <= cone2) {
+      // Mid LOD: one dark cone, same height and footprint as the full pine.
+      float r1 = 2.0F * scale;
+      float tip = gy + 7.2F * scale;
+      V3 a0(px - r1, gy + 0.4F, pz), a1(px, gy + 0.4F, pz - r1), a2(px + r1, gy + 0.4F, pz),
+          a3(px, gy + 0.4F, pz + r1);
+      V3 apex(px, tip, pz);
+      Solid::tri(Solid::Body, a0, a1, apex, pineDark);
+      Solid::tri(Solid::Body, a1, a2, apex, pineDark);
+      Solid::tri(Solid::Body, a2, a3, apex, pineDark);
+      Solid::tri(Solid::Body, a3, a0, apex, pineDark);
+    } else if (dist <= cross2) {
+      // Far LOD: two crossed segments in the line batch, lost in fog past this.
+      float r1 = 1.8F * scale;
+      float tip = gy + 6.6F * scale;
+      Lines::push(Vec4(px - r1, gy + 0.3F, pz), Vec4(px, tip, pz), pineDark);
+      Lines::push(Vec4(px + r1, gy + 0.3F, pz), Vec4(px, tip, pz), pineDark);
+      Lines::push(Vec4(px, gy + 0.3F, pz - r1), Vec4(px, tip, pz), pineSnow);
+      Lines::push(Vec4(px, gy + 0.3F, pz + r1), Vec4(px, tip, pz), pineSnow);
+    } else {
+      continue;
     }
+    drawn++;
   }
 }
 

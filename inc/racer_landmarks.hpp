@@ -2,7 +2,8 @@
 // World landmarks for the snow map: jump ramps, a gully bridge, a cabin
 // village, a frozen lake, and trail poles. Placement lives in data tables
 // in racer_landmarks.cpp so the big-map lead can move them when bounds grow.
-// Meshes are cheap Solid quads, distance-culled. Ride surfaces sit on top of
+// Meshes are cheap Solid quads, distance-culled. Pine / boulder count is
+// capped by RACER_PROP_BUDGET (default 32). Ride surfaces sit on top of
 // Terrain::heightAt for the ute and the walker; dig and machines keep using
 // the terrain height.
 
@@ -18,14 +19,15 @@ float rideY(float x, float z);
 void block(float* x, float* z, float r);
 
 // Emit culled meshes into the Solid Body batch. Call after Solid::begin
-// and before Solid::drawAll. No heap traffic.
-void draw(const Tyra::Vec4& cam);
+// and before Solid::drawAll. No heap traffic. look is the camera target,
+// used to drop landmarks behind the camera.
+void draw(const Tyra::Vec4& cam, const Tyra::Vec4& look);
 // Pines and boulders emitted by the last draw(). For the autodrive log.
 int lastDrawnProps();
 
 // Register cabin boxes, trail-pole capsules, bridge side rails, the summit
-// beacon, and nearby pines and boulders with BuggyHit. Props are culled to
-// the same nearby set the draw uses. Ramps and lake ice stay drivable.
+// beacon, and nearby pines and boulders with BuggyHit. Props come from the
+// same nearby-prop query the draw uses. Ramps and lake ice stay drivable.
 // Call after BuggyHit::reset() and before BuggyHit::rebuild().
 void addSolids(float focusX, float focusZ);
 

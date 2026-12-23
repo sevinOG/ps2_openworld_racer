@@ -1,4 +1,5 @@
 #include "racer_sky.hpp"
+#include "racer_terrain.hpp"
 
 #include <dma.h>
 #include <draw_tests.h>
@@ -17,11 +18,9 @@ namespace Sky {
 const float kFogStart = 46.0F;
 const float kFogEnd = 104.0F;
 
-// normalize(-0.45, 0.80, 0.40). Terrain lighting, machine lighting, and the
-// sky sun disc all read these three values.
-const float kSunX = -0.4494386F;
-const float kSunY = 0.7990019F;
-const float kSunZ = 0.3995010F;
+const float kSunX = -0.459F;
+const float kSunY = 0.816F;
+const float kSunZ = 0.408F;
 
 namespace {
 
@@ -321,31 +320,73 @@ void fogTerrain(Tyra::Color& c, float x, float y, float z) {
   if (!gEyeSet) return;
   float dx = x - gEye.x, dy = y - gEye.y, dz = z - gEye.z;
   float d2 = dx * dx + dy * dy + dz * dz;
-  const float start2 = kFogStart * kFogStart;
-  const float end2 = kFogEnd * kFogEnd;
-  if (d2 <= start2) return;
-  float f;
-  if (d2 >= end2) {
-    f = 1.0F;
-  } else {
-    f = fogAmount(sqrtf(d2));
-    if (f <= 0.0F) return;
+  if (d2 <= kFogStart * kFogStart) return;
+  if (d2 >= kFogEnd * kFogEnd) {
+    c.r = kHaze.r;
+    c.g = kHaze.g;
+    c.b = kHaze.b;
+    return;
   }
+  float f = fogAmount(sqrtf(d2));
+  if (f <= 0.0F) return;
   c.r += (kHaze.r - c.r) * f;
   c.g += (kHaze.g - c.g) * f;
   c.b += (kHaze.b - c.b) * f;
 }
 
+namespace {
+
+bool meshHitsLake(float minX, float maxX, float minZ, float maxZ) {
+  // Mirror Lake ~ (-360, 260) and South Tarn ~ (560, -560), with shore pad.
+  const bool mirror = !(maxX < -520.0F || minX > -200.0F || maxZ < 130.0F || minZ > 400.0F);
+  const bool tarn = !(maxX < 470.0F || minX > 650.0F || maxZ < -650.0F || minZ > -470.0F);
+  return mirror || tarn;
+}
+
+// View sheen and sun glint. No sqrt: graze and spec use squared lengths.
+void iceShade(Tyra::Color& c, float x, float y, float z) {
+  float cover = Terrain::lakeBlend(x, z);
+  if (cover < 0.08F) return;
+  float dx = gEye.x - x, dy = gEye.y - y, dz = gEye.z - z;
+  float d2 = dx * dx + dy * dy + dz * dz;
+  if (d2 < 1.0e-4F) return;
+  float graze = (dx * dx + dz * dz) / d2;
+  float fres = graze * graze;
+  float t = cover * (0.08F + 0.34F * fres);
+  c.r += (kHaze.r - c.r) * t;
+  c.g += (kHaze.g + 6.0F - c.g) * t;
+  c.b += (kHaze.b + 10.0F - c.b) * t;
+  // Flat-ice reflection of the view ray, compared with the lighting sun.
+  float rx = -dx, ry = dy, rz = -dz;
+  float dot = rx * kSunX + ry * kSunY + rz * kSunZ;
+  if (dot <= 0.0F) return;
+  float spec = (dot * dot) / d2;
+  if (spec < 0.86F) return;
+  float g = (spec - 0.86F) / 0.14F;
+  g = g * g * cover;
+  c.r += (255.0F - c.r) * g;
+  c.g += (248.0F - c.g) * g;
+  c.b += (230.0F - c.b) * g;
+}
+
+void iceShadeMesh(Tyra::Color* cols, const Tyra::Vec4* verts, unsigned n,
+                  float minX, float maxX, float minZ, float maxZ) {
+  if (!gEyeSet || !meshHitsLake(minX, maxX, minZ, maxZ)) return;
+  for (unsigned k = 0; k < n; k++) iceShade(cols[k], verts[k].x, verts[k].y, verts[k].z);
+}
+
+}  // namespace
+
 void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
                     unsigned n) {
-  if (!out || !src || !verts || n == 0) return;
-  if (!gEyeSet) {
+  if (!out || !src || n == 0) return;
+  if (!gEyeSet || !verts) {
     for (unsigned k = 0; k < n; k++) out[k] = src[k];
     return;
   }
-  float minX = verts[0].x, maxX = minX;
-  float minY = verts[0].y, maxY = minY;
-  float minZ = verts[0].z, maxZ = minZ;
+  float minX = verts[0].x, maxX = verts[0].x;
+  float minY = verts[0].y, maxY = verts[0].y;
+  float minZ = verts[0].z, maxZ = verts[0].z;
   for (unsigned k = 1; k < n; k++) {
     float x = verts[k].x, y = verts[k].y, z = verts[k].z;
     if (x < minX) minX = x;
@@ -359,21 +400,17 @@ void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* 
   float cy = gEye.y < minY ? minY : (gEye.y > maxY ? maxY : gEye.y);
   float cz = gEye.z < minZ ? minZ : (gEye.z > maxZ ? maxZ : gEye.z);
   float ndx = gEye.x - cx, ndy = gEye.y - cy, ndz = gEye.z - cz;
-  float minD2 = ndx * ndx + ndy * ndy + ndz * ndz;
-  float fx = fabsf(gEye.x - minX), fx2 = fabsf(gEye.x - maxX);
-  float fy = fabsf(gEye.y - minY), fy2 = fabsf(gEye.y - maxY);
-  float fz = fabsf(gEye.z - minZ), fz2 = fabsf(gEye.z - maxZ);
-  float dx = fx > fx2 ? fx : fx2;
-  float dy = fy > fy2 ? fy : fy2;
-  float dz = fz > fz2 ? fz : fz2;
-  float maxD2 = dx * dx + dy * dy + dz * dz;
-  const float start2 = kFogStart * kFogStart;
-  const float end2 = kFogEnd * kFogEnd;
-  if (maxD2 <= start2) {
+  float near2 = ndx * ndx + ndy * ndy + ndz * ndz;
+  float fx = (gEye.x - minX > maxX - gEye.x) ? gEye.x - minX : maxX - gEye.x;
+  float fy = (gEye.y - minY > maxY - gEye.y) ? gEye.y - minY : maxY - gEye.y;
+  float fz = (gEye.z - minZ > maxZ - gEye.z) ? gEye.z - minZ : maxZ - gEye.z;
+  float far2 = fx * fx + fy * fy + fz * fz;
+  if (far2 <= kFogStart * kFogStart) {
     for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    iceShadeMesh(out, verts, n, minX, maxX, minZ, maxZ);
     return;
   }
-  if (minD2 >= end2) {
+  if (near2 >= kFogEnd * kFogEnd) {
     for (unsigned k = 0; k < n; k++) {
       out[k] = src[k];
       out[k].r = kHaze.r;
@@ -382,8 +419,10 @@ void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* 
     }
     return;
   }
+  const bool ice = meshHitsLake(minX, maxX, minZ, maxZ);
   for (unsigned k = 0; k < n; k++) {
     out[k] = src[k];
+    if (ice) iceShade(out[k], verts[k].x, verts[k].y, verts[k].z);
     fogTerrain(out[k], verts[k].x, verts[k].y, verts[k].z);
   }
 }
@@ -434,7 +473,7 @@ void drawSky(Tyra::RendererCore* renderer, const Tyra::Vec4& eye, const Tyra::Ve
   // sun
   {
     float sx, sy;
-    if (pr.dir(kSunX, kSunY, kSunZ, sx, sy)) sunGlow(sx, sy);
+    if (pr.dir(-0.459F, 0.816F, 0.408F, sx, sy)) sunGlow(sx, sy);
   }
 
   // clouds: fixed world azimuth / elevation, so they pan with the camera
@@ -491,12 +530,6 @@ bool cameraState(Tyra::Vec4& eye, Tyra::Vec4& look) {
 }
 unsigned zMethod() { return gZMethod; }
 float skyTime() { return gSkyTime; }
-void wind(float& x, float& z) {
-  // Clouds advance +azimuth. At azimuth 0 the sky tangent is +X, so snow
-  // drifts that way, with a light -Z lean so the streaks are not axis-locked.
-  x = 0.68F;
-  z = -0.16F;
-}
 
 }  // namespace Sky
 }  // namespace Racer

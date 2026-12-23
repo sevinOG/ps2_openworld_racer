@@ -64,12 +64,18 @@ struct Column {
 // The pre-M0 analytic surface. Only the terrain module and the init-time
 // grid cache call this directly.
 float generator(float x, float z);
+// Same height as generator(x, z), reused across chunk rebuilds.
+float generatorCached(float x, float z);
+// Same height as generator(cellCentre(ix), cellCentre(iz)).
+float generatedCell(int ix, int iz);
 // World-anchored surface/biome queries (pure functions of x, z so all LODs match):
 // trailBlend: 0..1 on the graded Grand Alpine Loop trail.
 // lakeBlend:  0..1 on frozen glacier lakes.
 // surfaceColor: base albedo (0..255) for untouched natural ground at (x, z, h).
 float trailBlend(float x, float z);
 float lakeBlend(float x, float z);
+// True on the driveable frozen sheet of Mirror Lake or South Tarn.
+bool isIceAt(float x, float z);
 void surfaceColor(float x, float z, float h, float* r, float* g, float* b);
 
 void init();
