@@ -1,5 +1,6 @@
 #include "racer_buggy_camera.hpp"
 
+#include "racer_landmarks.hpp"
 #include "racer_terrain.hpp"
 
 #include <math.h>
@@ -40,7 +41,7 @@ void spring3(float* x, float* y, float* z, float* vx, float* vy, float* vz,
 }
 
 void liftOverTerrain(State* s) {
-  float g = Terrain::heightAt(s->x, s->z) + kClear;
+  float g = Landmarks::rideY(s->x, s->z) + kClear;
   if (s->y < g) {
     s->y = g;
     if (s->vy < 0.0F) s->vy = 0.0F;
@@ -52,7 +53,7 @@ void liftOverTerrain(State* s) {
     float px = s->x + (s->lx - s->x) * t;
     float pz = s->z + (s->lz - s->z) * t;
     float py = s->y + (s->ly - s->y) * t;
-    float gh = Terrain::heightAt(px, pz) + 0.45F;
+    float gh = Landmarks::rideY(px, pz) + 0.45F;
     if (gh > py) {
       float need = (gh - py) / (1.0F - t);
       s->y += need;

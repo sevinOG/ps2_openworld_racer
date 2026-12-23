@@ -18,6 +18,9 @@
 #include "racer_systems.hpp"
 #include "racer_terrain.hpp"
 #include "racer_tracks.hpp"
+#include "racer_landmarks.hpp"
+#include "racer_world.hpp"
+#include "racer_hud.hpp"
 #include "racer_audio.hpp"
 #include "racer_buggy_hud.hpp"
 #ifdef RACER_BENCH
@@ -51,9 +54,8 @@ using Tyra::Color;
 using Tyra::Engine;
 using Tyra::Math;
 using Tyra::Vec4;
-// M12: a 2 x 2 km world (+-1000 m). Only edited ground is stored, so the
-// size costs nothing; the ground beyond the first lattice is the generator.
-constexpr float kWorld = 1000.0F * Terrain::kUnitsPerMetre;
+// World half-extent lives in racer_world.hpp so the map lead can grow it.
+constexpr float kWorld = World::kHalfUnits;
 constexpr float kWalk = 9.0F;
 constexpr float kLookYaw = 2.6F;
 constexpr float kLookPitch = 2.0F;
@@ -1037,8 +1039,9 @@ void RacerGame::updateOnFoot(float dt) {
   }
   playerPos += move * kWalk * dt;
   clampToWorld(&playerPos);
+  Landmarks::block(&playerPos.x, &playerPos.z, 0.55F);
 
-  float ground = Terrain::heightAt(playerPos.x, playerPos.z);
+  float ground = Landmarks::rideY(playerPos.x, playerPos.z);
   bool grounded = playerVelY <= 0.0F && playerPos.y <= ground + 0.12F;
   if (grounded && engine->pad.getClicked().Cross) {
     playerVelY = 8.6F;
@@ -1209,6 +1212,7 @@ void RacerGame::updateInCar(float dt) {
   carPos.x += s * carSpeed * dt;
   carPos.z += c * carSpeed * dt;
   clampToWorld(&carPos);
+  Landmarks::block(&carPos.x, &carPos.z, 2.15F);
 
   const float* wx = kWheelX;
   const float* wz = kWheelZ;
@@ -1220,7 +1224,7 @@ void RacerGame::updateInCar(float dt) {
   for (int i = 0; i < 4; i++) {
     float x = carPos.x + c * wx[i] + s * wz[i];
     float z = carPos.z - s * wx[i] + c * wz[i];
-    groundY[i] = Terrain::heightAt(x, z);
+    groundY[i] = Landmarks::rideY(x, z);
     kSum += cornerSpring(corners[i]);
   }
   // Static sag. The ute's suspension is half the size of the old buggy's
@@ -1282,6 +1286,7 @@ void RacerGame::updateInCar(float dt) {
     float cs = sinf(carYaw), cc = cosf(carYaw);
     carPos.x += cs * carSlideFwd * dt + cc * carSlideLat * dt;
     carPos.z += cc * carSlideFwd * dt - cs * carSlideLat * dt;
+    Landmarks::block(&carPos.x, &carPos.z, 2.15F);
     // A wheel that the plant left buried (a dip deeper than the strut
     // travel) gets the chassis lifted onto it. An airborne chassis is
     // dropped back onto the highest tire.
@@ -1294,7 +1299,7 @@ void RacerGame::updateInCar(float dt) {
     if (worst > sag + 0.04F) carPos.y += worst - sag;
     else if (least < -0.08F) carPos.y += least + 0.03F;
     float belly = carPos.y - 0.18F;
-    float mid = Terrain::heightAt(carPos.x, carPos.z);
+    float mid = Landmarks::rideY(carPos.x, carPos.z);
     if (belly < mid) carPos.y += mid - belly;
     resolveBuggySolids(dt);
 #ifdef RACER_TEST_HILL
@@ -1372,6 +1377,9 @@ void RacerGame::syncBuggySolids() {
     BuggyHit::addBox(adt.joint.x, adt.joint.y + 1.2F, adt.joint.z, adt.yawC,
                      1.30F, 1.30F, 3.05F, BuggyHit::TagMachine, 0.16F);
   }
+  // Cabins, trail poles and bridge rails. Ramps and the lake stay surfaces.
+  // Master has no tree or rock props to register.
+  Landmarks::addSolids();
   BuggyHit::rebuild();
 }
 
@@ -1415,7 +1423,7 @@ void RacerGame::resolveBuggySolids(float dt) {
 // to the machine over it.
 void RacerGame::keepCamOverGround() {
   const float kClear = 1.2F;
-  float g = Terrain::heightAt(camPos.x, camPos.z);
+  float g = Landmarks::rideY(camPos.x, camPos.z);
   if (camPos.y < g + kClear) camPos.y = g + kClear;
   // The far half of the sight line only: near the machine the look point
   // sits at blade height, often below the ground around a cut.
@@ -1424,7 +1432,7 @@ void RacerGame::keepCamOverGround() {
     float px = camPos.x + (camLook.x - camPos.x) * t;
     float pz = camPos.z + (camLook.z - camPos.z) * t;
     float py = camPos.y + (camLook.y - camPos.y) * t;
-    float gh = Terrain::heightAt(px, pz) + 0.4F;
+    float gh = Landmarks::rideY(px, pz) + 0.4F;
     if (gh > py) camPos.y += (gh - py) / (1.0F - t);
   }
 }
@@ -4904,6 +4912,89 @@ void RacerGame::drawBubbles(float dt) {
 #endif
 }
 
+void RacerGame::drawMinimap() {
+#ifndef RACER_EE_LINES
+  if (!mapVisible || atBench) return;
+  Hud::Blip blips[64];
+  int n = 0;
+  for (int i = 0; i < Hud::kPlaceCount && n < 64; i++) blips[n++] = Hud::kPlaces[i];
+  if (n < 64) {
+    blips[n].x = benchPos.x;
+    blips[n].z = benchPos.z;
+    blips[n].kind = Hud::BlipBench;
+    n++;
+  }
+  Landmarks::Mark marks[40];
+  int mn = Landmarks::fillMarks(marks, 40);
+  for (int i = 0; i < mn && n < 64; i++) {
+    blips[n].x = marks[i].x;
+    blips[n].z = marks[i].z;
+    if (marks[i].kind == Landmarks::MarkCabin) blips[n].kind = Hud::BlipCabin;
+    else if (marks[i].kind == Landmarks::MarkBridge) blips[n].kind = Hud::BlipBridge;
+    else if (marks[i].kind == Landmarks::MarkLake) blips[n].kind = Hud::BlipLake;
+    else if (marks[i].kind == Landmarks::MarkRamp) blips[n].kind = Hud::BlipRamp;
+    else blips[n].kind = Hud::BlipPole;
+    n++;
+  }
+  auto addMachine = [&](float x, float z) {
+    if (n >= 64) return;
+    blips[n].x = x;
+    blips[n].z = z;
+    blips[n].kind = Hud::BlipMachine;
+    n++;
+  };
+  if (!inCar) addMachine(carPos.x, carPos.z);
+  if (!inLoader) addMachine(loader.joint.x, loader.joint.z);
+  if (!inExcav) addMachine(excav.x, excav.z);
+  if (!inDozer) addMachine(dozer.x, dozer.z);
+  if (!inSkid) addMachine(skid.x, skid.z);
+  if (!inGrader) addMachine(grader.x, grader.z);
+  if (!inCrane) addMachine(crane.x, crane.z);
+  if (!inAdt) addMachine(adt.cx, adt.cz);
+
+  float px = playerPos.x;
+  float pz = playerPos.z;
+  float heading = playerYaw;
+  if (inCar) {
+    px = carPos.x;
+    pz = carPos.z;
+    heading = carYaw;
+  } else if (inLoader) {
+    px = loader.joint.x;
+    pz = loader.joint.z;
+    heading = loader.yawR;
+  } else if (inExcav) {
+    px = excav.x;
+    pz = excav.z;
+    heading = excav.yaw;
+  } else if (inDozer) {
+    px = dozer.x;
+    pz = dozer.z;
+    heading = dozer.yaw;
+  } else if (inSkid) {
+    px = skid.x;
+    pz = skid.z;
+    heading = skid.yaw;
+  } else if (inGrader) {
+    px = grader.x;
+    pz = grader.z;
+    heading = grader.yaw;
+  } else if (inCrane) {
+    px = crane.x;
+    pz = crane.z;
+    heading = crane.yaw;
+  } else if (inAdt) {
+    px = adt.cx;
+    pz = adt.cz;
+    heading = adt.yawC;
+  }
+  const auto& rs = engine->renderer.core.getSettings();
+  Hud::drawMinimap(px, pz, heading, blips, n, rs.getWidth(), rs.getHeight());
+#else
+  (void)0;
+#endif
+}
+
 void RacerGame::drawHelp(float dt) {
   // In the car only the short message bar shows (e.g. the sway bar toggle).
   bool msgUp = helpHold > 0.0F && helpMsg[0] != '\0';
@@ -5244,6 +5335,9 @@ void RacerGame::loop() {
   // Select flips first/third person on foot and in the car (driver's seat
   // vs chase camera). The bench keeps its own camera and ignores it.
   if (!atBench && selectClick) toggleView();
+  // D-pad left is free on foot and in every vehicle. The bench and depot
+  // keep it for the wax guide and the service sheet.
+  if (!atBench && engine->pad.getClicked().DpadLeft) mapVisible = !mapVisible;
 #ifndef RACER_LOADER_TEST
   // M14: START shows or hides the controls bubble while seated.
   if (!atBench && seatId() != 0 && engine->pad.getClicked().Start) {
@@ -5566,11 +5660,13 @@ void RacerGame::loop() {
   PROF_LAP(ProfPlayer);
   drawHelp(dt);
   BuggyHud::draw();
+  drawMinimap();
   PROF_LAP(ProfHelp);
   TCOST(7);
 #ifndef RACER_EXCAV_WIRE
   // M16: solid machines (built during the draws above) go to VU1 after the
   // ground chain and before the line batch, over StaPip's own programs.
+  Landmarks::draw(camPos);
   Solid::drawAll(&stapip);
 #endif
 #ifdef RACER_V2_TEXDEMO

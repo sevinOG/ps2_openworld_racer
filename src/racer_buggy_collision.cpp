@@ -7,9 +7,12 @@ namespace BuggyHit {
 
 namespace {
 
+// Spatial hash stays a hash, so a 4 km x 4 km world (half-extent 2000 m)
+// does not need a dense grid. 10-unit cells keep cabin and rail queries
+// local; extra buckets and links cover more solids spread across that map.
 constexpr float kCell = 10.0F;
-constexpr int kBuckets = 128;
-constexpr int kMaxLinks = 512;
+constexpr int kBuckets = 256;
+constexpr int kMaxLinks = 2048;
 constexpr float kSkin = 0.02F;
 constexpr float kInertia = 4.2F;
 constexpr float kMinBounceSpeed = 1.4F;
