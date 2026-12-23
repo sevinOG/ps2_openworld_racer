@@ -63,7 +63,7 @@ const Ramp kRamps[] = {
     // Expanded 4 km world jump ramps (Timber Valley & Summit Overlook).
     {60.0F, -360.0F, -1.52F, 13.0F, 5.8F, 2.9F},
     {-240.0F, -295.0F, -1.05F, 12.0F, 5.6F, 2.6F},
-    {345.0F, 430.0F, -2.10F, 13.0F, 5.6F, 3.0F},
+    {372.0F, 432.0F, 2.35F, 13.0F, 5.6F, 3.0F},
 };
 const int kRampN = static_cast<int>(sizeof(kRamps) / sizeof(kRamps[0]));
 
@@ -284,12 +284,19 @@ void drawRamp(const Ramp& r) {
   V3 tL = worldP(r.x, base, r.z, r.yaw, r.length, r.rise, -hw);
   V3 tR = worldP(r.x, base, r.z, r.yaw, r.length, r.rise, hw);
   emitQuad(bL, bR, tR, tL, wood);
-  // Underside / lip face so the kicker reads from the side.
-  V3 tL0 = worldP(r.x, base, r.z, r.yaw, r.length, 0.04F, -hw);
-  V3 tR0 = worldP(r.x, base, r.z, r.yaw, r.length, 0.04F, hw);
+  // Ground all 4 corners below the local terrain height so ramps never float on slopes.
+  float gBL = genY(bL.x, bL.z);
+  float gBR = genY(bR.x, bR.z);
+  float gTL = genY(tL.x, tL.z);
+  float gTR = genY(tR.x, tR.z);
+  V3 bL0(bL.x, (gBL < base ? gBL : base) - 0.6F, bL.z);
+  V3 bR0(bR.x, (gBR < base ? gBR : base) - 0.6F, bR.z);
+  V3 tL0(tL.x, (gTL < base ? gTL : base) - 0.6F, tL.z);
+  V3 tR0(tR.x, (gTR < base ? gTR : base) - 0.6F, tR.z);
   emitQuad(tL, tR, tR0, tL0, lip);
-  emitQuad(bL, tL, tL0, worldP(r.x, base, r.z, r.yaw, 0.0F, 0.0F, -hw), side);
-  emitQuad(bR, worldP(r.x, base, r.z, r.yaw, 0.0F, 0.0F, hw), tR0, tR, side);
+  emitQuad(bL, tL, tL0, bL0, side);
+  emitQuad(bR, bR0, tR0, tR, side);
+  emitQuad(bR, bL, bL0, bR0, side);
 }
 
 void drawBridge(const Bridge& b) {
@@ -357,6 +364,22 @@ void drawCabin(const Cabin& c) {
   float gy = genY(c.x, c.z);
   float hf = c.d * 0.5F;
   float hr = c.w * 0.5F;
+  // Grounded stone foundation so hillside cabins never float on the downhill side.
+  float minY = gy;
+  for (int ia = -1; ia <= 1; ia += 2) {
+    for (int ir = -1; ir <= 1; ir += 2) {
+      V3 cp = worldP(c.x, gy, c.z, c.yaw, hf * static_cast<float>(ia), 0.0F,
+                     hr * static_cast<float>(ir));
+      float cy = genY(cp.x, cp.z);
+      if (cy < minY) minY = cy;
+    }
+  }
+  float foundBot = minY - 0.6F;
+  float foundH = (gy + 0.05F) - foundBot;
+  if (foundH > 0.05F) {
+    Color foundC(88.0F, 84.0F, 82.0F);
+    emitBox(c.x, foundBot + foundH * 0.5F, c.z, c.yaw, hf, foundH * 0.5F, hr, foundC);
+  }
   emitBox(c.x, gy + c.h * 0.5F, c.z, c.yaw, hf, c.h * 0.5F, hr, wall);
   // Door on the +forward face.
   float ds, dc;
@@ -622,7 +645,16 @@ void draw(const Vec4& cam, const Vec4& look) {
     Color redC(206.0F, 52.0F, 46.0F);
     Color whiteC(238.0F, 236.0F, 244.0F);
     Color glowC(255.0F, 214.0F, 88.0F);
-    emitBox(bx, by + 0.9F, bz, 0.0F, 1.4F, 0.9F, 1.4F, baseC);
+    float bMin = by;
+    for (int ix = -1; ix <= 1; ix += 2) {
+      for (int iz = -1; iz <= 1; iz += 2) {
+        float cy = genY(bx + 1.4F * static_cast<float>(ix), bz + 1.4F * static_cast<float>(iz));
+        if (cy < bMin) bMin = cy;
+      }
+    }
+    float bBot = bMin - 0.6F;
+    float bTop = by + 1.8F;
+    emitBox(bx, 0.5F * (bBot + bTop), bz, 0.0F, 1.4F, 0.5F * (bTop - bBot), 1.4F, baseC);
     emitBox(bx, by + 3.4F, bz, 0.0F, 0.65F, 1.6F, 0.65F, redC);
     emitBox(bx, by + 6.4F, bz, 0.0F, 0.52F, 1.4F, 0.52F, whiteC);
     emitBox(bx, by + 9.0F, bz, 0.0F, 0.42F, 1.2F, 0.42F, redC);
