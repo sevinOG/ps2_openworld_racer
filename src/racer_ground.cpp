@@ -127,13 +127,12 @@ inline float smooth01(float e0, float e1, float x) {
 // Solid::init sun: normalize(-0.45, 0.80, 0.40). Shared so terrain and
 // machines agree on which faces are lit.
 constexpr float kSunX = -0.4494386F, kSunY = 0.7990019F, kSunZ = 0.3995010F;
-constexpr float kRockR = 118.0F, kRockG = 116.0F, kRockB = 128.0F;
+constexpr float kRockR = 98.0F, kRockG = 104.0F, kRockB = 122.0F;
 
 // Default-on terrain look (not RACER_V3_SHADE / RACER_V2_DIGTINT):
-// wrap lighting so snow keeps a soft terminator, hemisphere sky/bounce,
-// slope snow-to-rock blend, grain, and macro hue. All inputs are world
-// slope plus a world-grid grain/hue, so every LOD that shares a corner
-// lights the same way.
+// crisp alpine snow with warm-white sunlit highlights, cool cobalt-blue
+// shadows, hemisphere sky/bounce, dark alpine slate on steep cliffs,
+// grain, and subtle macro hue. World-anchored so all LOD rings match.
 Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, float hue,
                 bool natural, bool snowy) {
   float nx = -dhdx, ny = 1.0F, nz = -dhdz;
@@ -144,27 +143,28 @@ Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, 
   float ndl = nx * kSunX + ny * kSunY + nz * kSunZ;
   float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
   if (snowy) {
-    // Untouched snow sheds on steep faces; cut / packed snow still shows
-    // some rock on banks so dug slopes do not stay a flat lavender.
-    float t = natural ? smooth01(0.62F, 1.18F, steep) : 0.62F * smooth01(0.88F, 1.42F, steep);
+    // Untouched snow sheds on steep faces; cut / packed snow shows
+    // slate rock on steep banks.
+    float t = natural ? smooth01(0.64F, 1.16F, steep) : 0.62F * smooth01(0.88F, 1.42F, steep);
     if (t > 0.0F) {
       r += (kRockR - r) * t;
       g += (kRockG - g) * t;
       b += (kRockB - b) * t;
     }
   }
-  float wrap = snowy ? 0.30F : 0.16F;
+  float wrap = snowy ? 0.28F : 0.16F;
   float sunT = sat01((ndl + wrap) / (1.0F + wrap));
   float sky = 0.5F + 0.5F * ny;
   float bounce = 0.5F - 0.5F * ny;
-  float light = 0.33F + 0.47F * sunT + 0.15F * sky + 0.05F * bounce + grain;
+  float light = 0.35F + 0.49F * sunT + 0.14F * sky + 0.04F * bounce + grain;
   float shadeAmt = 1.0F - sunT;
-  r = r * light * (1.0F + 0.055F * sunT - 0.10F * shadeAmt);
-  g = g * light * (1.0F + 0.012F * sunT - 0.035F * shadeAmt);
-  b = b * light * (1.0F - 0.070F * sunT + 0.11F * shadeAmt);
-  r *= 1.0F + 0.050F * hue;
-  g *= 1.0F + 0.012F * hue;
-  b *= 1.0F - 0.058F * hue;
+  // Crisp winter white in sun, cool alpine cobalt in shadow (no beige cast).
+  r = r * light * (1.0F + 0.018F * sunT - 0.145F * shadeAmt);
+  g = g * light * (1.0F + 0.005F * sunT - 0.045F * shadeAmt);
+  b = b * light * (1.0F - 0.014F * sunT + 0.145F * shadeAmt);
+  r *= 1.0F + 0.022F * hue;
+  g *= 1.0F + 0.006F * hue;
+  b *= 1.0F - 0.026F * hue;
   return Color(clamp255(r), clamp255(g), clamp255(b), 128.0F);
 }
 Color litColor(float r, float g, float b, float dhdx, float dhdz, int gx, int gz, bool natural) {

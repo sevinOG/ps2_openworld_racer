@@ -573,14 +573,14 @@ void shadow(const Frame& F, float hf, float hr) {
       float al = 0.0F;
       if (rr < 1.0F) {
         float t = 1.0F - rr;
-        al = 70.0F * t * (0.55F + 0.45F * t);  // darker core, soft edge
+        al = 94.0F * t * (0.65F + 0.35F * t);  // crisp grounded core, soft penumbra
         if (!shadowGenOnly(q.x, q.z)) {
           float cut = Terrain::generator(q.x, q.z) - ground;
-          if (cut > 0.15F) al += 14.0F * (cut > 1.0F ? 1.0F : cut);
+          if (cut > 0.15F) al += 16.0F * (cut > 1.0F ? 1.0F : cut);
         }
       }
-      if (G == 5 && i == 2 && j == 2 && al < 44.0F) al = 44.0F;
-      c[i][j] = Color(10.0F, 8.0F, 20.0F, al);
+      if (G == 5 && i == 2 && j == 2 && al < 56.0F) al = 56.0F;
+      c[i][j] = Color(16.0F, 22.0F, 44.0F, al);
     }
   }
   for (int i = 0; i + 1 < G; i++) {

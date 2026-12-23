@@ -3765,28 +3765,33 @@ void RacerGame::drawBench() {
   Vec4 fwd(0.0F, 0.0F, 1.0F);
   float top = benchPos.y + 0.92F;
   float h = kBenchHalf;
-  Color rim = deny > 0.0F ? Color(255.0F, 120.0F, 168.0F)
-                          : (nearBench() ? Color(255.0F, 210.0F, 150.0F)
-                                         : Color(186.0F, 160.0F, 220.0F));
-  Color grid(214.0F, 196.0F, 232.0F);
-  Vec4 c00(benchPos.x - h, top, benchPos.z - h);
-  Vec4 c10(benchPos.x + h, top, benchPos.z - h);
-  Vec4 c11(benchPos.x + h, top, benchPos.z + h);
-  Vec4 c01(benchPos.x - h, top, benchPos.z + h);
-  ink(c00, c10, rim);
-  ink(c10, c11, rim);
-  ink(c11, c01, rim);
-  ink(c01, c00, rim);
-  line(c00, Vec4(c00.x, benchPos.y, c00.z), rim);
-  line(c10, Vec4(c10.x, benchPos.y, c10.z), rim);
-  line(c11, Vec4(c11.x, benchPos.y, c11.z), rim);
-  line(c01, Vec4(c01.x, benchPos.y, c01.z), rim);
-  for (int i = 1; i < 4; i++) {
-    float t = -h + (h * 2.0F) * (static_cast<float>(i) / 4.0F);
-    line(Vec4(benchPos.x - h, top + 0.02F, benchPos.z + t),
-         Vec4(benchPos.x + h, top + 0.02F, benchPos.z + t), grid);
-    line(Vec4(benchPos.x + t, top + 0.02F, benchPos.z - h),
-         Vec4(benchPos.x + t, top + 0.02F, benchPos.z + h), grid);
+  // Solid shaded timber workbench with steel legs and contact shadow.
+  {
+    Solid::Frame F;
+    F.set(Solid::V3(benchPos.x, benchPos.y, benchPos.z),
+          Solid::V3(0.0F, 0.0F, 1.0F), Solid::V3(0.0F, 1.0F, 0.0F),
+          Solid::V3(1.0F, 0.0F, 0.0F), 1.0F);
+    const Color wood(164.0F, 118.0F, 74.0F);
+    const Color trim(120.0F, 84.0F, 52.0F);
+    const Color steel(72.0F, 78.0F, 90.0F);
+    Solid::shadow(F, h * 1.12F, h * 1.12F);
+    Solid::cbox(F, -h, h, 0.80F, 0.92F, -h, h, 0.025F, wood);
+    Solid::cbox(F, -h + 0.08F, h - 0.08F, 0.68F, 0.80F, -h + 0.08F, h - 0.08F, 0.015F, trim);
+    const float lo = h - 0.14F, lr = 0.07F;
+    Solid::cbox(F, -lo - lr, -lo + lr, -0.05F, 0.80F, -lo - lr, -lo + lr, 0.012F, steel);
+    Solid::cbox(F,  lo - lr,  lo + lr, -0.05F, 0.80F, -lo - lr, -lo + lr, 0.012F, steel);
+    Solid::cbox(F,  lo - lr,  lo + lr, -0.05F, 0.80F,  lo - lr,  lo + lr, 0.012F, steel);
+    Solid::cbox(F, -lo - lr, -lo + lr, -0.05F, 0.80F,  lo - lr,  lo + lr, 0.012F, steel);
+  }
+  Color grid(210.0F, 186.0F, 152.0F);
+  if (atBench || nearBench()) {
+    for (int i = 1; i < 4; i++) {
+      float t = -h + (h * 2.0F) * (static_cast<float>(i) / 4.0F);
+      line(Vec4(benchPos.x - h, top + 0.02F, benchPos.z + t),
+           Vec4(benchPos.x + h, top + 0.02F, benchPos.z + t), grid);
+      line(Vec4(benchPos.x + t, top + 0.02F, benchPos.z - h),
+           Vec4(benchPos.x + t, top + 0.02F, benchPos.z + h), grid);
+    }
   }
 
   if (tableHas && !serviceMode) {
@@ -3860,17 +3865,18 @@ void RacerGame::drawBench() {
   }
   }
 
-  Color zone = deny > 0.0F ? Color(255.0F, 120.0F, 168.0F)
-                           : (nearBench() ? Color(255.0F, 210.0F, 150.0F)
-                                          : Color(186.0F, 160.0F, 220.0F));
-  for (int i = 0; i < 16; i++) {
-    float a0 = (static_cast<float>(i) / 16.0F) * Math::PI * 2.0F;
-    float a1 = (static_cast<float>(i + 1) / 16.0F) * Math::PI * 2.0F;
-    line(Vec4(benchPos.x + Math::cos(a0) * 3.4F, benchPos.y + 0.08F,
-              benchPos.z + Math::sin(a0) * 3.4F),
-         Vec4(benchPos.x + Math::cos(a1) * 3.4F, benchPos.y + 0.08F,
-              benchPos.z + Math::sin(a1) * 3.4F),
-         zone);
+  if (nearBench() || deny > 0.0F) {
+    Color zone = deny > 0.0F ? Color(240.0F, 100.0F, 100.0F)
+                             : Color(245.0F, 200.0F, 120.0F);
+    for (int i = 0; i < 16; i++) {
+      float a0 = (static_cast<float>(i) / 16.0F) * Math::PI * 2.0F;
+      float a1 = (static_cast<float>(i + 1) / 16.0F) * Math::PI * 2.0F;
+      line(Vec4(benchPos.x + Math::cos(a0) * 3.4F, benchPos.y + 0.08F,
+                benchPos.z + Math::sin(a0) * 3.4F),
+           Vec4(benchPos.x + Math::cos(a1) * 3.4F, benchPos.y + 0.08F,
+                benchPos.z + Math::sin(a1) * 3.4F),
+           zone);
+    }
   }
 }
 
@@ -5410,7 +5416,9 @@ void RacerGame::loop() {
   drawDepot();
   PROF_LAP(ProfBench);
   TCOST(7);
+#ifdef RACER_DEBUG_CUBES
   drawCubes();
+#endif
   TCOST(9);
   PROF_LAP(ProfCubes);
   drawCar();
