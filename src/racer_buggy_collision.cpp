@@ -644,6 +644,7 @@ int resolve(Body* body, float dt) {
 }
 
 int lastContacts() { return gHitN; }
+int count() { return gCount; }
 
 const Contact* lastContact(int i) {
   if (i < 0 || i >= gHitN) return 0;

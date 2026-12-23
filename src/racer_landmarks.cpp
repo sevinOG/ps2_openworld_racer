@@ -402,6 +402,8 @@ int gatherProps(float fx, float fz, PropSpot* out, int cap) {
 
 }  // namespace
 
+int gDrawnProps = 0;
+
 float rideY(float x, float z) {
   float h = terrainY(x, z);
   for (int i = 0; i < kRampN; i++) {
@@ -555,6 +557,7 @@ void draw(const Vec4& cam) {
   // Procedural pines and boulders, same nearby set the collision hash uses.
   PropSpot props[32];
   int pn = gatherProps(cam.x, cam.z, props, 32);
+  gDrawnProps = pn;
   Color trunkC(98.0F, 66.0F, 44.0F);
   Color pineDark(42.0F, 84.0F, 58.0F);
   Color pineSnow(206.0F, 216.0F, 228.0F);
@@ -594,6 +597,8 @@ void draw(const Vec4& cam) {
     }
   }
 }
+
+int lastDrawnProps() { return gDrawnProps; }
 
 }  // namespace Landmarks
 }  // namespace Racer

@@ -1,0 +1,57 @@
+Verification builds
+===================
+
+Normal play does not define these flags. A plain build is unchanged:
+
+  ./scripts/build.sh
+
+The Makefile passes EXTRA_CFLAGS through to the EE compiler. Build only
+with ./scripts/build.sh (Tyra Docker image h4570/tyra). Do not run host make.
+
+Autodrive
+---------
+
+RACER_TEST_AUTODRIVE boots straight into the buggy at Race start, just
+north of the start gate at (8, -40), facing south. A pure-pursuit steer
+aims a lookahead point at the next checkpoint, and a speed controller
+sets R2 / L2. The car uses the same stick shaping, throttle, brake and
+physics as a pad. It does not teleport along the loop.
+
+While the lap is running the EE console prints every 2 seconds:
+
+  AUTODRIVE t=... ft_ms min/avg/max ... fps min/avg/max ...
+  pos=x,y,z spd=... cp=... colliders=... props=... quads=...
+
+Frame time is the loop delta in milliseconds. FPS is 1 / frame time.
+Speed is metres per second. cp is the next checkpoint index (0 is the
+finish gate once the lap is running). colliders is the live BuggyHit
+count. props is pines and boulders drawn last frame. quads is live ring
+quads plus outer quads in the ground renderer.
+
+A summary line prints when the lap finishes, or after 180 seconds:
+
+  AUTODRIVE SUMMARY lap|timeout ...
+
+Build:
+
+  EXTRA_CFLAGS="-DRACER_TEST_AUTODRIVE" ./scripts/build.sh
+
+Stills
+------
+
+RACER_TEST_STILLS hides the HUD (help, minimap, full map, race HUD) for
+one frame when the buggy first comes near each preset:
+
+  start   start gate (8, -56)
+  forest  Timber Valley (350, -325)
+  lake    Mirror Lake (-360, 260)
+  summit  summit overlook (360, 440)
+
+Each trigger prints STILL <name> on the console so the hidden frame can
+be captured. The flag can be combined with autodrive:
+
+  EXTRA_CFLAGS="-DRACER_TEST_AUTODRIVE -DRACER_TEST_STILLS" ./scripts/build.sh
+
+scripts/build-variant.sh can copy the ELF aside, for example:
+
+  ./scripts/build-variant.sh autodrive -DRACER_TEST_AUTODRIVE -DRACER_TEST_STILLS

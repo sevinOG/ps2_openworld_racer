@@ -374,6 +374,26 @@ void RacerGame::init() {
   inCar = true;
   camYaw = carYaw;
 #endif
+#ifdef RACER_TEST_AUTODRIVE
+  // Verification build: seat the buggy just north of the start gate,
+  // facing south through it. autoDrive() steers through the pad path.
+  carPos.x = 8.0F;
+  carPos.z = -40.0F;
+  carPos.y = Landmarks::rideY(carPos.x, carPos.z) + kWheelRadius + kStrut -
+             kDesignSag;
+  carYaw = 3.14159265F;
+  carSpeed = 0.0F;
+  carVelY = 0.0F;
+  yawRate = 0.0F;
+  Buggy::reset(&buggy, carPos.x, carPos.y, carPos.z, carYaw);
+  quietBuggyTravel();
+  playerPos = carPos;
+  inCar = true;
+  camYaw = carYaw;
+  camPitch = 0.42F;
+  printf("AUTODRIVE boot race start x=8 z=-40 yaw=pi\n");
+  fflush(stdout);
+#endif
 #if defined(RACER_TEST_BENCH) || defined(RACER_TEST_TRACE)
   // Test-only build: start seated at the wax bench, exactly as if the player
   // had walked up to it and pressed Triangle.
@@ -1222,6 +1242,9 @@ void RacerGame::updateInCar(float dt) {
   brake = false;
   handbrake = false;
   rightNow = false;
+#endif
+#ifdef RACER_TEST_AUTODRIVE
+  autoDrive(dt, &lx, &gas, &brake);
 #endif
 #ifdef RACER_TEST_DRIVE
   // Auto-driver: chase a point a little ahead on a 70-unit circle around the
@@ -5298,6 +5321,139 @@ void RacerGame::addRaceBlips(Hud::Blip* blips, int* n, int cap) {
   }
 }
 
+#ifdef RACER_TEST_AUTODRIVE
+void RacerGame::autoDrive(float dt, float* lx, bool* gas, bool* brake) {
+  if (adDone) {
+    *lx = 0.0F;
+    *gas = false;
+    *brake = true;
+    return;
+  }
+  // Aim at the start gate until the lap begins, then at the next checkpoint.
+  // The last target is the finish gate (index 0 while racing).
+  int aim = 0;
+  if (Race::racing()) aim = Race::nextIndex();
+  const Race::Gate& g = Race::gate(aim);
+  float dx = g.x - carPos.x;
+  float dz = g.z - carPos.z;
+  float dist = sqrtf(dx * dx + dz * dz);
+  // Pure pursuit: a lookahead point on the line to that checkpoint.
+  float ld = 14.0F + fabsf(carSpeed) * 0.45F;
+  if (ld < 12.0F) ld = 12.0F;
+  if (ld > 26.0F) ld = 26.0F;
+  float tx = g.x;
+  float tz = g.z;
+  if (dist > ld && dist > 0.05F) {
+    tx = carPos.x + dx * (ld / dist);
+    tz = carPos.z + dz * (ld / dist);
+  }
+  float want = atan2f(tx - carPos.x, tz - carPos.z);
+  float err = want - carYaw;
+  while (err > 3.14159265F) err -= 6.2831853F;
+  while (err < -3.14159265F) err += 6.2831853F;
+  // Positive heading error is to the right; stick right decreases yaw.
+  float steer = -2.4F * err;
+  if (steer > 1.0F) steer = 1.0F;
+  if (steer < -1.0F) steer = -1.0F;
+  *lx = steer;
+
+  float turn = fabsf(err);
+  float target = 15.0F;
+  if (turn > 0.30F) target = 10.0F;
+  if (turn > 0.65F) target = 6.5F;
+  if (dist < 16.0F && turn > 0.22F) target = 7.5F;
+  *gas = carSpeed < target;
+  *brake = carSpeed > target + 1.8F;
+
+  // Wedged on a solid: reverse through L2, still on the input path.
+  if (fabsf(carSpeed) < 0.55F) adStuck += dt;
+  else adStuck = 0.0F;
+  if (adStuck > 1.4F) {
+    *gas = false;
+    *brake = true;
+    *lx = -steer;
+    if (adStuck > 2.1F) adStuck = 0.0F;
+  }
+}
+
+void RacerGame::autoDriveLog(float frameDt) {
+  if (frameDt < 0.0005F) frameDt = 0.0005F;
+  adClock += frameDt;
+  if (frameDt < adMinDt) adMinDt = frameDt;
+  if (frameDt > adMaxDt) adMaxDt = frameDt;
+  adSumDt += frameDt;
+  adFrames++;
+  if (frameDt < adAllMin) adAllMin = frameDt;
+  if (frameDt > adAllMax) adAllMax = frameDt;
+  adAllSum += frameDt;
+  adAllFrames++;
+
+  bool racing = Race::racing();
+  bool lapDone = adWasRacing && !racing;
+  adWasRacing = racing;
+  bool timeout = adClock >= 180.0F;
+  adLogT += frameDt;
+  if (!adDone && adLogT >= 2.0F && adFrames > 0) {
+    adLogT -= 2.0F;
+    float avg = adSumDt / static_cast<float>(adFrames);
+    int quads = ground.lastRingQuads() + ground.lastOuterQuads();
+    printf("AUTODRIVE t=%.1f ft_ms min=%.2f avg=%.2f max=%.2f fps min=%.1f avg=%.1f max=%.1f "
+           "pos=%.1f,%.1f,%.1f spd=%.2f cp=%d colliders=%d props=%d quads=%d\n",
+           adClock, adMinDt * 1000.0F, avg * 1000.0F, adMaxDt * 1000.0F,
+           1.0F / adMaxDt, 1.0F / avg, 1.0F / adMinDt, carPos.x, carPos.y,
+           carPos.z, carSpeed / Terrain::kUnitsPerMetre, Race::nextIndex(),
+           BuggyHit::count(), Landmarks::lastDrawnProps(), quads);
+    fflush(stdout);
+    adMinDt = 1.0F;
+    adMaxDt = 0.0F;
+    adSumDt = 0.0F;
+    adFrames = 0;
+  }
+  if (!adDone && (lapDone || timeout) && adAllFrames > 0) {
+    adDone = true;
+    float avg = adAllSum / static_cast<float>(adAllFrames);
+    printf("AUTODRIVE SUMMARY %s t=%.1f lap=%.2f best=%.2f ft_ms min=%.2f avg=%.2f max=%.2f "
+           "fps min=%.1f avg=%.1f max=%.1f pos=%.1f,%.1f cp=%d colliders=%d props=%d quads=%d\n",
+           lapDone ? "lap" : "timeout", adClock, Race::lapTime(), Race::bestLap(),
+           adAllMin * 1000.0F, avg * 1000.0F, adAllMax * 1000.0F, 1.0F / adAllMax,
+           1.0F / avg, 1.0F / adAllMin, carPos.x, carPos.z, Race::nextIndex(),
+           BuggyHit::count(), Landmarks::lastDrawnProps(),
+           ground.lastRingQuads() + ground.lastOuterQuads());
+    fflush(stdout);
+  }
+}
+#endif
+
+#ifdef RACER_TEST_STILLS
+void RacerGame::noteStills() {
+  stillHideHud = false;
+  if (!inCar) return;
+  struct Spot {
+    const char* name;
+    float x, z, r;
+    unsigned bit;
+  };
+  const Spot spots[4] = {
+      {"start", 8.0F, -56.0F, 14.0F, 1u},
+      {"forest", 350.0F, -325.0F, 42.0F, 2u},
+      {"lake", -360.0F, 260.0F, 55.0F, 4u},
+      {"summit", 360.0F, 440.0F, 28.0F, 8u},
+  };
+  for (int i = 0; i < 4; i++) {
+    if (stillDone & spots[i].bit) continue;
+    float dx = carPos.x - spots[i].x;
+    float dz = carPos.z - spots[i].z;
+    if (dx * dx + dz * dz > spots[i].r * spots[i].r) continue;
+    stillDone |= spots[i].bit;
+    stillHideHud = true;
+    printf("STILL %s frame hud hidden pos=%.1f,%.1f\n", spots[i].name, carPos.x,
+           carPos.z);
+    fflush(stdout);
+    break;
+  }
+}
+#endif
+
 void RacerGame::drawRaceHud() {
 #ifndef RACER_EE_LINES
   if (atBench || fullMapOpen) return;
@@ -5720,6 +5876,9 @@ void RacerGame::loop() {
   }
   lastFrameCycles = nowCycles;
   frameCyclesValid = true;
+#ifdef RACER_TEST_AUTODRIVE
+  autoDriveLog(dt);
+#endif
   glitchClock += dt * kFeelHz;
   while (glitchClock >= 1.0F) {
     glitchPhase++;
@@ -6164,6 +6323,10 @@ void RacerGame::loop() {
   PROF_LAP(ProfCar);
   drawPlayer();
   PROF_LAP(ProfPlayer);
+#ifdef RACER_TEST_STILLS
+  noteStills();
+  if (!stillHideHud) {
+#endif
   drawHelp(dt);
   if (fullMapOpen) drawFullMap();
   else {
@@ -6171,6 +6334,9 @@ void RacerGame::loop() {
     BuggyHud::draw();
   }
   drawRaceHud();
+#ifdef RACER_TEST_STILLS
+  }
+#endif
   PROF_LAP(ProfHelp);
   TCOST(7);
 #ifndef RACER_EXCAV_WIRE
