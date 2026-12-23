@@ -1,0 +1,32 @@
+#pragma once
+// Corner minimap: heading-up radar, north tick, nearby landmarks.
+// Screen lines and one panel rect; no textures. Toggle lives in the game.
+
+#include <tyra>
+
+namespace Racer {
+namespace Hud {
+
+enum BlipKind : unsigned char {
+  BlipHill = 0,
+  BlipBench = 1,
+  BlipMachine = 2,
+  BlipPlace = 3
+};
+
+struct Blip {
+  float x, z;
+  unsigned char kind;
+};
+
+// Named places the map lead can move with the world. Hills match the
+// terrain generator peaks on master.
+extern const Blip kPlaces[];
+extern const int kPlaceCount;
+
+// heading is car-style yaw: 0 faces +z (north on this map).
+void drawMinimap(float px, float pz, float heading, const Blip* blips, int n,
+                 float screenW, float screenH);
+
+}  // namespace Hud
+}  // namespace Racer
