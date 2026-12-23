@@ -13,6 +13,7 @@
 #include "gfx/racer_sky.hpp"
 #include "racer_textures_gen.hpp"
 #include "racer_particles.hpp"
+#include "racer_weather.hpp"
 #ifdef RACER_V4_SPRAY
 #include <dma.h>
 #include <draw_buffers.h>
@@ -53,7 +54,6 @@ struct B {
 B gB[kBatches];
 Tyra::M4x4 gModel;
 Vec4 gEye;
-Vec4 gSun;
 Tyra::Texture* gTex[2] = {nullptr, nullptr};
 bool gInit = false;
 int gTris = 0;
@@ -114,7 +114,7 @@ __attribute__((unused)) float lightOf(const Vec4& p0, const Vec4& p1, const Vec4
     ny = -ny;
     nz = -nz;
   }
-  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  float d = nx * Sky::kSunX + ny * Sky::kSunY + nz * Sky::kSunZ;
   if (d < 0.0F) d = 0.0F;
   // Sky fill brighter on top faces, sun on the lit side.
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
@@ -141,7 +141,7 @@ __attribute__((unused)) float faceNyV(const V3& p0, const V3& p1, const V3& p2) 
 }
 
 float lightN(const V3& n) {
-  float d = n.x * gSun.x + n.y * gSun.y + n.z * gSun.z;
+  float d = n.x * Sky::kSunX + n.y * Sky::kSunY + n.z * Sky::kSunZ;
   if (d < 0.0F) d = 0.0F;
   return 0.36F + 0.16F * (n.y + 1.0F) * 0.5F + 0.62F * d;
 }
@@ -168,7 +168,7 @@ float lightOfNy(const Vec4& p0, const Vec4& p1, const Vec4& p2, float& nyOut) {
     nz = -nz;
   }
   nyOut = ny;
-  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  float d = nx * Sky::kSunX + ny * Sky::kSunY + nz * Sky::kSunZ;
   if (d < 0.0F) d = 0.0F;
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
 }
@@ -191,7 +191,7 @@ float lightFNy(const V3& p0, const V3& p1, const V3& p2, float& nyOut) {
     nz = -nz;
   }
   nyOut = ny;
-  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  float d = nx * Sky::kSunX + ny * Sky::kSunY + nz * Sky::kSunZ;
   if (d < 0.0F) d = 0.0F;
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
 }
@@ -201,11 +201,16 @@ float lightFNy(const V3& p0, const V3& p1, const V3& p2, float& nyOut) {
 // under the chassis / bucket) lose some sky fill.
 inline void shadeRGB(float l, float ny, float& fr, float& fg, float& fb) {
 #ifndef RACER_V3_SHADE
-  // Default: master's plain light term. The V3 warm/cool + underside
-  // shading below cost ~1.2 ms in the dozer away test's slow frames
-  // (machine draw 3.7 -> 4.5 ms); build with -DRACER_V3_SHADE to get it back.
-  (void)ny;
-  fr = fg = fb = l;
+  // Default: sun term plus a cheap sky tint. Shadowed sides keep blue so
+  // they read as sky fill instead of flat grey. RACER_V3_SHADE stays off.
+  float sky = 0.5F * (ny + 1.0F);
+  if (sky < 0.0F) sky = 0.0F;
+  if (sky > 1.0F) sky = 1.0F;
+  float shade = 1.0F - l;
+  if (shade < 0.0F) shade = 0.0F;
+  fr = l * (1.0F - 0.10F * shade);
+  fg = l * (1.0F - 0.04F * shade);
+  fb = l * (1.0F + 0.08F * shade + 0.06F * sky);
   return;
 #endif
 #if defined(RACER_LIGHT_PROF)
@@ -368,9 +373,6 @@ void sprayTri(const V3& p0, const V3& p1, const V3& p2, float u0, float v0, floa
 void init() {
   if (gInit) return;
   gModel = Tyra::M4x4::Identity;
-  float sx = -0.45F, sy = 0.80F, sz = 0.40F;
-  float sl = 1.0F / sqrtf(sx * sx + sy * sy + sz * sz);
-  gSun = Vec4(sx * sl, sy * sl, sz * sl);
   gTex[0] = makeTex(kTreadIdx, kTreadClut);
   gTex[1] = makeTex(kPaintIdx, kPaintClut);
   for (int i = 0; i < kBatches; i++) {
@@ -404,6 +406,7 @@ void init() {
 #ifdef RACER_V4_SPRAY
   makeSprayBatch();
 #endif
+  Weather::init();
   gInit = true;
 }
 
@@ -544,7 +547,7 @@ float lightF(const V3& p0, const V3& p1, const V3& p2) {
     ny = -ny;
     nz = -nz;
   }
-  float d = nx * gSun.x + ny * gSun.y + nz * gSun.z;
+  float d = nx * Sky::kSunX + ny * Sky::kSunY + nz * Sky::kSunZ;
   if (d < 0.0F) d = 0.0F;
   return 0.36F + 0.16F * (ny + 1.0F) * 0.5F + 0.62F * d;
 }
@@ -577,6 +580,39 @@ void quad(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const 
   b.n += 6;
 }
 
+inline float paintGloss(float nx, float ny, float nz, float px, float py, float pz) {
+  float vx = gEye.x - px, vy = gEye.y - py, vz = gEye.z - pz;
+  float vl2 = vx * vx + vy * vy + vz * vz;
+  if (vl2 < 1e-8F) return 0.0F;
+  float inv = 1.0F / sqrtf(vl2);
+  vx *= inv;
+  vy *= inv;
+  vz *= inv;
+  float hx = Sky::kSunX + vx, hy = Sky::kSunY + vy, hz = Sky::kSunZ + vz;
+  float hl2 = hx * hx + hy * hy + hz * hz;
+  float spec = 0.0F;
+  if (hl2 > 1e-8F) {
+    float ndh = (nx * hx + ny * hy + nz * hz) / sqrtf(hl2);
+    if (ndh > 0.0F) {
+      spec = ndh * ndh;
+      spec *= spec;
+    }
+  }
+  float ndv = nx * vx + ny * vy + nz * vz;
+  float rim = 1.0F - (ndv < 0.0F ? -ndv : ndv);
+  if (rim < 0.0F) rim = 0.0F;
+  return spec * 26.0F + rim * rim * 18.0F;
+}
+
+inline void addGloss(Color& d, float g) {
+  d.r += g;
+  d.g += g;
+  d.b += g * 0.92F;
+  if (d.r > 255.0F) d.r = 255.0F;
+  if (d.g > 255.0F) d.g = 255.0F;
+  if (d.b > 255.0F) d.b = 255.0F;
+}
+
 void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, const float* uv, const Color& col) {
   B& b = gB[bi];
   if (!b.st || !room(b, 6)) return;
@@ -597,6 +633,28 @@ void quadUV(int bi, const V3& p0, const V3& p1, const V3& p2, const V3& p3, cons
     t.y = uv[ix[k] * 2 + 1];
     t.z = 1.0F;
     t.w = 0.0F;
+  }
+  if (bi == Paint) {
+    float ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+    float bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+    float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    float l2 = nx * nx + ny * ny + nz * nz;
+    if (l2 > 1e-12F) {
+      float il = 1.0F / sqrtf(l2);
+      nx *= il;
+      ny *= il;
+      nz *= il;
+      float cx = (p0.x + p1.x + p2.x + p3.x) * 0.25F;
+      float cy = (p0.y + p1.y + p2.y + p3.y) * 0.25F;
+      float cz = (p0.z + p1.z + p2.z + p3.z) * 0.25F;
+      if (nx * (gEye.x - cx) + ny * (gEye.y - cy) + nz * (gEye.z - cz) < 0.0F) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      float g = paintGloss(nx, ny, nz, cx, cy, cz);
+      for (int k = 0; k < 6; k++) addGloss(b.c[b.n + k], g);
+    }
   }
   b.n += 6;
 }
@@ -650,6 +708,7 @@ void quadUVN(int bi, const V3* p, const V3* n, const float* uv, const Color& col
   for (int k = 0; k < 6; k++) {
     put(b.v[b.n + k], p[ix[k]]);
     setC(b.c[b.n + k], col, l[ix[k]], n[ix[k]].y);
+    if (bi == Paint) addGloss(b.c[b.n + k], paintGloss(n[ix[k]].x, n[ix[k]].y, n[ix[k]].z, p[ix[k]].x, p[ix[k]].y, p[ix[k]].z));
     Vec4& t = b.st[b.n + k];
     t.x = uv[ix[k] * 2];
     t.y = uv[ix[k] * 2 + 1];
@@ -1167,6 +1226,9 @@ void drawAll(Tyra::StaticPipeline* stapip) {
     // setZWrite(stapip, true);
     gTris += gSpray.n / 3;
   }
+#endif
+#if RACER_WEATHER_SNOW
+  Weather::updateAndDraw(stapip);
 #endif
   stapip->core.endRender();
   tyra_prof_wait_vif1();

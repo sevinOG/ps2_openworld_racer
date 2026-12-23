@@ -11,6 +11,7 @@
 #include "bench_trace.hpp"
 #include "gfx/racer_linemodel.hpp"
 #include "gfx/racer_sky.hpp"
+#include "racer_postfx.hpp"
 #include "racer_profile.hpp"
 #include "debug/tyra_prof.hpp"
 #include "racer_cooling.hpp"
@@ -5922,6 +5923,9 @@ void RacerGame::loop() {
   engine->renderer.renderer3D.utility.flushLines();
 #else
   Lines::flush();
+#endif
+#if RACER_POSTFX
+  PostFx::draw(&engine->renderer.core, camPos, camLook);
 #endif
   TCOST(8);
   PROF_LAP(ProfFlush);

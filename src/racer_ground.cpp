@@ -8,6 +8,7 @@
 #include "gfx/racer_hf.hpp"
 #include "racer_profile.hpp"
 #include "racer_terrain.hpp"
+#include "gfx/racer_sky.hpp"
 
 namespace Racer {
 
@@ -16,8 +17,7 @@ using Tyra::Vec4;
 
 namespace {
 constexpr float kChunkSize = Terrain::kCell * Terrain::kChunkCells;  // 3.904
-// Light from the upper left-front, like the crayon art's shading.
-constexpr float kLx = 0.42F, kLy = 0.82F, kLz = 0.39F;
+// Same lighting sun as Sky::kSun* and the sky dome disc.
 // Loose snow, lavender white: the ring and untouched fine cells share it.
 constexpr float kSnowR = 226.0F, kSnowG = 220.0F, kSnowB = 236.0F;
 
@@ -25,7 +25,7 @@ float shadeOf(float dhdx, float dhdz) {
   // Normal (-dh/dx, 1, -dh/dz), normalized, dot light.
   float nx = -dhdx, nz = -dhdz;
   float inv = 1.0F / sqrtf(nx * nx + 1.0F + nz * nz);
-  float d = (nx * kLx + kLy + nz * kLz) * inv;
+  float d = (nx * Sky::kSunX + Sky::kSunY + nz * Sky::kSunZ) * inv;
   if (d < 0.0F) d = 0.0F;
   return 0.58F + 0.42F * d;
 }
@@ -124,9 +124,7 @@ inline float smooth01(float e0, float e1, float x) {
   float t = sat01((x - e0) / (e1 - e0));
   return t * t * (3.0F - 2.0F * t);
 }
-// Solid::init sun: normalize(-0.45, 0.80, 0.40). Shared so terrain and
-// machines agree on which faces are lit.
-constexpr float kSunX = -0.4494386F, kSunY = 0.7990019F, kSunZ = 0.3995010F;
+// Same lighting sun as Sky::kSun* and the sky dome disc.
 constexpr float kRockR = 118.0F, kRockG = 116.0F, kRockB = 128.0F;
 
 // Default-on terrain look (not RACER_V3_SHADE / RACER_V2_DIGTINT):
@@ -141,11 +139,11 @@ Color litColorG(float r, float g, float b, float dhdx, float dhdz, float grain, 
   nx *= inv;
   ny *= inv;
   nz *= inv;
-  float ndl = nx * kSunX + ny * kSunY + nz * kSunZ;
-  float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
+  float ndl = nx * Sky::kSunX + ny * Sky::kSunY + nz * Sky::kSunZ;
   if (snowy) {
     // Untouched snow sheds on steep faces; cut / packed snow still shows
     // some rock on banks so dug slopes do not stay a flat lavender.
+    float steep = sqrtf(dhdx * dhdx + dhdz * dhdz);
     float t = natural ? smooth01(0.62F, 1.18F, steep) : 0.62F * smooth01(0.88F, 1.42F, steep);
     if (t > 0.0F) {
       r += (kRockR - r) * t;
