@@ -1061,6 +1061,47 @@ void skySphBank(B& b, const SkyCam& c, float az, float el, float wAng, float hAn
 
 int gSkyS[2] = {0, 0}, gSkyE[2] = {0, 0};
 
+constexpr int kSkyStaticMax = 2400;
+Vec4 gSkyStaticV[kSkyStaticMax];
+Color gSkyStaticC[kSkyStaticMax];
+int gSkyStaticN = 0;
+bool gSkyStaticReady = false;
+
+void initStaticSky() {
+  if (!gRidgeInit) initRidges();
+  const float sunAz = atan2f(Sky::kSunX, Sky::kSunZ);
+  const float sunEl = asinf(Sky::kSunY > 1.0F ? 1.0F : Sky::kSunY);
+  SkyCam c{};
+  B tmp{};
+  tmp.v = gSkyStaticV;
+  tmp.c = gSkyStaticC;
+  tmp.st = nullptr;
+  tmp.n = 0;
+  tmp.cap = kSkyStaticMax;
+  gSkyK = 1.0F;
+  skyDomeBand(tmp, c, -0.28F, 0.00F, kSBelow, kSHaze, kSkyR, sunAz);
+  skyDomeBand(tmp, c, 0.00F, 0.22F, kSHaze, kSMid, kSkyR, sunAz);
+  skyDomeBand(tmp, c, 0.22F, 0.62F, kSMid, kSZenith, kSkyR, sunAz);
+  skyDomeBand(tmp, c, 0.62F, 1.15F, kSZenith, kSZenith, kSkyR, sunAz);
+  skyZenith(tmp, c, 1.15F, kSkyR, sunAz);
+  gSkyK = 0.93F;
+  {
+    SC halo = {214.0F, 222.0F, 240.0F, 128.0F};
+    SC mid = {244.0F, 232.0F, 196.0F, 128.0F};
+    SC core = {255.0F, 250.0F, 222.0F, 128.0F};
+    skySphDisc(tmp, c, sunAz, sunEl, 0.18F, mid, halo, kSkyR, 18);
+    skySphDisc(tmp, c, sunAz, sunEl, 0.075F, core, mid, kSkyR, 16);
+    skySphDisc(tmp, c, sunAz, sunEl, 0.030F, core, core, kSkyR, 16);
+  }
+  gSkyK = 0.90F;
+  skyMtnRing(tmp, c, 0, kSFarM, 0.40F, kSkyR, sunAz);
+  gSkyK = 0.86F;
+  skyMtnRing(tmp, c, 1, kSNearM, 0.08F, kSkyR, sunAz);
+  gSkyK = 1.0F;
+  gSkyStaticN = tmp.n;
+  gSkyStaticReady = true;
+}
+
 void buildSky() {
   gSkyS[0] = gSkyE[0] = gB[Body].n;
   gSkyS[1] = gSkyE[1] = gB[Shadow].n;
@@ -1084,17 +1125,22 @@ void buildSky() {
   c.u[2] = 0.0F;
   c.tanY = 0.6009F;  // tan(31 deg), fov 62
   c.tanX = c.tanY * (512.0F / 448.0F);
-  if (!gRidgeInit) initRidges();
-  const float sunAz = atan2f(Sky::kSunX, Sky::kSunZ);
-  const float sunEl = asinf(Sky::kSunY > 1.0F ? 1.0F : Sky::kSunY);
+  if (!gSkyStaticReady) initStaticSky();
   B& bb = gB[Body];
-  gSkyK = 1.0F;
-  // Dome: haze skirt under the horizon, then mid and zenith bands.
-  skyDomeBand(bb, c, -0.28F, 0.00F, kSBelow, kSHaze, kSkyR, sunAz);
-  skyDomeBand(bb, c, 0.00F, 0.22F, kSHaze, kSMid, kSkyR, sunAz);
-  skyDomeBand(bb, c, 0.22F, 0.62F, kSMid, kSZenith, kSkyR, sunAz);
-  skyDomeBand(bb, c, 0.62F, 1.15F, kSZenith, kSZenith, kSkyR, sunAz);
-  skyZenith(bb, c, 1.15F, kSkyR, sunAz);
+  if (room(bb, gSkyStaticN)) {
+    const float ex = eye.x, ey = eye.y, ez = eye.z;
+    Vec4* dv = bb.v + bb.n;
+    Color* dc = bb.c + bb.n;
+    for (int i = 0; i < gSkyStaticN; i++) {
+      const Vec4& sv = gSkyStaticV[i];
+      dv[i].x = sv.x + ex;
+      dv[i].y = sv.y + ey;
+      dv[i].z = sv.z + ez;
+      dv[i].w = 1.0F;
+      dc[i] = gSkyStaticC[i];
+    }
+    bb.n += gSkyStaticN;
+  }
   gSkyK = 0.96F;
   // Cloud banks: world azimuth, scrolling slowly so the sky is not frozen.
   {
@@ -1110,21 +1156,6 @@ void buildSky() {
       skySphBank(bb, c, az + 0.45F * cw[i], cel[i] + 0.25F * cw[i] * 0.30F, cw[i] * 0.55F, cw[i] * 0.24F, kSkyR);
     }
   }
-  gSkyK = 0.93F;
-  // Sun disc and glow on the lighting sun (same azimuth and elevation as
-  // terrain / machine shading and contact shadows).
-  {
-    SC halo = {214.0F, 222.0F, 240.0F, 128.0F};
-    SC mid = {244.0F, 232.0F, 196.0F, 128.0F};
-    SC core = {255.0F, 250.0F, 222.0F, 128.0F};
-    skySphDisc(bb, c, sunAz, sunEl, 0.18F, mid, halo, kSkyR, 18);
-    skySphDisc(bb, c, sunAz, sunEl, 0.075F, core, mid, kSkyR, 16);
-    skySphDisc(bb, c, sunAz, sunEl, 0.030F, core, core, kSkyR, 16);
-  }
-  gSkyK = 0.90F;
-  skyMtnRing(bb, c, 0, kSFarM, 0.40F, kSkyR, sunAz);
-  gSkyK = 0.86F;
-  skyMtnRing(bb, c, 1, kSNearM, 0.08F, kSkyR, sunAz);
   gSkyK = 1.0F;
   gSkyE[0] = bb.n;
   gSkyE[1] = gB[Shadow].n;

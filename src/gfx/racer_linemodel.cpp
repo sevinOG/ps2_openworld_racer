@@ -1,4 +1,5 @@
 #include "racer_linemodel.hpp"
+#include "racer_hf.hpp"
 
 #include <draw.h>
 #include <dma.h>
@@ -53,8 +54,8 @@ Pix pix[kMaxScreen];
 int nPix = 0;
 // M14: screen rectangles (GS sprites), drawn before the screen lines so a
 // panel fill sits under its text. One sprite replaces a scanline per row.
-constexpr int kMaxRect = 64;
-static_assert(kMaxRect == 64, "screen rectangle cap");
+constexpr int kMaxRect = 320;
+static_assert(kMaxRect == 320, "screen rectangle cap");
 Pix rects[kMaxRect];
 int nRect = 0;
 Tyra::M4x4 parts[kMaxParts];
@@ -351,26 +352,31 @@ unsigned gVuAt = 0;
 bool vuAddress(unsigned* addr) {
   int& state = gVuState;
   unsigned& at = gVuAt;
+  static packet2_t* up = nullptr;
   if (state == 0) {
-    unsigned hf = vuWords(&RacerHfVU1_CodeStart, &RacerHfVU1_CodeEnd);
+    // Solid::drawAll already overwrites VU1 micro-memory every frame and
+    // invalidates both Hf and Lines, so RacerLinesVU1 loads at 0 instead of
+    // trying to sit above RacerHfVU1.
     unsigned mine = vuWords(&RacerLinesVU1_CodeStart, &RacerLinesVU1_CodeEnd);
     unsigned fin = vuWords(&VU1DrawFinish_CodeStart, &VU1DrawFinish_CodeEnd);
     unsigned top = 1000 - fin;
-    at = (hf + 2u) & ~1u;
+    at = 0;
     if (mine == 0 || at + mine >= top) {
       printf("LINES vu program %u words at %u does not fit under %u, EE clip\n", mine, at, top);
       state = -1;
     } else {
-      u32 qw = packet2_utils_get_packet_size_for_program(&RacerLinesVU1_CodeStart,
-                                                         &RacerLinesVU1_CodeEnd);
-      packet2_t* up = packet2_create(static_cast<u16>(qw + 2), P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
-      if (!up) trap("vu alloc", qw, 0);
-      packet2_vif_add_micro_program(up, at, &RacerLinesVU1_CodeStart, &RacerLinesVU1_CodeEnd);
-      packet2_utils_vu_add_end_tag(up);
+      if (!up) {
+        u32 qw = packet2_utils_get_packet_size_for_program(&RacerLinesVU1_CodeStart,
+                                                           &RacerLinesVU1_CodeEnd);
+        up = packet2_create(static_cast<u16>(qw + 2), P2_TYPE_NORMAL, P2_MODE_CHAIN, true);
+        if (!up) trap("vu alloc", qw, 0);
+        packet2_vif_add_micro_program(up, at, &RacerLinesVU1_CodeStart, &RacerLinesVU1_CodeEnd);
+        packet2_utils_vu_add_end_tag(up);
+      }
       dma_channel_wait(DMA_CHANNEL_VIF1, 0);
       dma_channel_send_packet2(up, DMA_CHANNEL_VIF1, true);
       dma_channel_wait(DMA_CHANNEL_VIF1, 0);
-      packet2_free(up);
+      Hf::invalidateProgram();
       state = 1;
     }
   }

@@ -279,6 +279,8 @@ class RacerGame : public Tyra::Game {
   bool adWasRacing = false;
   bool adDone = false;
   float adStuck = 0.0F;
+  float adRecoverT = 0.0F;
+  float adRecoverDir = 1.0F;
 #endif
 #ifdef RACER_TEST_STILLS
   bool stillHideHud = false;

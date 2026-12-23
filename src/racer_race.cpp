@@ -21,7 +21,7 @@ Gate gGates[1 + kCheckpointN] = {
     {220.0F, -370.0F, 0.0F, 6.5F},         // Timber Valley east
     {480.0F, -280.0F, 0.0F, 6.5F},         // Timber Valley entry
     {600.0F, -20.0F, 0.0F, 6.5F},          // east descent
-    {360.0F, 440.0F, 0.0F, 6.5F},          // summit overlook
+    {348.0F, 448.0F, 0.0F, 6.5F},          // summit overlook (clear of beacon at 360,440)
     {160.0F, 490.0F, 0.0F, 6.5F},          // ridge traverse
     {-360.0F, 420.0F, 0.0F, 6.5F},         // north lake overlook
     {-500.0F, 250.0F, 0.0F, 6.5F},         // Mirror Lake west rim

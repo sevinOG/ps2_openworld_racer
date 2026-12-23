@@ -14,6 +14,7 @@ namespace Landmarks {
 
 // Highest of the terrain and any landmark deck / ice / ramp under (x, z).
 float rideY(float x, float z);
+float rideYOver(float x, float z, float baseH);
 
 // Push a circle of radius r out of cabin walls. No-op in the spawn yard.
 void block(float* x, float* z, float r);

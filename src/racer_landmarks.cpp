@@ -113,15 +113,15 @@ const Pole kPoles[] = {
     {-100.0F, -64.0F, 0}, {-118.0F, -20.0F, 0}, {-140.0F, 40.0F, 0},
     {-150.0F, 100.0F, 0}, {-150.0F, 150.0F, 0}, {-128.0F, 188.0F, 0},
     {-80.0F, 120.0F, 0},  {-40.0F, 50.0F, 0},   {-16.0F, 8.0F, 1},
-    // Grand Alpine Loop trail markers (4 km world).
-    {-190.0F, 190.0F, 0}, {-235.0F, 215.0F, 1}, {-300.0F, 160.0F, 0},
-    {-360.0F, 125.0F, 0}, {-435.0F, 185.0F, 0}, {-500.0F, 250.0F, 0},
-    {-435.0F, 345.0F, 0}, {-360.0F, 420.0F, 0}, {-240.0F, 470.0F, 0},
-    {-120.0F, 510.0F, 0}, {20.0F, 502.0F, 0},   {160.0F, 490.0F, 0},
-    {265.0F, 466.0F, 0},  {360.0F, 440.0F, 1},  {455.0F, 345.0F, 0},
-    {540.0F, 250.0F, 0},  {575.0F, 115.0F, 0},  {600.0F, -20.0F, 0},
-    {545.0F, -155.0F, 0}, {480.0F, -280.0F, 0}, {350.0F, -330.0F, 0},
-    {220.0F, -370.0F, 0}, {60.0F, -360.0F, 2},  {-100.0F, -355.0F, 0},
+    // Grand Alpine Loop trail markers (4 km world; kept clear of race gate centers).
+    {-190.0F, 190.0F, 0}, {-228.0F, 222.0F, 1}, {-300.0F, 160.0F, 0},
+    {-360.0F, 125.0F, 0}, {-435.0F, 185.0F, 0}, {-508.0F, 250.0F, 0},
+    {-435.0F, 345.0F, 0}, {-360.0F, 429.0F, 0}, {-240.0F, 470.0F, 0},
+    {-120.0F, 510.0F, 0}, {20.0F, 502.0F, 0},   {160.0F, 499.0F, 0},
+    {265.0F, 466.0F, 0},  {368.0F, 446.0F, 1},  {455.0F, 345.0F, 0},
+    {540.0F, 250.0F, 0},  {575.0F, 115.0F, 0},  {609.0F, -20.0F, 0},
+    {545.0F, -155.0F, 0}, {488.0F, -285.0F, 0}, {350.0F, -330.0F, 0},
+    {220.0F, -379.0F, 0}, {60.0F, -360.0F, 2},  {-100.0F, -355.0F, 0},
     {-240.0F, -295.0F, 2},{-360.0F, -230.0F, 0},{-345.0F, -125.0F, 0},
     {-330.0F, -20.0F, 0}, {-275.0F, 40.0F, 0},  {-220.0F, 95.0F, 0},
     // Spawn Connector Spur markers
@@ -430,6 +430,14 @@ struct PropSpot {
 // still collide when the camera is looking the other way. The result is
 // the nearest `cap` props (cap is at most kPropCap), not the first cells
 // in scan order, so a far prop cannot crowd out one next to the focus.
+struct PropGridCache {
+  int cx, cz;
+  int n;
+  bool valid;
+  PropSpot spots[81];
+};
+PropGridCache gPropCache = {0, 0, 0, false, {}};
+
 int gatherProps(float fx, float fz, PropSpot* out, int cap) {
   constexpr float kCell = 26.0F;
   constexpr float kMaxDist2 = 108.0F * 108.0F;
@@ -438,45 +446,57 @@ int gatherProps(float fx, float fz, PropSpot* out, int cap) {
   static_assert(kPropCap == 32, "draw and collision share the nearest 32 props");
   if (cap > kPropCap) cap = kPropCap;
   if (cap < 0) cap = 0;
-  PropSpot cand[kCandMax];
-  int candN = 0;
   int cx0 = static_cast<int>(floorf(fx / kCell));
   int cz0 = static_cast<int>(floorf(fz / kCell));
-  for (int dz = -4; dz <= 4; dz++) {
-    for (int dx = -4; dx <= 4; dx++) {
-      int gx = cx0 + dx, gz = cz0 + dz;
-      unsigned h = static_cast<unsigned>(gx) * 73856093u ^
-                   static_cast<unsigned>(gz) * 19349663u;
-      h ^= h >> 13;
-      h *= 0x5bd1e995u;
-      h ^= h >> 15;
-      // ~55% of cells hold a pine or boulder for natural alpine spacing.
-      if ((h & 15u) < 7u) continue;
-      float jx = (static_cast<float>((h >> 4) & 255u) / 255.0F - 0.5F) * 18.0F;
-      float jz = (static_cast<float>((h >> 12) & 255u) / 255.0F - 0.5F) * 18.0F;
-      float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
-      float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
-      float dcx = px - fx, dcz = pz - fz;
-      float dist2 = dcx * dcx + dcz * dcz;
-      if (dist2 > kMaxDist2) continue;
-      if (px * px + pz * pz < 95.0F * 95.0F) continue;
-      float dvx = px + 152.0F, dvz = pz - 174.0F;
-      if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
-      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
-      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
-      float gy = genY(px, pz);
-      float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
-      if (slope > 2.4F) continue;
-      if (candN >= kCandMax) continue;
-      PropSpot& c = cand[candN++];
-      c.x = px;
-      c.z = pz;
-      c.gy = gy;
-      c.scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
-      c.dist2 = dist2;
-      c.h = h;
-      c.rock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
+  if (!gPropCache.valid || gPropCache.cx != cx0 || gPropCache.cz != cz0) {
+    gPropCache.cx = cx0;
+    gPropCache.cz = cz0;
+    gPropCache.n = 0;
+    for (int dz = -4; dz <= 4; dz++) {
+      for (int dx = -4; dx <= 4; dx++) {
+        int gx = cx0 + dx, gz = cz0 + dz;
+        unsigned h = static_cast<unsigned>(gx) * 73856093u ^
+                     static_cast<unsigned>(gz) * 19349663u;
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        // ~55% of cells hold a pine or boulder for natural alpine spacing.
+        if ((h & 15u) < 7u) continue;
+        float jx = (static_cast<float>((h >> 4) & 255u) / 255.0F - 0.5F) * 18.0F;
+        float jz = (static_cast<float>((h >> 12) & 255u) / 255.0F - 0.5F) * 18.0F;
+        float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
+        float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
+        if (px * px + pz * pz < 95.0F * 95.0F) continue;
+        float dvx = px + 152.0F, dvz = pz - 174.0F;
+        if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
+        if (Terrain::trailBlend(px, pz) > 0.02F) continue;
+        if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
+        float gy = genY(px, pz);
+        float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
+        if (slope > 2.4F) continue;
+        if (gPropCache.n >= kCandMax) continue;
+        PropSpot& c = gPropCache.spots[gPropCache.n++];
+        c.x = px;
+        c.z = pz;
+        c.gy = gy;
+        c.scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
+        c.dist2 = 0.0F;
+        c.h = h;
+        c.rock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
+      }
     }
+    gPropCache.valid = true;
+  }
+  PropSpot cand[kCandMax];
+  int candN = 0;
+  for (int i = 0; i < gPropCache.n; i++) {
+    const PropSpot& s = gPropCache.spots[i];
+    float dcx = s.x - fx, dcz = s.z - fz;
+    float dist2 = dcx * dcx + dcz * dcz;
+    if (dist2 > kMaxDist2) continue;
+    cand[candN] = s;
+    cand[candN].dist2 = dist2;
+    candN++;
   }
   int n = 0;
   while (n < cap && candN > 0) {
@@ -495,17 +515,25 @@ int gatherProps(float fx, float fz, PropSpot* out, int cap) {
 
 int gDrawnProps = 0;
 
-float rideY(float x, float z) {
-  float h = terrainY(x, z);
+float rideYOver(float x, float z, float baseH) {
+  float h = baseH;
   for (int i = 0; i < kRampN; i++) {
-    float s = rampSurface(kRamps[i], x, z);
+    const Ramp& r = kRamps[i];
+    if (fabsf(x - r.x) > 18.0F || fabsf(z - r.z) > 18.0F) continue;
+    float s = rampSurface(r, x, z);
     if (s > h) h = s;
   }
   for (int i = 0; i < kBridgeN; i++) {
-    float s = bridgeSurface(kBridges[i], x, z);
+    const Bridge& b = kBridges[i];
+    if (fabsf(x - b.x) > 26.0F || fabsf(z - b.z) > 26.0F) continue;
+    float s = bridgeSurface(b, x, z);
     if (s > h) h = s;
   }
   return h;
+}
+
+float rideY(float x, float z) {
+  return rideYOver(x, z, terrainY(x, z));
 }
 
 void block(float* x, float* z, float r) {

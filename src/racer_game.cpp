@@ -809,7 +809,25 @@ Tyra::Vec4 RacerGame::rotateYaw(const Vec4& local, float yaw,
               origin.z + -local.x * s + local.z * c);
 }
 
+namespace {
+struct CachedSeg {
+  Vec4 a, b;
+  Color c;
+};
+constexpr int kDrvtCacheMax = 3072;
+CachedSeg gDrvtCache[kDrvtCacheMax];
+int gDrvtCacheN = 0;
+bool gDrvtCacheReady = false;
+bool gDrvtRecording = false;
+}  // namespace
+
 void RacerGame::line(const Vec4& a, const Vec4& b, const Color& c) {
+  if (gDrvtRecording) {
+    if (gDrvtCacheN < kDrvtCacheMax) {
+      gDrvtCache[gDrvtCacheN++] = {a, b, c};
+    }
+    return;
+  }
   PROF_LINE();
 #ifdef RACER_EE_LINES
   engine->renderer.renderer3D.utility.pushLine(a, b, c);
@@ -1133,19 +1151,46 @@ void RacerGame::updateOnFoot(float dt) {
 }
 
 namespace {
+struct SurfCellEntry {
+  int ix, iz;
+  unsigned char used;
+  unsigned char kind;
+};
+constexpr int kSurfCellN = 64;
+SurfCellEntry gSurfCell[kSurfCellN];
+
 float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*) {
-  float h = Terrain::heightAt(x, z);
+  float th = Terrain::heightAt(x, z);
+  float h = Landmarks::rideYOver(x, z, th);
   if (!(h == h) || h > 1.0e6F || h < -1.0e6F) h = 0.0F;
   if (surfOut) {
+    if (h > th + 0.05F) {
+      *surfOut = Buggy::SurfacePackedSnow;
+      return h;
+    }
     Buggy::SurfaceKind sk = Buggy::SurfaceSnow;
     if (!Terrain::editedAt(x, z)) {
-      if (Terrain::isIceAt(x, z)) {
-        sk = Buggy::SurfaceIce;
+      int ix = static_cast<int>(floorf(x));
+      int iz = static_cast<int>(floorf(z));
+      unsigned slot = (static_cast<unsigned>(ix) * 73856093u ^
+                       static_cast<unsigned>(iz) * 19349663u) &
+                      (kSurfCellN - 1);
+      SurfCellEntry& e = gSurfCell[slot];
+      if (e.used && e.ix == ix && e.iz == iz) {
+        sk = static_cast<Buggy::SurfaceKind>(e.kind);
       } else {
-        float hx = Terrain::heightAt(x + 0.45F, z) - h;
-        float hz = Terrain::heightAt(x, z + 0.45F) - h;
-        float slope = sqrtf(hx * hx + hz * hz) / 0.45F;
-        if (slope > Buggy::Tune::kRockSlope) sk = Buggy::SurfaceRock;
+        if (Terrain::isIceAt(x, z)) {
+          sk = Buggy::SurfaceIce;
+        } else {
+          float hx = Terrain::heightAt(x + 0.45F, z) - h;
+          float hz = Terrain::heightAt(x, z + 0.45F) - h;
+          float slope = sqrtf(hx * hx + hz * hz) / 0.45F;
+          if (slope > Buggy::Tune::kRockSlope) sk = Buggy::SurfaceRock;
+        }
+        e.ix = ix;
+        e.iz = iz;
+        e.kind = static_cast<unsigned char>(sk);
+        e.used = 1;
       }
     } else {
       Terrain::Column col;
@@ -2701,8 +2746,22 @@ static_assert(kCrankY == Cooling::kLayoutCrankY,
               "re-route the racer_cooling.hpp engine pipe ends");
 }  // namespace
 
-void RacerGame::drawDrivetrain(const Vec4& origin, const Vec4& right,
-                               const Vec4& up, const Vec4& fwd) {
+void RacerGame::drawDrivetrain(const Vec4& originIn, const Vec4& rightIn,
+                               const Vec4& upIn, const Vec4& fwdIn) {
+#ifndef RACER_EE_LINES
+  if (!gDrvtCacheReady && !gDrvtRecording) {
+    gDrvtCacheN = 0;
+    gDrvtRecording = true;
+    Vec4 o0(0.0F, 0.0F, 0.0F), r0(1.0F, 0.0F, 0.0F), u0(0.0F, 1.0F, 0.0F), f0(0.0F, 0.0F, 1.0F);
+    drawDrivetrain(o0, r0, u0, f0);
+    gDrvtRecording = false;
+    gDrvtCacheReady = true;
+  }
+#endif
+  const Vec4& origin = originIn;
+  const Vec4& right = rightIn;
+  const Vec4& up = upIn;
+  const Vec4& fwd = fwdIn;
   Color iron(150.0F, 120.0F, 190.0F);
   Color alloy(236.0F, 214.0F, 236.0F);
   Color cover(255.0F, 120.0F, 150.0F);
@@ -2825,6 +2884,26 @@ void RacerGame::drawDrivetrain(const Vec4& origin, const Vec4& right,
   Color ground(170.0F, 170.0F, 170.0F);
   Color battC(240.0F, 240.0F, 130.0F);
 
+#ifndef RACER_EE_LINES
+  if (!gDrvtRecording) {
+    const float rx = right.x, ry = right.y, rz = right.z;
+    const float ux = up.x,    uy = up.y,    uz = up.z;
+    const float fx = fwd.x,   fy = fwd.y,   fz = fwd.z;
+    const float ox = origin.x, oy = origin.y, oz = origin.z;
+    for (int i = 0; i < gDrvtCacheN; i++) {
+      const Vec4& a = gDrvtCache[i].a;
+      const Vec4& b = gDrvtCache[i].b;
+      Vec4 wa(ox + rx * a.x + ux * a.y + fx * a.z,
+              oy + ry * a.x + uy * a.y + fy * a.z,
+              oz + rz * a.x + uz * a.y + fz * a.z);
+      Vec4 wb(ox + rx * b.x + ux * b.y + fx * b.z,
+              oy + ry * b.x + uy * b.y + fy * b.z,
+              oz + rz * b.x + uz * b.y + fz * b.z);
+      Lines::push(wa, wb, gDrvtCache[i].c);
+    }
+  } else
+#endif
+  {
   // --- V8 engine (engine frame): block z 0.50..1.32, crank on its
   // centreline. In the car: block z -1.19..-2.01, crank at y 0.52.
   boxAny(true, -0.24F, 0.24F, -0.62F, -0.30F, 0.50F, 1.32F, iron);  // crankcase
@@ -3203,6 +3282,8 @@ void RacerGame::drawDrivetrain(const Vec4& origin, const Vec4& right,
            P(sx * kPivotLower.s, kPivotLower.v, az), frame);
     }
   }
+  }
+  if (gDrvtRecording) return;
   // --- Anti-roll bars (Systems::kSwayBars): a U-bar on each subframe in
   // two rubber bushings, its arms reaching out to vertical end links that
   // drop to tabs on the lower control arms. The centre section is split by
@@ -5341,11 +5422,72 @@ void RacerGame::autoDrive(float dt, float* lx, bool* gas, bool* brake) {
     *brake = true;
     return;
   }
-  // Aim at the start gate until the lap begins, then at the next checkpoint.
-  // The last target is the finish gate (index 0 while racing).
-  int aim = 0;
-  if (Race::racing()) aim = Race::nextIndex();
-  const Race::Gate& g = Race::gate(aim);
+  // Follow graded trail waypoints between checkpoints so autodrive stays on
+  // the road (clear of off-road pines and bridge side rails).
+  struct AdWp { float x, z; int gate; };
+  static const AdWp kRoute[] = {
+      {   8.0F,  -56.0F, 0 },   // start gate
+      {  44.0F, -210.0F, 1 },   // spur mid
+      {  70.0F, -255.0F, 1 },   // cp 1
+      { 138.0F, -328.0F, 2 },   // spur south (high ground, clear of ravine)
+      { 158.0F, -368.0F, 2 },   // Timber Valley bridge west entry
+      { 208.0F, -368.0F, 2 },   // Timber Valley bridge east exit
+      { 220.0F, -370.0F, 2 },   // cp 2
+      { 350.0F, -325.0F, 3 },   // forest still spot (clear of pole at -330)
+      { 480.0F, -280.0F, 3 },   // cp 3
+      { 558.0F, -155.0F, 4 },   // east climb mid (clear of pole at 545,-155)
+      { 600.0F,  -20.0F, 4 },   // cp 4
+      { 579.0F,  115.0F, 5 },   // east ridge
+      { 544.0F,  250.0F, 5 },   // east switchback
+      { 459.0F,  345.0F, 5 },   // summit approach
+      { 368.0F,  422.0F, 5 },   // summit still spot (clear of beacon at 360,440)
+      { 348.0F,  448.0F, 5 },   // cp 5
+      { 265.0F,  471.0F, 6 },   // ridge mid
+      { 160.0F,  490.0F, 6 },   // cp 6
+      {  20.0F,  507.0F, 7 },   // north pass east
+      {-120.0F,  515.0F, 7 },   // north pass
+      {-240.0F,  475.0F, 7 },   // north pass west
+      {-360.0F,  420.0F, 7 },   // cp 7
+      {-439.0F,  345.0F, 8 },   // west rim approach
+      {-500.0F,  250.0F, 8 },   // cp 8
+      {-360.0F,  255.0F, 9 },   // Mirror Lake ice crossing (triggers lake still)
+      {-265.0F,  230.0F, 9 },   // Mirror Lake pier west entry
+      {-235.0F,  215.0F, 9 },   // cp 9
+      {-186.0F,  193.0F, 10 },  // cabin approach
+      {-145.0F,  165.0F, 10 },  // cp 10
+      { -95.0F,   95.0F, 0 },   // return south
+      { -35.0F,   48.0F, 0 },   // yard west
+      {  -4.0F,  -16.0F, 0 },   // finish line-up (north of gate 0)
+      {   8.0F,  -56.0F, 0 },   // finish gate
+  };
+  constexpr int kRouteN = static_cast<int>(sizeof(kRoute) / sizeof(kRoute[0]));
+  static int sWp = 0;
+  if (!Race::racing()) {
+    sWp = 0;
+  } else {
+    int wantGate = Race::nextIndex();
+    // Advance past waypoints belonging to already-cleared gates or reached spots.
+    while (sWp + 1 < kRouteN) {
+      if (kRoute[sWp].gate != wantGate) {
+        // Keep advancing only if sWp is behind wantGate (finish is gate 0 at end).
+        int g0 = kRoute[sWp].gate;
+        if (wantGate == 0 && g0 != 0) { sWp++; continue; }
+        if (wantGate > 0 && g0 > 0 && g0 < wantGate) { sWp++; continue; }
+        if (wantGate > 0 && sWp == 0) { sWp++; continue; }
+      }
+      float wx = kRoute[sWp].x - carPos.x;
+      float wz = kRoute[sWp].z - carPos.z;
+      bool isGateCenter = (sWp + 1 < kRouteN && kRoute[sWp + 1].gate != kRoute[sWp].gate);
+      if (!isGateCenter && wx * wx + wz * wz < 22.0F * 22.0F) {
+        sWp++;
+        continue;
+      }
+      break;
+    }
+  }
+  const float gx = kRoute[sWp].x;
+  const float gz = kRoute[sWp].z;
+  struct { float x, z; } g = {gx, gz};
   float dx = g.x - carPos.x;
   float dz = g.z - carPos.z;
   float dist = sqrtf(dx * dx + dz * dz);
@@ -5370,21 +5512,36 @@ void RacerGame::autoDrive(float dt, float* lx, bool* gas, bool* brake) {
   *lx = steer;
 
   float turn = fabsf(err);
-  float target = 15.0F;
-  if (turn > 0.30F) target = 10.0F;
-  if (turn > 0.65F) target = 6.5F;
-  if (dist < 16.0F && turn > 0.22F) target = 7.5F;
+  float target = 24.0F;
+  if (turn > 0.28F) target = 16.0F;
+  if (turn > 0.65F) target = 9.5F;
+  if (dist < 26.0F && turn > 0.18F) target = 10.5F;
   *gas = carSpeed < target;
   *brake = carSpeed > target + 1.8F;
 
-  // Wedged on a solid: reverse through L2, still on the input path.
-  if (fabsf(carSpeed) < 0.55F) adStuck += dt;
+  // Wedged on a solid: back out with full lock, then pull away at an angle.
+  if (adRecoverT > 0.0F) {
+    adRecoverT -= dt;
+    if (adRecoverT > 0.65F) {
+      *gas = false;
+      *brake = true;
+      *lx = adRecoverDir;
+    } else {
+      *gas = true;
+      *brake = false;
+      *lx = -adRecoverDir;
+    }
+    return;
+  }
+  if (fabsf(carSpeed) < 0.75F) adStuck += dt;
   else adStuck = 0.0F;
-  if (adStuck > 1.4F) {
+  if (adStuck > 1.2F) {
+    adStuck = 0.0F;
+    adRecoverT = 2.25F;
+    adRecoverDir = -adRecoverDir;
     *gas = false;
     *brake = true;
-    *lx = -steer;
-    if (adStuck > 2.1F) adStuck = 0.0F;
+    *lx = adRecoverDir;
   }
 }
 
@@ -5403,7 +5560,7 @@ void RacerGame::autoDriveLog(float frameDt) {
   bool racing = Race::racing();
   bool lapDone = adWasRacing && !racing;
   adWasRacing = racing;
-  bool timeout = adClock >= 180.0F;
+  bool timeout = adClock >= 220.0F;
   adLogT += frameDt;
   if (!adDone && adLogT >= 2.0F && adFrames > 0) {
     adLogT -= 2.0F;
