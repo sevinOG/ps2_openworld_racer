@@ -47,6 +47,7 @@ class Dozer {
   static constexpr float kTiltMaxM = 0.35F;   // right end above the left
 
   void place(float x, float z, float yaw);
+  void warp(float x, float z, float yaw);
   void update(float dt, const DozerInput& in);
 
   Tyra::Vec4 trackPoint(float fwd, float up, float right) const;  // metres, frame

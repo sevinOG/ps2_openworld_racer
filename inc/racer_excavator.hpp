@@ -58,6 +58,7 @@ class Excavator {
   float swingBrakeAcc() const { return swingBrakeA; }
 
   void place(float x, float z, float yaw);
+  void warp(float x, float z, float yaw);
   void update(float dt, const ExcavatorInput& in);
 
   // Boom-plane helpers (metres).

@@ -44,6 +44,7 @@ class CraneTruck {
   static constexpr float kBedF = -0.4F, kBedU = 1.15F;  // the load bed between the cab and the crane
 
   void place(float x, float z, float yaw);
+  void warp(float x, float z, float yaw);
   void update(float dt, const CraneInput& in);
 
   Tyra::Vec4 trackPoint(float fwd, float up, float right) const;

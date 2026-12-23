@@ -126,6 +126,19 @@ void Excavator::place(float px, float pz, float pyaw) {
   buildPose();
 }
 
+void Excavator::warp(float px, float pz, float pyaw) {
+  x = px;
+  z = pz;
+  yaw = pyaw;
+  trackV[0] = trackV[1] = 0.0F;
+  slideV = slideLat = 0.0F;
+  swingRate = 0.0F;
+  baseY = Terrain::heightAt(x, z);
+  buildPose();
+  seatOnGround(-1.0F);
+  buildPose();
+}
+
 void Excavator::jointsRY(float a1, float a2r, float a3r, float* r1, float* y1, float* r2,
                          float* y2, float* rt, float* yt) const {
   float a2 = a1 + a2r;

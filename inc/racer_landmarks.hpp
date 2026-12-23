@@ -21,5 +21,30 @@ void block(float* x, float* z, float r);
 // and before Solid::drawAll. No heap traffic.
 void draw(const Tyra::Vec4& cam);
 
+// Register cabin boxes, trail-pole capsules, bridge side rails, the summit
+// beacon, and nearby pines and boulders with BuggyHit. Props are culled to
+// the same nearby set the draw uses. Ramps and lake ice stay drivable.
+// Call after BuggyHit::reset() and before BuggyHit::rebuild().
+void addSolids(float focusX, float focusZ);
+
+enum MarkKind : unsigned char {
+  MarkCabin = 0,
+  MarkBridge = 1,
+  MarkLake = 2,
+  MarkRamp = 3,
+  MarkPole = 4
+};
+
+struct Mark {
+  float x, z;
+  unsigned char kind;
+};
+
+// Copy landmark table positions for the HUD. Returns the count written.
+int fillMarks(Mark* out, int cap);
+
+// Grand Alpine Loop trail poles, in travel order. Returns the count written.
+int fillTrail(float* x, float* z, int cap);
+
 }  // namespace Landmarks
 }  // namespace Racer

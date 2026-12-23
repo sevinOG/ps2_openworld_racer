@@ -53,6 +53,7 @@ class SkidSteer {
   static constexpr float kCurlMax = 0.60F;
 
   void place(float x, float z, float yaw);
+  void warp(float x, float z, float yaw);
   void update(float dt, const SkidInput& in);
   // Swap attachment (arms and attachment must be down; the test and the
   // game call it when parked).

@@ -5,6 +5,7 @@
 
 #include <math.h>
 
+#include "racer_buggy_collision.hpp"
 #include "racer_solid.hpp"
 #include "racer_terrain.hpp"
 
@@ -39,12 +40,6 @@ struct Cabin {
   float x, z;
   float yaw;
   float w, d, h;  // width (right), depth (forward), wall height
-};
-
-struct Lake {
-  float x, z;
-  float radius;
-  float fill;  // ice height above the generator at the centre
 };
 
 struct Pole {
@@ -90,10 +85,15 @@ const Cabin kCabins[] = {
 };
 const int kCabinN = static_cast<int>(sizeof(kCabins) / sizeof(kCabins[0]));
 
-const Lake kLakes[] = {
-    {100.0F, -170.0F, 18.0F, 2.60F},
-};
-const int kLakeN = static_cast<int>(sizeof(kLakes) / sizeof(kLakes[0]));
+// Frozen water is the lead terrain: Mirror Lake and South Tarn. The old
+// landmark ice disc at the south pond is gone so the lakes are not doubled.
+const float kMirrorLakeX = -360.0F;
+const float kMirrorLakeZ = 260.0F;
+const float kSouthTarnX = 560.0F;
+const float kSouthTarnZ = -560.0F;
+// First 24 poles are the spawn loop. The next 28 are the Grand Alpine Loop.
+const int kSouthPoleN = 24;
+const int kAlpinePoleN = 30;
 
 // Loop: yard south -> ramps -> lake -> bridge -> village -> yard west.
 const Pole kPoles[] = {
@@ -124,7 +124,6 @@ const int kPoleN = static_cast<int>(sizeof(kPoles) / sizeof(kPoles[0]));
 constexpr float kRampCull = 240.0F;
 constexpr float kBridgeCull = 280.0F;
 constexpr float kCabinCull = 260.0F;
-constexpr float kLakeCull = 340.0F;
 constexpr float kPoleCull = 200.0F;
 constexpr float kPoleFar = 120.0F;
 
@@ -172,12 +171,6 @@ float bridgeDeckY(const Bridge& b) {
   return deck + 0.35F;
 }
 
-float lakeIceY(const Lake& L) {
-  // Flat ice at a waterline above the bowl floor. Terrain that stands
-  // above this plane stays shore; rideY keeps the higher of the two.
-  return genY(L.x, L.z) + L.fill;
-}
-
 float rampSurface(const Ramp& r, float x, float z) {
   float along, lat;
   toLocal(x, z, r.x, r.z, r.yaw, &along, &lat);
@@ -209,13 +202,6 @@ float bridgeSurface(const Bridge& b, float x, float z) {
   float ground = genY(ex, ez);
   float t = extra / b.approach;  // 0 at deck end, 1 at ground end
   return deck + (ground - deck) * t;
-}
-
-float lakeSurface(const Lake& L, float x, float z) {
-  float dx = x - L.x;
-  float dz = z - L.z;
-  if (dx * dx + dz * dz > L.radius * L.radius) return -1.0e9F;
-  return lakeIceY(L);
 }
 
 void emitQuad(const V3& a, const V3& b, const V3& c, const V3& d, const Color& col) {
@@ -348,34 +334,6 @@ void drawCabin(const Cabin& c) {
   emitQuad(bl, ridgeB, ridgeB, br, roof);
 }
 
-void drawLake(const Lake& L) {
-  Color ice(168.0F, 206.0F, 222.0F);
-  Color rim(196.0F, 220.0F, 230.0F);
-  float y = lakeIceY(L) + 0.03F;
-  const int n = 10;
-  V3 mid(L.x, y, L.z);
-  V3 prev(L.x + L.radius, y, L.z);
-  for (int i = 1; i <= n; i++) {
-    float a = (static_cast<float>(i) / static_cast<float>(n)) * 6.2831853F;
-    V3 cur(L.x + L.radius * cosf(a), y, L.z + L.radius * sinf(a));
-    Solid::tri(Solid::Body, mid, prev, cur, ice);
-    prev = cur;
-  }
-  // A slightly larger pale ring so the shore reads against snow.
-  float r0 = L.radius;
-  float r1 = L.radius + 1.6F;
-  prev = V3(L.x + r0, y - 0.01F, L.z);
-  V3 prevO(L.x + r1, y - 0.02F, L.z);
-  for (int i = 1; i <= n; i++) {
-    float a = (static_cast<float>(i) / static_cast<float>(n)) * 6.2831853F;
-    V3 cur(L.x + r0 * cosf(a), y - 0.01F, L.z + r0 * sinf(a));
-    V3 curO(L.x + r1 * cosf(a), y - 0.02F, L.z + r1 * sinf(a));
-    emitQuad(prev, cur, curO, prevO, rim);
-    prev = cur;
-    prevO = curO;
-  }
-}
-
 void drawPole(const Pole& p, bool far) {
   Color post(210.0F, 206.0F, 198.0F);
   Color band(196.0F, 48.0F, 42.0F);
@@ -393,6 +351,55 @@ void drawPole(const Pole& p, bool far) {
   emitQuad(a, b, c, d, flag);
 }
 
+struct PropSpot {
+  float x, z, gy, scale;
+  bool rock;
+};
+
+// Same placement the draw uses. Culled to the nearby disc so the 4 km
+// field never has to enter the collision hash at once.
+int gatherProps(float fx, float fz, PropSpot* out, int cap) {
+  constexpr float kCell = 26.0F;
+  constexpr float kMaxDist2 = 108.0F * 108.0F;
+  int cx0 = static_cast<int>(floorf(fx / kCell));
+  int cz0 = static_cast<int>(floorf(fz / kCell));
+  int n = 0;
+  for (int dz = -4; dz <= 4 && n < cap; dz++) {
+    for (int dx = -4; dx <= 4 && n < cap; dx++) {
+      int gx = cx0 + dx, gz = cz0 + dz;
+      unsigned h = static_cast<unsigned>(gx) * 73856093u ^
+                   static_cast<unsigned>(gz) * 19349663u;
+      h ^= h >> 13;
+      h *= 0x5bd1e995u;
+      h ^= h >> 15;
+      if ((h & 15u) < 7u) continue;
+      float jx = (static_cast<float>((h >> 4) & 255u) / 255.0F - 0.5F) * 18.0F;
+      float jz = (static_cast<float>((h >> 12) & 255u) / 255.0F - 0.5F) * 18.0F;
+      float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
+      float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
+      float dcx = px - fx, dcz = pz - fz;
+      if (dcx * dcx + dcz * dcz > kMaxDist2) continue;
+      if (px * px + pz * pz < 95.0F * 95.0F) continue;
+      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
+      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
+      float dvx = px + 152.0F, dvz = pz - 174.0F;
+      if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
+      float gy = genY(px, pz);
+      float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
+      if (slope > 2.4F) continue;
+      if (out != nullptr) {
+        out[n].x = px;
+        out[n].z = pz;
+        out[n].gy = gy;
+        out[n].scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
+        out[n].rock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
+      }
+      n++;
+    }
+  }
+  return n;
+}
+
 }  // namespace
 
 float rideY(float x, float z) {
@@ -403,10 +410,6 @@ float rideY(float x, float z) {
   }
   for (int i = 0; i < kBridgeN; i++) {
     float s = bridgeSurface(kBridges[i], x, z);
-    if (s > h) h = s;
-  }
-  for (int i = 0; i < kLakeN; i++) {
-    float s = lakeSurface(kLakes[i], x, z);
     if (s > h) h = s;
   }
   return h;
@@ -436,10 +439,89 @@ void block(float* x, float* z, float r) {
   }
 }
 
-void draw(const Vec4& cam) {
-  for (int i = 0; i < kLakeN; i++) {
-    if (nearCam(cam, kLakes[i].x, kLakes[i].z, kLakeCull)) drawLake(kLakes[i]);
+void addSolids(float focusX, float focusZ) {
+  for (int i = 0; i < kCabinN; i++) {
+    const Cabin& c = kCabins[i];
+    float gy = genY(c.x, c.z);
+    BuggyHit::addBox(c.x, gy + c.h * 0.5F, c.z, c.yaw, c.w * 0.5F, c.h * 0.5F,
+                     c.d * 0.5F, BuggyHit::TagBuilding, 0.10F);
   }
+  for (int i = 0; i < kPoleN; i++) {
+    const Pole& p = kPoles[i];
+    float gy = genY(p.x, p.z);
+    BuggyHit::addCapsule(p.x, gy + 1.55F, p.z, 0.14F, 1.55F, BuggyHit::TagWorld,
+                         0.18F);
+  }
+  for (int i = 0; i < kBridgeN; i++) {
+    const Bridge& b = kBridges[i];
+    float deck = bridgeDeckY(b);
+    float half = b.length * 0.5F;
+    float hw = b.width * 0.5F;
+    float s, c;
+    axes(b.yaw, &s, &c);
+    float lx = b.x - c * (hw - 0.12F);
+    float lz = b.z + s * (hw - 0.12F);
+    float rx = b.x + c * (hw - 0.12F);
+    float rz = b.z - s * (hw - 0.12F);
+    // Side rails only: the deck and approaches stay drivable.
+    BuggyHit::addBox(lx, deck + 0.55F, lz, b.yaw, 0.16F, 0.55F, half,
+                     BuggyHit::TagWorld, 0.12F);
+    BuggyHit::addBox(rx, deck + 0.55F, rz, b.yaw, 0.16F, 0.55F, half,
+                     BuggyHit::TagWorld, 0.12F);
+  }
+  // Summit beacon base.
+  {
+    float by = genY(360.0F, 440.0F);
+    BuggyHit::addBox(360.0F, by + 5.5F, 440.0F, 0.0F, 1.4F, 5.5F, 1.4F,
+                     BuggyHit::TagWorld, 0.10F);
+  }
+  PropSpot props[32];
+  int pn = gatherProps(focusX, focusZ, props, 32);
+  for (int i = 0; i < pn; i++) {
+    const PropSpot& p = props[i];
+    if (p.rock) {
+      float r = 1.15F * p.scale;
+      BuggyHit::addSphere(p.x, p.gy + r * 0.55F, p.z, r, BuggyHit::TagRock, 0.08F);
+    } else {
+      float halfH = 0.80F * p.scale;
+      BuggyHit::addCapsule(p.x, p.gy + halfH, p.z, 0.32F * p.scale, halfH,
+                           BuggyHit::TagTree, 0.06F);
+    }
+  }
+}
+
+int fillMarks(Mark* out, int cap) {
+  int n = 0;
+  auto put = [&](float x, float z, unsigned char kind) {
+    if (n >= cap || out == nullptr) return;
+    out[n].x = x;
+    out[n].z = z;
+    out[n].kind = kind;
+    n++;
+  };
+  for (int i = 0; i < kCabinN; i++) put(kCabins[i].x, kCabins[i].z, MarkCabin);
+  for (int i = 0; i < kBridgeN; i++) put(kBridges[i].x, kBridges[i].z, MarkBridge);
+  put(kMirrorLakeX, kMirrorLakeZ, MarkLake);
+  put(kSouthTarnX, kSouthTarnZ, MarkLake);
+  for (int i = 0; i < kRampN; i++) put(kRamps[i].x, kRamps[i].z, MarkRamp);
+  for (int i = 0; i < kPoleN; i++) put(kPoles[i].x, kPoles[i].z, MarkPole);
+  return n;
+}
+
+int fillTrail(float* x, float* z, int cap) {
+  int n = 0;
+  int start = kSouthPoleN;
+  int end = kSouthPoleN + kAlpinePoleN;
+  if (end > kPoleN) end = kPoleN;
+  for (int i = start; i < end && n < cap; i++) {
+    if (x != nullptr) x[n] = kPoles[i].x;
+    if (z != nullptr) z[n] = kPoles[i].z;
+    n++;
+  }
+  return n;
+}
+
+void draw(const Vec4& cam) {
   for (int i = 0; i < kRampN; i++) {
     if (nearCam(cam, kRamps[i].x, kRamps[i].z, kRampCull)) drawRamp(kRamps[i]);
   }
@@ -470,84 +552,45 @@ void draw(const Vec4& cam) {
     emitBox(bx, by + 10.9F, bz, 0.0F, 0.68F, 0.68F, 0.68F, glowC);
   }
 
-  // Procedural world-anchored snowy alpine pines & granite boulders.
-  // Deterministic 26 u grid around camera (+-4 cells = +-104 u), 0 static RAM.
-  constexpr float kCell = 26.0F;
-  constexpr float kMaxDist2 = 108.0F * 108.0F;
-  constexpr int kMaxProps = 32;
-  int cx0 = static_cast<int>(floorf(cam.x / kCell));
-  int cz0 = static_cast<int>(floorf(cam.z / kCell));
-  int drawn = 0;
+  // Procedural pines and boulders, same nearby set the collision hash uses.
+  PropSpot props[32];
+  int pn = gatherProps(cam.x, cam.z, props, 32);
   Color trunkC(98.0F, 66.0F, 44.0F);
   Color pineDark(42.0F, 84.0F, 58.0F);
   Color pineSnow(206.0F, 216.0F, 228.0F);
   Color rockC(122.0F, 124.0F, 136.0F);
-
-  for (int dz = -4; dz <= 4 && drawn < kMaxProps; dz++) {
-    for (int dx = -4; dx <= 4 && drawn < kMaxProps; dx++) {
-      int gx = cx0 + dx, gz = cz0 + dz;
-      unsigned h = static_cast<unsigned>(gx) * 73856093u ^ static_cast<unsigned>(gz) * 19349663u;
-      h ^= h >> 13;
-      h *= 0x5bd1e995u;
-      h ^= h >> 15;
-      // ~55% of cells hold a pine or boulder for natural alpine spacing.
-      if ((h & 15u) < 7u) continue;
-      float jx = (static_cast<float>((h >> 4) & 255u) / 255.0F - 0.5F) * 18.0F;
-      float jz = (static_cast<float>((h >> 12) & 255u) / 255.0F - 0.5F) * 18.0F;
-      float px = (static_cast<float>(gx) + 0.5F) * kCell + jx;
-      float pz = (static_cast<float>(gz) + 0.5F) * kCell + jz;
-      float dcx = px - cam.x, dcz = pz - cam.z;
-      if (dcx * dcx + dcz * dcz > kMaxDist2) continue;
-      // Keep spawn yard, trail, and frozen lakes completely clear.
-      if (px * px + pz * pz < 95.0F * 95.0F) continue;
-      if (Terrain::trailBlend(px, pz) > 0.02F) continue;
-      if (Terrain::lakeBlend(px, pz) > 0.02F) continue;
-      // Keep small south pond and cabin village clear.
-      float dlx = px - 100.0F, dlz = pz + 170.0F;
-      if (dlx * dlx + dlz * dlz < 24.0F * 24.0F) continue;
-      float dvx = px + 152.0F, dvz = pz - 174.0F;
-      if (dvx * dvx + dvz * dvz < 24.0F * 24.0F) continue;
-
-      float gy = genY(px, pz);
-      // Skip sheer cliffs.
-      float slope = fabsf(genY(px + 2.0F, pz) - gy) + fabsf(genY(px, pz + 2.0F) - gy);
-      if (slope > 2.4F) continue;
-
-      float scale = 0.80F + (static_cast<float>((h >> 20) & 63u) / 63.0F) * 0.65F;
-      bool isRock = ((h >> 26) & 3u) == 0u || gy > 46.0F;
-      if (isRock) {
-        // Faceted granite alpine boulder (1 box = 12 tris).
-        float rw = 1.2F * scale, rh = 0.85F * scale;
-        emitBox(px, gy + rh * 0.45F, pz, static_cast<float>(h & 31u) * 0.2F, rw, rh, rw * 0.85F, rockC);
-      } else {
-        // Snowy alpine pine tree: brown trunk + 2 stacked 4-sided conifer pyramid tiers (12 tris total).
-        float tw = 0.28F * scale;
-        float th = 1.6F * scale;
-        V3 t0(px - tw, gy, pz - tw), t1(px + tw, gy, pz - tw);
-        V3 t2(px + tw, gy, pz + tw), t3(px - tw, gy, pz + tw);
-        V3 u0(px - tw * 0.7F, gy + th, pz - tw * 0.7F), u1(px + tw * 0.7F, gy + th, pz - tw * 0.7F);
-        V3 u2(px + tw * 0.7F, gy + th, pz + tw * 0.7F), u3(px - tw * 0.7F, gy + th, pz + tw * 0.7F);
-        emitQuad(t0, t1, u1, u0, trunkC);
-        emitQuad(t2, t3, u3, u2, trunkC);
-        // Lower dark-pine bough pyramid
-        float r1 = 2.1F * scale, y1 = gy + th * 0.85F, tip1 = gy + th + 3.6F * scale;
-        V3 a0(px - r1, y1, pz), a1(px, y1, pz - r1), a2(px + r1, y1, pz), a3(px, y1, pz + r1);
-        V3 apex1(px, tip1, pz);
-        Solid::tri(Solid::Body, a0, a1, apex1, pineDark);
-        Solid::tri(Solid::Body, a1, a2, apex1, pineDark);
-        Solid::tri(Solid::Body, a2, a3, apex1, pineDark);
-        Solid::tri(Solid::Body, a3, a0, apex1, pineDark);
-        // Upper snow-dusted crown pyramid
-        float r2 = 1.45F * scale, y2 = gy + th + 2.1F * scale, tip2 = gy + th + 5.8F * scale;
-        V3 b0(px - r2, y2, pz - r2 * 0.7F), b1(px + r2, y2, pz - r2 * 0.7F);
-        V3 b2(px + r2, y2, pz + r2 * 0.7F), b3(px - r2, y2, pz + r2 * 0.7F);
-        V3 apex2(px, tip2, pz);
-        Solid::tri(Solid::Body, b0, b1, apex2, pineSnow);
-        Solid::tri(Solid::Body, b1, b2, apex2, pineSnow);
-        Solid::tri(Solid::Body, b2, b3, apex2, pineSnow);
-        Solid::tri(Solid::Body, b3, b0, apex2, pineSnow);
-      }
-      drawn++;
+  for (int i = 0; i < pn; i++) {
+    const PropSpot& p = props[i];
+    float px = p.x, pz = p.z, gy = p.gy, scale = p.scale;
+    if (p.rock) {
+      float rw = 1.2F * scale, rh = 0.85F * scale;
+      unsigned yawBits = static_cast<unsigned>((px + 4000.0F) * 3.0F) & 31u;
+      emitBox(px, gy + rh * 0.45F, pz, static_cast<float>(yawBits) * 0.2F, rw, rh,
+              rw * 0.85F, rockC);
+    } else {
+      float tw = 0.28F * scale;
+      float th = 1.6F * scale;
+      V3 t0(px - tw, gy, pz - tw), t1(px + tw, gy, pz - tw);
+      V3 t2(px + tw, gy, pz + tw), t3(px - tw, gy, pz + tw);
+      V3 u0(px - tw * 0.7F, gy + th, pz - tw * 0.7F), u1(px + tw * 0.7F, gy + th, pz - tw * 0.7F);
+      V3 u2(px + tw * 0.7F, gy + th, pz + tw * 0.7F), u3(px - tw * 0.7F, gy + th, pz + tw * 0.7F);
+      emitQuad(t0, t1, u1, u0, trunkC);
+      emitQuad(t2, t3, u3, u2, trunkC);
+      float r1 = 2.1F * scale, y1 = gy + th * 0.85F, tip1 = gy + th + 3.6F * scale;
+      V3 a0(px - r1, y1, pz), a1(px, y1, pz - r1), a2(px + r1, y1, pz), a3(px, y1, pz + r1);
+      V3 apex1(px, tip1, pz);
+      Solid::tri(Solid::Body, a0, a1, apex1, pineDark);
+      Solid::tri(Solid::Body, a1, a2, apex1, pineDark);
+      Solid::tri(Solid::Body, a2, a3, apex1, pineDark);
+      Solid::tri(Solid::Body, a3, a0, apex1, pineDark);
+      float r2 = 1.45F * scale, y2 = gy + th + 2.1F * scale, tip2 = gy + th + 5.8F * scale;
+      V3 b0(px - r2, y2, pz - r2 * 0.7F), b1(px + r2, y2, pz - r2 * 0.7F);
+      V3 b2(px + r2, y2, pz + r2 * 0.7F), b3(px - r2, y2, pz + r2 * 0.7F);
+      V3 apex2(px, tip2, pz);
+      Solid::tri(Solid::Body, b0, b1, apex2, pineSnow);
+      Solid::tri(Solid::Body, b1, b2, apex2, pineSnow);
+      Solid::tri(Solid::Body, b2, b3, apex2, pineSnow);
+      Solid::tri(Solid::Body, b3, b0, apex2, pineSnow);
     }
   }
 }
