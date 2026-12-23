@@ -35,7 +35,7 @@ using Tyra::Vec4;
 
 namespace {
 
-constexpr int kCap[kBatches] = {30000, 3000, 3600, 2400};  // M17: whole fleet + robot in view
+constexpr int kCap[kBatches] = {36000, 3000, 3600, 2400};  // +6k for 4 km landmarks/pines  // M17: whole fleet + robot in view
 int gDropped = 0;  // vertices refused for lack of room (printed by drawAll)
 
 struct B {

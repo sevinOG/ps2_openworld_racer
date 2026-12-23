@@ -107,6 +107,84 @@ void RacerGame::testViews(float dt) {
   viewsClock += dt;
   const float t = viewsClock;
   viewsCam = false;
+#ifdef RACER_VIEWS_BIGMAP
+  // Test-only visual tour of the 4 km x 4 km expanded map + FPS + far-area dig check.
+  {
+    if (t < 2.0F) return;
+    static bool digDone = false;
+    static int fpsFrames = 0;
+    static float fpsTime = 0.0F;
+    fpsFrames++;
+    fpsTime += dt;
+    if (fpsTime >= 2.0F) {
+      printf("BIGMAP FPS t=%.1f fps=%.2f solidTris=%d\n", t, static_cast<float>(fpsFrames) / fpsTime, Solid::lastTris());
+      fpsFrames = 0;
+      fpsTime = 0.0F;
+    }
+
+    float px = 26.0F, pz = -26.0F, yaw = -0.35F, pitch = -0.14F, eye = 5.5F;
+    float fx = 14.0F, fz = -8.0F;
+    int pose = 1;
+    if (t < 7.0F) {
+      // Pose 1: Spawn Yard + Minimap + Machines
+      pose = 1; px = 26.0F; pz = -26.0F; fx = 14.0F; fz = -8.0F; yaw = -0.35F; pitch = -0.14F; eye = 5.5F;
+    } else if (t < 12.0F) {
+      // Pose 2: Mirror Lake (Frozen Glacier Lake + Pier + Warming Lodge + Pines)
+      pose = 2; px = -205.0F; pz = 198.0F; fx = -275.0F; fz = 235.0F; yaw = -1.12F; pitch = -0.16F; eye = 10.0F;
+    } else if (t < 17.0F) {
+      // Pose 3: Summit Overlook + Beacon Tower + Alpine Chalet + Northwind Ridge
+      pose = 3; px = 334.0F; pz = 420.0F; fx = 360.0F; fz = 440.0F; yaw = 0.78F; pitch = -0.05F; eye = 7.0F;
+    } else if (t < 22.0F) {
+      // Pose 4: Timber Valley + Wooden Bridge + Graded Buggy Trail + Pines
+      pose = 4; px = 136.0F; pz = -366.0F; fx = 180.0F; fz = -368.0F; yaw = 1.54F; pitch = -0.12F; eye = 6.5F;
+    } else if (t < 27.0F) {
+      // Pose 5: High-Altitude Overview over Mirror Lake, Pier, Trail & Pines
+      pose = 5; px = -238.0F; pz = 138.0F; fx = -285.0F; fz = 210.0F; yaw = -0.58F; pitch = -0.58F; eye = 52.0F;
+    } else {
+      // Pose 6: Far-map Dig Verification (~365 u outside spawn, in Timber Valley)
+      pose = 6; px = -112.0F; pz = -345.0F; fx = -100.0F; fz = -355.0F; yaw = 2.25F; pitch = -0.34F; eye = 5.8F;
+      if (!digDone) {
+        digDone = true;
+        Terrain::setSimCenter(fx, fz);
+        int cx0 = Terrain::cellOf(fx) - 18, cx1 = Terrain::cellOf(fx) + 18;
+        int cz0 = Terrain::cellOf(fz) - 8, cz1 = Terrain::cellOf(fz) + 8;
+        long long snowCut = 0, soilCut = 0;
+        for (int iz = cz0; iz <= cz1; iz++) {
+          for (int ix = cx0; ix <= cx1; ix++) {
+            float cutY = Terrain::generator(Terrain::cellCentre(ix), Terrain::cellCentre(iz)) - 0.85F * kVU;
+            int g1 = Terrain::carveAbove(ix, iz, cutY, Terrain::MatSnow, 1000000);
+            int g2 = Terrain::carveAbove(ix, iz, cutY, Terrain::MatSoil, 1000000);
+            snowCut += g1;
+            soilCut += g2;
+            if (g1 > 0) Terrain::deposit(ix, cz1 + 4 + (iz & 3), Terrain::MatSnow, g1);
+            if (g2 > 0) Terrain::deposit(ix, cz0 - 4 - (iz & 3), Terrain::MatSoil, g2);
+          }
+        }
+        Terrain::relax(cx0 - 6, cz0 - 10, cx1 + 6, cz1 + 10, 4);
+        printf("BIGMAP DIG TEST at (%.1f, %.1f): snowCut=%lld g soilCut=%lld g anyEdits=%d\n",
+               fx, fz, snowCut, soilCut, Terrain::anyEdits() ? 1 : 0);
+      }
+    }
+    if (pose != viewsRing) {
+      viewsRing = pose;
+      printf("BIGMAP POSE %d t=%.2f cam=(%.1f,%.1f) focus=(%.1f,%.1f) solidTris=%d\n",
+             pose, t, px, pz, fx, fz, Solid::lastTris());
+    }
+    playerPos.x = fx;
+    playerPos.z = fz;
+    playerPos.y = Terrain::heightAt(fx, fz);
+    playerYaw = yaw;
+    float gy = Terrain::heightAt(px, pz);
+    float cp = cosf(pitch);
+    viewsCamPos = Vec4(px, gy + eye, pz);
+    viewsCamLook = Vec4(viewsCamPos.x + sinf(yaw) * cp * 24.0F, viewsCamPos.y + sinf(pitch) * 24.0F,
+                        viewsCamPos.z + cosf(yaw) * cp * 24.0F);
+    viewsCam = true;
+    camPos = viewsCamPos;
+    camLook = viewsCamLook;
+    return;
+  }
+#endif
 #ifdef RACER_VIEWS_POSES
   // V3 sky check: fixed world-space camera poses, identical on every build.
   // boot = default camera (t < 2). Then chase, first person, a camera turn

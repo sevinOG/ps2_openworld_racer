@@ -560,7 +560,7 @@ float generator(float x, float z) {
   w += 2.1F * sinf(x * 0.041F + 0.7F) * cosf(z * 0.037F);
 
   // Northwind Ridge & major alpine peaks (compact-support bumps, fast).
-  w += ridgeBump(x, z,  420.0F,  540.0F, 1.0F / (320.0F * 320.0F), 78.0F);  // Northwind Summit
+  w += ridgeBump(x, z,  490.0F,  630.0F, 1.0F / (340.0F * 340.0F), 78.0F);  // Northwind Summit
   w += ridgeBump(x, z,  -90.0F,  690.0F, 1.0F / (290.0F * 290.0F), 68.0F);  // Glacier Spire
   w += ridgeBump(x, z,  790.0F,  160.0F, 1.0F / (310.0F * 310.0F), 58.0F);  // East Crown
   w += ridgeBump(x, z, -760.0F,  420.0F, 1.0F / (340.0F * 340.0F), 64.0F);  // West Crag
@@ -602,13 +602,17 @@ float generator(float x, float z) {
     h = h * (1.0F - lb) + (-6.0F) * lb;
   }
 
-  // Grade the Grand Alpine Loop Trail + Spawn Connector Spur into the terrain.
+  // Grade the Grand Alpine Loop Trail + Spawn Connector Spur smoothly into the terrain.
+  // Clamp cut/fill delta to +-10 u with a 28 u shoulder so ridges never form sheer cliff walls.
   float td2, trailY;
   sampleTrail(x, z, &td2, &trailY);
-  if (td2 < 21.0F * 21.0F) {
+  if (td2 < 28.0F * 28.0F) {
     float td = sqrtf(td2);
-    float tb = 1.0F - smoothstep(5.5F, 21.0F, td);
-    h = h * (1.0F - tb) + trailY * tb;
+    float tb = 1.0F - smoothstep(6.0F, 28.0F, td);
+    float delta = trailY - h;
+    if (delta > 10.0F) delta = 10.0F;
+    else if (delta < -10.0F) delta = -10.0F;
+    h += delta * tb;
   }
 
   return h;
