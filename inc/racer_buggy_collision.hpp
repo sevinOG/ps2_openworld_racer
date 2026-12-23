@@ -61,6 +61,8 @@ int resolve(Body* body, float dt);
 
 int lastContacts();
 const Contact* lastContact(int i);
+// Colliders registered since the last reset(). For the autodrive log.
+int count();
 
 }  // namespace BuggyHit
 }  // namespace Racer

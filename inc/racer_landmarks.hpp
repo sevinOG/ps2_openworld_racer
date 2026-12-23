@@ -20,6 +20,8 @@ void block(float* x, float* z, float r);
 // Emit culled meshes into the Solid Body batch. Call after Solid::begin
 // and before Solid::drawAll. No heap traffic.
 void draw(const Tyra::Vec4& cam);
+// Pines and boulders emitted by the last draw(). For the autodrive log.
+int lastDrawnProps();
 
 // Register cabin boxes, trail-pole capsules, bridge side rails, the summit
 // beacon, and nearby pines and boulders with BuggyHit. Props are culled to

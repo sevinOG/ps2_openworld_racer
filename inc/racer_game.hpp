@@ -258,6 +258,28 @@ class RacerGame : public Tyra::Game {
   void drawMinimap();
   void drawFullMap();
   void drawRaceHud();
+#ifdef RACER_TEST_AUTODRIVE
+  void autoDrive(float dt, float* lx, bool* gas, bool* brake);
+  void autoDriveLog(float frameDt);
+  float adClock = 0.0F;
+  float adLogT = 0.0F;
+  float adMinDt = 1.0F;
+  float adMaxDt = 0.0F;
+  float adSumDt = 0.0F;
+  int adFrames = 0;
+  float adAllMin = 1.0F;
+  float adAllMax = 0.0F;
+  float adAllSum = 0.0F;
+  int adAllFrames = 0;
+  bool adWasRacing = false;
+  bool adDone = false;
+  float adStuck = 0.0F;
+#endif
+#ifdef RACER_TEST_STILLS
+  bool stillHideHud = false;
+  unsigned stillDone = 0;
+  void noteStills();
+#endif
   void addRaceBlips(Hud::Blip* blips, int* n, int cap);
   void fastTravel(int dest);
   void mapActor(float* x, float* z, float* heading) const;
