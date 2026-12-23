@@ -22,6 +22,7 @@
 #include "racer_crane.hpp"
 #include "racer_dozer.hpp"
 #include "racer_excavator.hpp"
+#include "racer_buggy_hud.hpp"
 #include "racer_game.hpp"
 #include "racer_grader.hpp"
 #include "racer_loader.hpp"
@@ -735,7 +736,7 @@ void update(const RacerGame& g, float dt) {
   float rpmT = 0.0F;
   if (seated) {
     rpmT = 0.18F + 0.62F * throttle + 0.15F * gHyd + 0.2F * load;
-    if (seat == 1) rpmT = 0.12F + 0.85F * throttle;
+    if (seat == 1) rpmT = BuggyHud::get().rpm;
     if (stalled) rpmT *= 0.6F;
     rpmT = clampf(rpmT, 0.0F, 1.15F);
   }
