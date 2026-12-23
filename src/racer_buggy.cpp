@@ -28,7 +28,12 @@ constexpr SurfProps kSurfProps[6] = {
     {kGripIce, kDragIce},        // SurfaceIce
 };
 
+inline bool finitef(float v) {
+  return v == v && v < 1.0e20F && v > -1.0e20F;
+}
+
 inline float clampf(float v, float lo, float hi) {
+  if (!finitef(v)) return 0.0F;
   if (v < lo) return lo;
   if (v > hi) return hi;
   return v;
@@ -37,9 +42,25 @@ inline float clampf(float v, float lo, float hi) {
 inline float wrapPi(float a) {
   constexpr float kPi = 3.14159265F;
   constexpr float kTwoPi = 6.2831853F;
+  if (!finitef(a)) return 0.0F;
   while (a > kPi) a -= kTwoPi;
   while (a < -kPi) a += kTwoPi;
   return a;
+}
+
+float gSafeX = 0.0F;
+float gSafeY = 0.42F;
+float gSafeZ = 0.0F;
+float gSafeYaw = 0.0F;
+
+void rememberSafe(const State* s) {
+  if (!s) return;
+  if (finitef(s->x) && finitef(s->y) && finitef(s->z) && finitef(s->yaw)) {
+    gSafeX = s->x;
+    gSafeY = s->y;
+    gSafeZ = s->z;
+    gSafeYaw = s->yaw;
+  }
 }
 
 inline float dot3(const float a[3], const float b[3]) {
@@ -92,9 +113,12 @@ inline float engineTorqueCurve(float rpm) {
 inline float sampleTerrain(float x, float z, TerrainFn terrain, void* ctx,
                            float normalOut[3], SurfaceKind* surfOut) {
   float h = terrain(x, z, surfOut, ctx);
+  if (!finitef(h)) h = 0.0F;
   constexpr float kEps = 0.35F;
   float hx = terrain(x + kEps, z, nullptr, ctx);
   float hz = terrain(x, z + kEps, nullptr, ctx);
+  if (!finitef(hx)) hx = h;
+  if (!finitef(hz)) hz = h;
   // Tangent X = (kEps, hx - h, 0), Tangent Z = (0, hz - h, kEps)
   // Upward normal = (-(hx-h), kEps, -(hz-h))
   normalOut[0] = -(hx - h);
@@ -254,6 +278,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
 
     // Distance along world Y from mount to ground, projected onto up.y
     float uy = up[1] > 0.35F ? up[1] : 0.35F;
+    if (uy < 1.0e-4F) uy = 1.0e-4F;
     float distAlongUp = (my - gY) / uy;
     float comp = maxRay - distAlongUp;
 
@@ -274,7 +299,8 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
       w.compression = clampedComp;
 
       // Suspension velocity along chassis up
-      float compVel = (w.compression - w.prevComp) / dt;
+      float invDt = (dt > 1.0e-6F) ? (1.0F / dt) : 0.0F;
+      float compVel = (w.compression - w.prevComp) * invDt;
       // Add direct rigid-body mount vertical velocity for crisp damping
       float rx = wx;
       float rz = wz - kCogZ;
@@ -414,6 +440,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
     if (surfIdx < 0 || surfIdx > 5) surfIdx = 0;
     const SurfProps& sp = kSurfProps[surfIdx];
     float fzNom = kGravity * 0.25F;
+    if (fzNom < 1.0e-4F) fzNom = 1.0e-4F;
     float fzEff = Fz / (1.0F + kLoadSens * (Fz / fzNom));
     float mu = cfg.tireGrip * sp.grip;
     float maxGrip = mu * fzEff;
@@ -662,6 +689,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
 
   // Hard terrain floor guard for chassis center (prevents ever falling through)
   float midG = terrain(s->x, s->z, nullptr, terrainCtx);
+  if (!finitef(midG)) midG = 0.0F;
   float minCenterY = midG + 0.22F;
   if (s->y < minCenterY) {
     s->y = minCenterY;
@@ -691,6 +719,7 @@ void subStep(State* s, float dt, const Input& in, const CornerConfig corners[4],
       (in.rightNow && (inverted || fabsf(s->roll) > 0.95F))) {
     // Pop upright cleanly above local terrain
     float g = terrain(s->x, s->z, nullptr, terrainCtx);
+    if (!finitef(g)) g = 0.0F;
     s->y = g + corners[0].tireRadius + 0.35F;
     s->pitch = 0.0F;
     s->roll = 0.0F;
@@ -717,6 +746,10 @@ void reset(State* s, float x, float y, float z, float yaw) {
   using Tune::kDesignSag;
   using Tune::kGravity;
   using Tune::kIdleRpm;
+  if (!finitef(x)) x = gSafeX;
+  if (!finitef(y)) y = gSafeY;
+  if (!finitef(z)) z = gSafeZ;
+  if (!finitef(yaw)) yaw = gSafeYaw;
   s->x = x;
   s->y = y;
   s->z = z;
@@ -756,6 +789,131 @@ void reset(State* s, float x, float y, float z, float yaw) {
     w.surface = SurfaceSnow;
     w.grounded = true;
   }
+  rememberSafe(s);
+}
+
+bool finiteState(const State& s) {
+  if (!finitef(s.x) || !finitef(s.y) || !finitef(s.z)) return false;
+  if (!finitef(s.vx) || !finitef(s.vy) || !finitef(s.vz)) return false;
+  if (!finitef(s.yaw) || !finitef(s.pitch) || !finitef(s.roll)) return false;
+  if (!finitef(s.yawRate) || !finitef(s.pitchVel) || !finitef(s.rollVel)) return false;
+  if (!finitef(s.steerAngle) || !finitef(s.engineRpm) || !finitef(s.subAcc)) return false;
+  if (!finitef(s.forwardSpeed) || !finitef(s.lateralSpeed)) return false;
+  for (int i = 0; i < 4; i++) {
+    const WheelState& w = s.wheels[i];
+    if (!finitef(w.compression) || !finitef(w.prevComp) || !finitef(w.normalLoad)) return false;
+    if (!finitef(w.omega) || !finitef(w.spin) || !finitef(w.slipRatio) || !finitef(w.slipAngle))
+      return false;
+    if (!finitef(w.contactX) || !finitef(w.contactY) || !finitef(w.contactZ)) return false;
+  }
+  return true;
+}
+
+void halt(State* s) {
+  if (!s) return;
+  s->vx = 0.0F;
+  s->vy = 0.0F;
+  s->vz = 0.0F;
+  s->yawRate = 0.0F;
+  s->pitchVel = 0.0F;
+  s->rollVel = 0.0F;
+  s->forwardSpeed = 0.0F;
+  s->lateralSpeed = 0.0F;
+  s->airTime = 0.0F;
+  s->subAcc = 0.0F;
+  for (int i = 0; i < 4; i++) {
+    s->wheels[i].omega = 0.0F;
+    s->wheels[i].slipRatio = 0.0F;
+    s->wheels[i].slipAngle = 0.0F;
+    s->wheels[i].prevComp = s->wheels[i].compression;
+  }
+}
+
+void settleWheels(State* s, const CornerConfig corners[4], TerrainFn terrain,
+                  void* terrainCtx) {
+  if (!s || !terrain) return;
+  using Tune::kRestDroop;
+  float fwd[3], right[3], up[3];
+  basis(s->yaw, s->pitch, s->roll, fwd, right, up);
+  int grounded = 0;
+  bool wheelsCanTouch = (up[1] > 0.15F);
+  for (int i = 0; i < 4; i++) {
+    WheelState& w = s->wheels[i];
+    float radius = 0.40F;
+    float travel = 0.28F;
+    if (corners) {
+      if (corners[i].tireRadius > 0.05F) radius = corners[i].tireRadius;
+      if (corners[i].travel > 0.05F) travel = corners[i].travel;
+    }
+    float wx = kWheelX[i];
+    float wz = kWheelZ[i];
+    float mx = s->x + right[0] * wx + fwd[0] * wz;
+    float my = s->y + right[1] * wx + fwd[1] * wz;
+    float mz = s->z + right[2] * wx + fwd[2] * wz;
+    float maxRay = kRestDroop + radius;
+    float tipX = mx - up[0] * maxRay;
+    float tipZ = mz - up[2] * maxRay;
+    float nrm[3];
+    SurfaceKind surf = SurfaceSnow;
+    float gY = sampleTerrain(tipX, tipZ, terrain, terrainCtx, nrm, &surf);
+    w.surface = surf;
+    float uy = up[1] > 0.35F ? up[1] : 0.35F;
+    float distAlongUp = (my - gY) / uy;
+    float comp = maxRay - distAlongUp;
+    w.prevComp = w.compression;
+    if (wheelsCanTouch && comp > 0.0F) {
+      w.grounded = true;
+      grounded++;
+      if (comp > travel) comp = travel;
+      w.compression = comp;
+      float hubOff = -(kRestDroop - w.compression);
+      w.contactX = mx + up[0] * (hubOff - radius);
+      w.contactY = gY;
+      w.contactZ = mz + up[2] * (hubOff - radius);
+    } else {
+      w.grounded = false;
+      w.compression = 0.0F;
+      w.normalLoad = 0.0F;
+      w.slipRatio = 0.0F;
+      w.slipAngle = 0.0F;
+      w.contactX = tipX;
+      w.contactY = my - up[1] * maxRay;
+      w.contactZ = tipZ;
+    }
+    w.prevComp = w.compression;
+  }
+  s->groundedCount = grounded;
+}
+
+void reseat(State* s, float x, float z, float yaw, const CornerConfig corners[4],
+            TerrainFn terrain, void* terrainCtx) {
+  if (!s) return;
+  if (!finitef(x)) x = gSafeX;
+  if (!finitef(z)) z = gSafeZ;
+  if (!finitef(yaw)) yaw = gSafeYaw;
+  float radius = 0.40F;
+  if (corners && corners[0].tireRadius > 0.05F) radius = corners[0].tireRadius;
+  float g = 0.0F;
+  if (terrain) {
+    g = terrain(x, z, nullptr, terrainCtx);
+    if (!finitef(g)) g = 0.0F;
+  }
+  reset(s, x, g + radius, z, yaw);
+  settleWheels(s, corners, terrain, terrainCtx);
+  rememberSafe(s);
+}
+
+void sanitize(State* s, const CornerConfig corners[4], TerrainFn terrain,
+              void* terrainCtx) {
+  if (!s) return;
+  if (finiteState(*s)) {
+    rememberSafe(s);
+    return;
+  }
+  float x = finitef(s->x) ? s->x : gSafeX;
+  float z = finitef(s->z) ? s->z : gSafeZ;
+  float yaw = finitef(s->yaw) ? s->yaw : gSafeYaw;
+  reseat(s, x, z, yaw, corners, terrain, terrainCtx);
 }
 
 void basis(float yaw, float pitch, float roll,
@@ -792,10 +950,13 @@ void basis(float yaw, float pitch, float roll,
 
 void step(State* s, float dt, const Input& in, const CornerConfig corners[4],
           const WorldParams& world, TerrainFn terrain, void* terrainCtx) {
-  if (!s || !terrain || dt <= 0.0F) return;
-  if (dt > 0.08F) dt = 0.08F;
+  if (!s || !terrain || !corners) return;
+  if (!finitef(dt) || dt <= 0.0F) return;
+  if (dt > Tune::kMaxFrameDt) dt = Tune::kMaxFrameDt;
+  if (!finiteState(*s)) sanitize(s, corners, terrain, terrainCtx);
 
   s->justRighted = false;
+  if (!finitef(s->subAcc) || s->subAcc < 0.0F) s->subAcc = 0.0F;
   s->subAcc += dt;
 
   int n = 0;
@@ -803,10 +964,16 @@ void step(State* s, float dt, const Input& in, const CornerConfig corners[4],
     subStep(s, Tune::kSubDt, in, corners, world, terrain, terrainCtx);
     s->subAcc -= Tune::kSubDt;
     n++;
+    if (!finiteState(*s)) {
+      sanitize(s, corners, terrain, terrainCtx);
+      break;
+    }
   }
   if (n == Tune::kMaxSubSteps && s->subAcc > Tune::kSubDt) {
     s->subAcc = 0.0F;
   }
+  if (!finiteState(*s)) sanitize(s, corners, terrain, terrainCtx);
+  else rememberSafe(s);
 }
 
 void stepParked(State* s, float dt, const CornerConfig corners[4],

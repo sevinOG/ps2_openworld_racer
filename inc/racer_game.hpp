@@ -240,6 +240,7 @@ class RacerGame : public Tyra::Game {
   Buggy::State buggy{};
   void buildBuggyCorners(Buggy::CornerConfig out[4]) const;
   void syncCarFromBuggy();
+  void quietBuggyTravel();
   void initCubes();
   void updateCubes(float dt);
   void pushCubesFromCircle(float cx, float cz, float radius, float vx,

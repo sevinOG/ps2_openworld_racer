@@ -103,6 +103,24 @@ struct WorldParams {
 // Initialize / reset state at a world pose (settled on terrain).
 void reset(State* s, float x, float y, float z, float yaw);
 
+// True when chassis pose, velocity, and orientation are all finite.
+bool finiteState(const State& s);
+
+// Zero linear / angular / wheel rates. Pose is unchanged.
+void halt(State* s);
+
+// Place the chassis on terrain at (x, z), zero rates, and reseat the wheels.
+void reseat(State* s, float x, float z, float yaw, const CornerConfig corners[4],
+            TerrainFn terrain, void* terrainCtx);
+
+// Sample current terrain under each wheel and rewrite contact / compression.
+void settleWheels(State* s, const CornerConfig corners[4], TerrainFn terrain,
+                  void* terrainCtx);
+
+// If chassis state is NaN/inf, restore the last finite pose on terrain.
+void sanitize(State* s, const CornerConfig corners[4], TerrainFn terrain,
+              void* terrainCtx);
+
 // Compute orthonormal basis matching RacerGame::carBasis (left-handed: fwd x right = up).
 void basis(float yaw, float pitch, float roll,
            float fwd[3], float right[3], float up[3]);

@@ -19,6 +19,7 @@ namespace Audio {
 void init() {}
 bool ready() { return false; }
 void update(const RacerGame&, float) {}
+void silence() {}
 }  // namespace Audio
 }  // namespace Racer
 
@@ -644,6 +645,19 @@ void init() {
 }
 
 bool ready() { return gReady; }
+
+void silence() {
+  gPrevGnd = 4;
+  gPrevVy = 0.0F;
+  gLandCool = 0.18F;
+  gBumpCool = 0.16F;
+  gLoop[VSlip].vol = 0.0F;
+  gLoop[VSlip].target = 0.0F;
+  gOne[OLand].on = false;
+  gOne[OLand].vol = 0.0F;
+  gOne[OBump].on = false;
+  gOne[OBump].vol = 0.0F;
+}
 
 void update(const RacerGame& g, float dt) {
   if (!gReady) {

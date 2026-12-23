@@ -153,11 +153,23 @@ void formatSpeed(char* out, int kmh) {
 
 }  // namespace
 
-void set(const Reading& r) { gRead = r; }
+void set(const Reading& r) {
+  gRead = r;
+  if (!(gRead.speedKmh == gRead.speedKmh) || gRead.speedKmh > 1.0e6F ||
+      gRead.speedKmh < -1.0e6F) {
+    gRead.speedKmh = 0.0F;
+  }
+  if (!(gRead.rpm == gRead.rpm) || gRead.rpm < 0.0F) gRead.rpm = 0.0F;
+  if (gRead.rpm > 1.0F) gRead.rpm = 1.0F;
+}
 
 const Reading& get() { return gRead; }
 
 void fillFromSpeed(float speedUnitsPerSec) {
+  if (!(speedUnitsPerSec == speedUnitsPerSec) || speedUnitsPerSec > 1.0e6F ||
+      speedUnitsPerSec < -1.0e6F) {
+    speedUnitsPerSec = 0.0F;
+  }
   const float kKmhPerUnit = 3.6F / Terrain::kUnitsPerMetre;
   gRead.speedKmh = speedUnitsPerSec * kKmhPerUnit;
   float absKmh = gRead.speedKmh < 0.0F ? -gRead.speedKmh : gRead.speedKmh;

@@ -56,6 +56,10 @@ using Tyra::Color;
 using Tyra::Engine;
 using Tyra::Math;
 using Tyra::Vec4;
+namespace {
+float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*);
+}
+
 // World half-extent lives in racer_world.hpp (2000 m -> 4 x 4 km, 4x playable area).
 constexpr float kWorld = World::kHalfUnits;
 constexpr float kWalk = 9.0F;
@@ -336,6 +340,11 @@ void RacerGame::init() {
   carPos.y = Terrain::heightAt(carPos.x, carPos.z) + kWheelRadius + kStrut -
              kDesignSag;
   Buggy::reset(&buggy, carPos.x, carPos.y, carPos.z, carYaw);
+  {
+    Buggy::CornerConfig settleCfg[4];
+    buildBuggyCorners(settleCfg);
+    Buggy::settleWheels(&buggy, settleCfg, buggyTerrainFn, nullptr);
+  }
   playerPos.y = Terrain::heightAt(playerPos.x, playerPos.z);
   initCubes();
   // The wheel loader parks on the flattest open ground near spawn, facing
@@ -921,6 +930,7 @@ void RacerGame::tryEnterExit() {
     lookWasHeld = false;
     lookReturning = false;
     inCar = false;
+    quietBuggyTravel();
     // The parked car kept its last speed, and pushCubesFromCircle() kept
     // kicking cubes with it.
     carSpeed = 0.0F;
@@ -985,6 +995,7 @@ void RacerGame::tryEnterExit() {
 
   if (nearCarDoor()) {
     inCar = true;
+    quietBuggyTravel();
     carSpeed = 0.0F;
     yawRate = 0.0F;
     camYaw = carYaw;
@@ -1103,6 +1114,7 @@ void RacerGame::updateOnFoot(float dt) {
 namespace {
 float buggyTerrainFn(float x, float z, Buggy::SurfaceKind* surfOut, void*) {
   float h = Terrain::heightAt(x, z);
+  if (!(h == h) || h > 1.0e6F || h < -1.0e6F) h = 0.0F;
   if (surfOut) {
     Buggy::SurfaceKind sk = Buggy::SurfaceSnow;
     if (!Terrain::editedAt(x, z)) {
@@ -1151,6 +1163,16 @@ void RacerGame::buildBuggyCorners(Buggy::CornerConfig out[4]) const {
     out[i].effectiveK = cornerSpring(c);
     out[i].pressureDrag = 0.12F * fabsf(c.tire.pressure - rated) / rated;
   }
+}
+
+void RacerGame::quietBuggyTravel() {
+  Buggy::CornerConfig cfg[4];
+  buildBuggyCorners(cfg);
+  Buggy::halt(&buggy);
+  Buggy::settleWheels(&buggy, cfg, buggyTerrainFn, nullptr);
+  syncCarFromBuggy();
+  Tracks::clearContacts();
+  Audio::silence();
 }
 
 void RacerGame::syncCarFromBuggy() {
@@ -1227,6 +1249,7 @@ void RacerGame::updateInCar(float dt) {
     if (hillBegin(dt, &hx, &hz, &hyaw)) {
       float gy = Terrain::heightAt(hx, hz) + kWheelRadius + kStrut - kDesignSag;
       Buggy::reset(&buggy, hx, gy, hz, hyaw * 0.017453292F);
+      quietBuggyTravel();
       syncCarFromBuggy();
     }
     gas = true;
@@ -1253,6 +1276,10 @@ void RacerGame::updateInCar(float dt) {
   Buggy::WorldParams wp{kWorld, nullptr, 0};
 
   Buggy::step(&buggy, dt, bin, cfg, wp, buggyTerrainFn, nullptr);
+  if (!Buggy::finiteState(buggy)) {
+    Buggy::sanitize(&buggy, cfg, buggyTerrainFn, nullptr);
+    quietBuggyTravel();
+  }
   if (buggy.justRighted) {
     say("BUGGY RIGHTED");
   }
@@ -5124,6 +5151,8 @@ void RacerGame::fastTravel(int dest) {
     pitchVel = 0.0F;
     rollVel = 0.0F;
     if (dest == 4) carYaw = 3.14159265F;
+    Buggy::reset(&buggy, carPos.x, carPos.y, carPos.z, carYaw);
+    quietBuggyTravel();
     playerPos = carPos;
   } else if (inLoader) {
     loader.warp(x, z, loader.yawR);
@@ -5881,18 +5910,35 @@ void RacerGame::loop() {
   if (!inCar) Race::update(0.0F, playerPos.x, playerPos.z, false);
   if (simSteps == 0) serviceTerrain();
   if (!fullMapOpen) {
-    if (!inCar && (fabsf(buggy.forwardSpeed) > 0.08F ||
-                   fabsf(buggy.lateralSpeed) > 0.08F ||
-                   buggy.groundedCount < 4 || fabsf(buggy.vy) > 0.08F)) {
+    if (!inCar) {
+      // Always settle: a dig under a parked buggy must reseat the wheels.
       Buggy::CornerConfig cfg[4];
       buildBuggyCorners(cfg);
       Buggy::WorldParams wp{kWorld, nullptr, 0};
+      if (!Buggy::finiteState(buggy)) {
+        Buggy::sanitize(&buggy, cfg, buggyTerrainFn, nullptr);
+        quietBuggyTravel();
+      }
       Buggy::stepParked(&buggy, dt, cfg, wp, buggyTerrainFn, nullptr);
       syncCarFromBuggy();
       resolveBuggySolids(dt);
     }
 #if RACER_BUGGY_TRACKS
     {
+      static float lastTrackX = 0.0F;
+      static float lastTrackZ = 0.0F;
+      static bool haveTrackPose = false;
+      if (haveTrackPose) {
+        float dx = buggy.x - lastTrackX;
+        float dz = buggy.z - lastTrackZ;
+        if (dx * dx + dz * dz > 16.0F) {
+          Tracks::clearContacts();
+          Audio::silence();
+        }
+      }
+      lastTrackX = buggy.x;
+      lastTrackZ = buggy.z;
+      haveTrackPose = true;
       Tracks::WheelContact wc[4];
       for (int i = 0; i < 4; i++) {
         wc[i].x = buggy.wheels[i].contactX;
@@ -5923,8 +5969,12 @@ void RacerGame::loop() {
   }
   {
     BuggyHud::Reading r;
-    r.speedKmh = (buggy.forwardSpeed / Terrain::kUnitsPerMetre) * 3.6F;
-    float rpm01 = (buggy.engineRpm - 1000.0F) / 6200.0F;
+    float spd = buggy.forwardSpeed;
+    if (!(spd == spd) || spd > 1.0e6F || spd < -1.0e6F) spd = 0.0F;
+    r.speedKmh = (spd / Terrain::kUnitsPerMetre) * 3.6F;
+    float rpm = buggy.engineRpm;
+    if (!(rpm == rpm) || rpm > 1.0e6F || rpm < -1.0e6F) rpm = 1000.0F;
+    float rpm01 = (rpm - 1000.0F) / 6200.0F;
     if (rpm01 < 0.0F) rpm01 = 0.0F;
     if (rpm01 > 1.0F) rpm01 = 1.0F;
     r.rpm = rpm01;

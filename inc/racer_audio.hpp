@@ -27,5 +27,8 @@ bool ready();
 // (read only), mixes this frame's audio and queues it without blocking.
 void update(const RacerGame& g, float dt);
 
+// Drop landing / bump / slip history so a teleport or seat swap stays quiet.
+void silence();
+
 }  // namespace Audio
 }  // namespace Racer
