@@ -203,6 +203,10 @@ void init() {
   gReady = gV != nullptr && gC != nullptr;
 }
 
+void clearContacts() {
+  for (int i = 0; i < 4; i++) gW[i].have = false;
+}
+
 void tick(float dt, float yaw, bool driving, const WheelContact wheels[4]) {
   if (!gReady) return;
   if (dt < 0.0F) dt = 0.0F;

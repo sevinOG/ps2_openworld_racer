@@ -11,7 +11,8 @@ namespace Tune {
 constexpr float kUnitsPerMetre = 1.22F;
 constexpr float kGravity = 9.81F * kUnitsPerMetre;  // 11.9682 u/s^2
 constexpr float kSubDt = 1.0F / 240.0F;             // fixed physics substep
-constexpr int kMaxSubSteps = 8;
+constexpr int kMaxSubSteps = 8;                     // 20 FPS hitch still caps here
+constexpr float kMaxFrameDt = 0.10F;                // clamp a 0.1 s spike / stall
 constexpr float kMaxSpeed = 42.0F;                  // safety clamp, u/s
 
 // --- Chassis geometry (matches RacerGame) ---

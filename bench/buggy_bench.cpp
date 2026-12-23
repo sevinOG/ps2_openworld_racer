@@ -48,12 +48,6 @@ void makeStockCorners(CornerConfig c[4]) {
   c[3] = front;
 }
 
-bool finiteState(const State& s) {
-  return isfinite(s.x) && isfinite(s.y) && isfinite(s.z) &&
-         isfinite(s.vx) && isfinite(s.vy) && isfinite(s.vz) &&
-         isfinite(s.yaw) && isfinite(s.pitch) && isfinite(s.roll);
-}
-
 }  // namespace
 
 int main() {
@@ -359,6 +353,81 @@ int main() {
     bool ok = dist[0] > dist[1] + 4.0F && lat[1] > lat[0] + 0.35F;
     printf("[11] ICE GRIP: packedZ=%.1f iceZ=%.1f packedLat=%.2f iceLat=%.2f %s\n",
            dist[0], dist[1], lat[0], lat[1], ok ? "PASS" : "FAIL");
+    if (!ok) fails++;
+  }
+
+  // 12. A 0.1 s frame hitch must not explode the chassis.
+  {
+    TestTerrain terr{0, SurfaceSnow};
+    State s{};
+    reset(&s, 0.0F, 0.42F, 0.0F, 0.0F);
+    Input in{};
+    in.throttle = 1.0F;
+    in.swayFront = in.swayRear = true;
+    for (int f = 0; f < 90; f++) {
+      step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+    }
+    float y0 = s.y;
+    float spd0 = fabsf(s.forwardSpeed);
+    step(&s, 0.10F, in, corners, world, evalTerrain, &terr);
+    bool ok = finiteState(s) && s.y > 0.20F && s.y < 1.20F &&
+              fabsf(s.forwardSpeed) < 42.5F && fabsf(s.y - y0) < 0.80F &&
+              fabsf(s.forwardSpeed) < spd0 + 8.0F;
+    printf("[12] DT SPIKE 0.1s: y=%.3f v=%.2f finite=%d %s\n",
+           s.y, s.forwardSpeed, finiteState(s) ? 1 : 0, ok ? "PASS" : "FAIL");
+    if (!ok) fails++;
+  }
+
+  // 13. Teleport / reseat: rates die and the chassis sits on the new ground.
+  {
+    TestTerrain terr{2, SurfaceSnow};
+    State s{};
+    reset(&s, 0.0F, 0.42F, 0.0F, 0.0F);
+    Input in{};
+    in.throttle = 1.0F;
+    in.swayFront = in.swayRear = true;
+    for (int f = 0; f < 120; f++) {
+      step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+    }
+    reseat(&s, 40.0F, -25.0F, 0.7F, corners, evalTerrain, &terr);
+    float g = evalTerrain(40.0F, -25.0F, nullptr, &terr);
+    bool halted = fabsf(s.vx) < 1.0e-4F && fabsf(s.vy) < 1.0e-4F &&
+                  fabsf(s.vz) < 1.0e-4F && fabsf(s.yawRate) < 1.0e-4F;
+    bool placed = fabsf(s.x - 40.0F) < 0.01F && fabsf(s.z + 25.0F) < 0.01F &&
+                  fabsf(s.y - (g + 0.40F)) < 0.08F;
+    for (int f = 0; f < 30; f++) {
+      Input park{};
+      park.swayFront = park.swayRear = true;
+      step(&s, 1.0F / 60.0F, park, corners, world, evalTerrain, &terr);
+    }
+    bool ok = finiteState(s) && halted && placed && s.groundedCount >= 3 &&
+              fabsf(s.forwardSpeed) < 1.5F;
+    printf("[13] TELEPORT: x=%.2f z=%.2f y=%.3f gnd=%d v=%.2f %s\n",
+           s.x, s.z, s.y, s.groundedCount, s.forwardSpeed, ok ? "PASS" : "FAIL");
+    if (!ok) fails++;
+  }
+
+  // 14. NaN injection recovers to a finite pose on terrain.
+  {
+    TestTerrain terr{0, SurfaceSnow};
+    State s{};
+    reset(&s, 2.0F, 0.42F, 3.0F, 0.2F);
+    Input in{};
+    in.swayFront = in.swayRear = true;
+    for (int f = 0; f < 60; f++) {
+      step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+    }
+    float safeX = s.x;
+    float safeZ = s.z;
+    s.x = nanf("");
+    s.vx = nanf("");
+    s.yaw = nanf("");
+    s.wheels[0].omega = nanf("");
+    step(&s, 1.0F / 60.0F, in, corners, world, evalTerrain, &terr);
+    bool ok = finiteState(s) && s.y > 0.20F && s.y < 0.80F &&
+              fabsf(s.x - safeX) < 2.0F && fabsf(s.z - safeZ) < 2.0F;
+    printf("[14] NAN RECOVER: x=%.2f z=%.2f y=%.3f finite=%d %s\n",
+           s.x, s.z, s.y, finiteState(s) ? 1 : 0, ok ? "PASS" : "FAIL");
     if (!ok) fails++;
   }
 

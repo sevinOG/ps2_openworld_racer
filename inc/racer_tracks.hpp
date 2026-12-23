@@ -40,6 +40,8 @@ struct WheelContact {
 };
 
 void init();
+// Drop ute stamp history so a teleport or seat swap cannot draw a streak.
+void clearContacts();
 // Once per presented frame. driving is true while the player is in the buggy.
 // wheels[4] are the physics contacts (RL, RR, FL, FR).
 void tick(float dt, float yaw, bool driving, const WheelContact wheels[4]);
@@ -55,6 +57,7 @@ void draw(Tyra::StaticPipeline* stapip, const Tyra::Vec4& eye);
 bool pending();
 #else
 inline void init() {}
+inline void clearContacts() {}
 inline void tick(float, float, bool, const void*) {}
 inline void draw(Tyra::StaticPipeline*, const Tyra::Vec4&) {}
 inline bool pending() { return false; }

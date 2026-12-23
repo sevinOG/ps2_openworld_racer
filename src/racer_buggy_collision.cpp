@@ -172,8 +172,8 @@ void closestSegSeg(float ax, float ay, float az, float bx, float by, float bz,
       sD = a;
     }
   }
-  float sc = (fabsf(sN) < 1.0e-8F) ? 0.0F : sN / sD;
-  float tc = (fabsf(tN) < 1.0e-8F) ? 0.0F : tN / tD;
+  float sc = (fabsf(sD) < 1.0e-8F || fabsf(sN) < 1.0e-8F) ? 0.0F : sN / sD;
+  float tc = (fabsf(tD) < 1.0e-8F || fabsf(tN) < 1.0e-8F) ? 0.0F : tN / tD;
   *pax = ax + ux * sc;
   *pay = ay + uy * sc;
   *paz = az + uz * sc;
@@ -606,10 +606,22 @@ void rebuild() {
 
 int resolve(Body* body, float dt) {
   if (!body) return 0;
+  auto finitef = [](float v) { return v == v && v < 1.0e20F && v > -1.0e20F; };
+  if (!finitef(body->x) || !finitef(body->y) || !finitef(body->z) ||
+      !finitef(body->vx) || !finitef(body->vy) || !finitef(body->vz) ||
+      !finitef(body->yaw) || !finitef(body->yawRate)) {
+    body->vx = 0.0F;
+    body->vy = 0.0F;
+    body->vz = 0.0F;
+    body->yawRate = 0.0F;
+    gHitN = 0;
+    return 0;
+  }
   if (body->halfLen < 0.2F) body->halfLen = 0.2F;
   if (body->radius < 0.2F) body->radius = 0.2F;
   if (body->halfH < 0.1F) body->halfH = 0.1F;
-  if (dt < 0.0F) dt = 0.0F;
+  if (!finitef(dt) || dt < 0.0F) dt = 0.0F;
+  if (dt > 0.10F) dt = 0.10F;
 
   int total = 0;
   for (int iter = 0; iter < 3; iter++) {
