@@ -24,6 +24,12 @@ constexpr float kLookK = 56.0F;
 constexpr float kLookD = 14.0F;
 constexpr float kFollowAir = 3.2F;
 constexpr float kFollowGnd = 14.0F;
+constexpr float kLandLag = 0.42F;
+constexpr float kShakeCap = 0.26F;
+constexpr float kShakeGain = 0.028F;
+constexpr float kShakeDecay = 7.5F;
+constexpr float kShakeHz = 36.0F;
+constexpr float kLandMin = 1.1F;
 
 void spring3(float* x, float* y, float* z, float* vx, float* vy, float* vz,
              float tx, float ty, float tz, float k, float d, float ky, float dy,
@@ -105,6 +111,12 @@ void reset(State* s, const Target* t) {
   s->lz = lz;
   s->vx = s->vy = s->vz = 0.0F;
   s->lvx = s->lvy = s->lvz = 0.0F;
+  s->shake = 0.0F;
+  s->shakeT = 0.0F;
+  s->shakePh = 0.0F;
+  s->fallPeak = 0.0F;
+  s->shakeX = s->shakeY = s->shakeZ = 0.0F;
+  s->wasAir = t->airborne;
   s->primed = 1;
   liftOverTerrain(s);
 }
@@ -115,21 +127,58 @@ void update(State* s, const Target* t, float dt) {
   if (dt > 0.05F) dt = 0.05F;
   if (!s->primed) reset(s, t);
 
+  if (t->airborne) {
+    float fall = t->vy < 0.0F ? -t->vy : 0.0F;
+    if (fall > s->fallPeak) s->fallPeak = fall;
+  } else if (s->wasAir) {
+    float impact = t->landImpact;
+    if (s->fallPeak > impact) impact = s->fallPeak;
+    if (impact < 0.0F) impact = 0.0F;
+    if (impact > kLandMin) {
+      float amp = impact * kShakeGain;
+      if (amp > kShakeCap) amp = kShakeCap;
+      if (amp > s->shake) s->shake = amp;
+      s->shakeT = 0.28F;
+    }
+    s->fallPeak = 0.0F;
+  }
+  s->wasAir = t->airborne;
+
   float followRate = t->airborne ? kFollowAir : kFollowGnd;
+  float posK = kPosK;
+  float posD = kPosD;
+  float ky = t->airborne ? kPosKYAir : kPosK;
+  float dy = t->airborne ? kPosDYAir : kPosD;
+  if (s->shakeT > 0.0F) {
+    followRate *= kLandLag;
+    posK *= kLandLag;
+    ky *= kLandLag;
+  }
   float blend = 1.0F - expf(-followRate * dt);
   s->followY += (t->y - s->followY) * blend;
 
   float ex, ey, ez, lx, ly, lz;
   desiredPose(t, s->followY, &ex, &ey, &ez, &lx, &ly, &lz);
 
-  float ky = t->airborne ? kPosKYAir : kPosK;
-  float dy = t->airborne ? kPosDYAir : kPosD;
-  spring3(&s->x, &s->y, &s->z, &s->vx, &s->vy, &s->vz, ex, ey, ez, kPosK, kPosD,
+  spring3(&s->x, &s->y, &s->z, &s->vx, &s->vy, &s->vz, ex, ey, ez, posK, posD,
           ky, dy, dt);
   spring3(&s->lx, &s->ly, &s->lz, &s->lvx, &s->lvy, &s->lvz, lx, ly, lz, kLookK,
           kLookD, kLookK, kLookD, dt);
 
   liftOverTerrain(s);
+
+  s->shakeX = s->shakeY = s->shakeZ = 0.0F;
+  if (s->shakeT > 0.0F || s->shake > 0.002F) {
+    s->shakeT -= dt;
+    if (s->shakeT < 0.0F) s->shakeT = 0.0F;
+    s->shake *= expf(-kShakeDecay * dt);
+    if (s->shake < 0.002F) s->shake = 0.0F;
+    s->shakePh += dt * kShakeHz;
+    float env = s->shake;
+    s->shakeX = sinf(s->shakePh) * env;
+    s->shakeY = sinf(s->shakePh * 1.37F + 0.6F) * env * 0.72F;
+    s->shakeZ = cosf(s->shakePh * 0.91F) * env * 0.55F;
+  }
 
   // Stay behind the buggy: if the spring overshoots through the chassis,
   // push the eye back out along the look heading.

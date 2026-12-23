@@ -672,7 +672,8 @@ class RacerGame : public Tyra::Game {
   void ink(const Tyra::Vec4& a, const Tyra::Vec4& b, const Tyra::Color& c);
   void carBasis(Tyra::Vec4* fwd, Tyra::Vec4* right, Tyra::Vec4* up) const;
   void drawWheel(const Tyra::Vec4& center, const Tyra::Vec4& axle, float spin,
-                 float radius, const Tyra::Color& rubber, const Tyra::Color& hub);
+                 float radius, const Tyra::Color& rubber, const Tyra::Color& hub,
+                 float omega = 0.0F);
   void drawPenguin(const Tyra::Vec4& feet, const Tyra::Vec4& fwd,
                    const Tyra::Vec4& right, const Tyra::Vec4& up);
   void drawBoxYaw(const Tyra::Vec4& center, float yaw, float hx, float hy,

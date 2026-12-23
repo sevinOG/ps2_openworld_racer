@@ -13,6 +13,12 @@ struct State {
   float vx, vy, vz;
   float lvx, lvy, lvz;
   float followY;
+  float shake;
+  float shakeT;
+  float shakePh;
+  float fallPeak;
+  float shakeX, shakeY, shakeZ;
+  int wasAir;
   int primed;
 };
 
@@ -24,6 +30,7 @@ struct Target {
   float lookYaw;
   float lookPitch;
   int airborne;
+  float landImpact;  // downward speed at the landing frame, else 0
 };
 
 void reset(State* s, const Target* t);
