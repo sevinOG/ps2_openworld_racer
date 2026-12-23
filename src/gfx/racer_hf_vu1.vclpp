@@ -58,16 +58,27 @@ in_hw_clip CLIP
 ; skewed tile projection u = s*rx + k*y, v = s*rz + k*y. Walls still move
 ; the UV as y changes so steep faces take texture from the side. The
 ; rotation is the same at every world point, so LOD rings cannot seam.
-#macro MakeUV: dst, w
-    sub            dst,        vf00,    vf00
-    mul.x          acc,        w[x],    uvrot[x]
-    madd.x         uvtmp,      w[z],    uvrot[z]
-    mul.x          acc,        w[x],    uvrot[y]
-    madd.x         uvtmp2,     w[z],    uvrot[w]
-    mul.x          dst,        uvtmp,   uvscale[x]
-    madd.x         dst,        w[y],    uvscale[y]
-    mul.y          dst,        uvtmp2,  uvscale[x]
-    madd.y         dst,        w[y],    uvscale[y]
+#macro MakeUV: dst, vtx
+    sub            dst,        vf00,     vf00
+    sub            uvtmp2,     vf00,     vf00
+    mul.x          uvtmp,      vtx,      vf00[y]
+    mr32           uvtmp2,     vtx
+    mr32           uvtmp2,     uvtmp2
+    mul.x          acc,        uvtmp,    uvrot[x]
+    madd.x         dst,        uvtmp2,   uvrot[z]
+    mul.x          acc,        uvtmp,    uvrot[y]
+    madd.x         uvtmp,      uvtmp2,   uvrot[w]
+    mr32           uvtmp2,     uvscale
+    mul.x          acc,        dst,      uvscale[x]
+    madd.x         dst,        uvtmp2,   vtx[y]
+    mul.x          acc,        uvtmp,    uvscale[x]
+    madd.x         uvtmp,      uvtmp2,   vtx[y]
+    sub            uvtmp2,     vf00,     vf00
+    add.x          uvtmp2,     uvtmp,    vf00[x]
+    mr32           uvtmp2,     uvtmp2
+    mr32           uvtmp2,     uvtmp2
+    mr32           uvtmp2,     uvtmp2
+    add            dst,        dst,      uvtmp2
 #endmacro
 
 #macro ShadeStore: dest
