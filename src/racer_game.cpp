@@ -5452,7 +5452,7 @@ void RacerGame::autoDrive(float dt, float* lx, bool* gas, bool* brake) {
       {-439.0F,  345.0F, 8 },   // west rim approach
       {-500.0F,  250.0F, 8 },   // cp 8
       {-360.0F,  255.0F, 9 },   // Mirror Lake ice crossing (triggers lake still)
-      {-265.0F,  230.0F, 9 },   // Mirror Lake pier west entry
+      {-262.0F,  202.0F, 9 },   // Mirror Lake south-of-pier shore exit (clear of pier posts at -262,228)
       {-235.0F,  215.0F, 9 },   // cp 9
       {-186.0F,  193.0F, 10 },  // cabin approach
       {-145.0F,  165.0F, 10 },  // cp 10
