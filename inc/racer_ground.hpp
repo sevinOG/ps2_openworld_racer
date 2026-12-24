@@ -213,15 +213,25 @@ private:
   static constexpr int kGroups = kTiles * kTiles;
   static constexpr int kGroupVerts = kTile * kTile * 6;
   static_assert(kTiles * kTile == 2 * kRing, "ring tiles cover the window");
+  // World-anchored toroidal ring tiles (10x10 chunks each -> 4x4 covers any 28x28 window
+  // without shifting interior tiles on 1-chunk focus steps).
+  static constexpr int kPackTile = 10;
+  static constexpr int kRingGroupVerts = kPackTile * kPackTile * 6;
+  static constexpr int kRingBudgetStead = 32;  // post-boot ring corner budget (~8 quads/frame)
+  static constexpr int kOuterWarmBudget = 6;   // post-boot outer corner warm budget/frame
   int ringQX[kRingSlots][kRingSlots];
   int ringQZ[kRingSlots][kRingSlots];
   unsigned char ringQMode[kRingSlots][kRingSlots];  // 0 degenerate, 1 coarse
   int ringLive = 0;
-  // Packed live quads, one tile of the window. Heights are the min/max of
-  // the corners copied in, not a cached box pointer.
-  Tyra::Vec4 ringPackV[kGroups][kGroupVerts];
-  Tyra::Color ringPackC[kGroups][kGroupVerts];
+  // Packed live quads, one world-anchored tile of the window. Heights are the
+  // min/max of the corners copied in, not a cached box pointer.
+  Tyra::Vec4 ringPackV[kGroups][kRingGroupVerts];
+  Tyra::Color ringPackC[kGroups][kRingGroupVerts];
   int ringPackN[kGroups] = {};
+  int ringTileTx[kGroups] = {};
+  int ringTileTz[kGroups] = {};
+  unsigned int ringTileDirtyMask = 0xFFFFu;
+  unsigned int ringTileUrgentMask = 0xFFFFu;
   float ringMinY[kGroups] = {};
   float ringMaxY[kGroups] = {};
   int ringX0[kGroups] = {};
@@ -229,6 +239,9 @@ private:
   void* ringGChain[kGroups] = {};
   bool ringGDirty[kGroups] = {};
   bool ringPackDirty = true;
+  int moveDx = 0, moveDz = 0;
+  int moveHold = 0;
+  bool outerBootDone = false;
   int finePatches = 0;
   // Ring quads, then the near coarse quads cut up (buildNearCoarse): one
   // draw call, since every call waits on the VU1.
@@ -279,6 +292,8 @@ private:
   int outerFx = 0x7fffffff, outerFz = 0x7fffffff;
   bool outerPending = true;
   bool outerCorner(int ox, int oz, int* budget, float* h, Tyra::Color* c);
+  bool warmOuter(int fcx, int fcz, unsigned int maxCyc);
+  void prefetchAhead(int fcx, int fcz, unsigned int maxCyc);
   void buildOuter(int fcx, int fcz);
   Tyra::Vec4 ringTriV[kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax];
   Tyra::Color ringTriC[kRingSlots * kRingSlots * 6 + kOuterVerts + kNearVertsMax];

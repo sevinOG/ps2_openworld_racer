@@ -88,7 +88,13 @@ struct Chain {
   bool fogValid;
   float fogMinX, fogMaxX, fogMinY, fogMaxY, fogMinZ, fogMaxZ;
   bool fogAabbValid;
+  bool fogIdentity;
+  bool fogHitsLake;
+  unsigned fogFrame;
 };
+
+unsigned gHfFrame = 0;
+int gFogBudget = 0;
 
 unsigned progWords(u32* start, u32* end) {
   unsigned count = static_cast<unsigned>(end - start) / 2;
@@ -376,14 +382,32 @@ Tyra::Color* fogMesh(Chain* ch, Mesh& m, Tyra::Color* src, bool meshDirty) {
     ch->fogMaxZ = maxZ;
     ch->fogAabbValid = true;
   }
+  bool identity = false;
+  bool hitsLake = false;
   if (ch->fogAabbValid) {
+    if (!grew && !meshDirty && ch->fogIdentity &&
+        Sky::fogMeshBoxIsIdentity(ch->fogMinX, ch->fogMaxX, ch->fogMinY, ch->fogMaxY,
+                                  ch->fogMinZ, ch->fogMaxZ)) {
+      ch->fogValid = haveCam;
+      ch->fogFrame = gHfFrame;
+      if (haveCam) {
+        ch->fogEyeX = eye.x;
+        ch->fogEyeY = eye.y;
+        ch->fogEyeZ = eye.z;
+      }
+      return out;
+    }
     Sky::fogTerrainMeshBox(out, src, m.verts, n, ch->fogMinX, ch->fogMaxX, ch->fogMinY,
-                           ch->fogMaxY, ch->fogMinZ, ch->fogMaxZ);
+                           ch->fogMaxY, ch->fogMinZ, ch->fogMaxZ, m.kind == Quads6,
+                           &identity, &hitsLake);
   } else {
     Sky::fogTerrainMesh(out, src, m.verts, n);
   }
   Gfx::syncRange(out, n * sizeof(Tyra::Color));
   ch->fogValid = haveCam;
+  ch->fogIdentity = identity;
+  ch->fogHitsLake = hitsLake;
+  ch->fogFrame = gHfFrame;
   ch->fogCount = n;
   if (haveCam) {
     ch->fogEyeX = eye.x;
@@ -416,15 +440,35 @@ int updateChain(Mesh& m) {
     c->fogCount = 0;
     c->fogValid = false;
     c->fogAabbValid = false;
+    c->fogIdentity = false;
+    c->fogHitsLake = false;
+    c->fogFrame = 0;
     *m.chain = c;
     dirty = true;
   }
-  // Skip per-vertex fog rewrite when the mesh is clean and the camera moved < 0.25 units.
+  // Skip per-vertex fog rewrite when the mesh is clean and camera motion is small
+  // (0.85 u non-ice / 0.55 u ice), or stagger clean-tile fog updates across frames
+  // so driving at 70 km/h never fogs all 32 tiles in one frame.
   Tyra::Vec4 camEye, camLook;
   const bool haveCam = Sky::cameraState(camEye, camLook);
   if (!dirty && c->pkt && c->built == m.count && c->fog && c->fogCap >= m.count && c->fogValid && haveCam) {
     float dx = camEye.x - c->fogEyeX, dy = camEye.y - c->fogEyeY, dz = camEye.z - c->fogEyeZ;
-    if (dx * dx + dy * dy + dz * dz < 0.0625F) return 0;
+    float d2 = dx * dx + dy * dy + dz * dz;
+    float thresh2 = c->fogHitsLake ? 0.3025F : 0.7225F;  // 0.55 u / 0.85 u
+    if (d2 < thresh2) return 0;
+    // Near unfogged non-ice tile stays identity -> zero-cost skip!
+    if (c->fogIdentity && c->fogAabbValid &&
+        Sky::fogMeshBoxIsIdentity(c->fogMinX, c->fogMaxX, c->fogMinY, c->fogMaxY,
+                                  c->fogMinZ, c->fogMaxZ)) {
+      c->fogEyeX = camEye.x;
+      c->fogEyeY = camEye.y;
+      c->fogEyeZ = camEye.z;
+      c->fogFrame = gHfFrame;
+      return 0;
+    }
+    // Budget clean fog refreshes (at most 6 clean tiles/frame, unless very stale > 4.0 u).
+    if (gFogBudget <= 0 && d2 < 16.0F) return 0;
+    gFogBudget--;
   }
   Tyra::Color* src = m.colors;
 #ifdef RACER_V2_DIGTINT
@@ -639,10 +683,17 @@ int send(const Tyra::M4x4& mvp, unsigned zMethod, Mesh* meshes, int nMeshes) {
 #endif
   if (nMeshes < 0 || nMeshes > 64) trap("meshes", static_cast<unsigned>(nMeshes), 64);
   uploadProgram();
+  gHfFrame++;
+  gFogBudget = 6;
   void* list[64];
   int nlist = 0;
   int rebuilt = 0;
-  for (int i = 0; i < nMeshes; i++) {
+  // Rotate the starting index for clean fog updates so every tile gets serviced fairly
+  // when gFogBudget throttles during high-speed driving.
+  const int startIdx = nMeshes > 0 ? static_cast<int>(gHfFrame % static_cast<unsigned>(nMeshes)) : 0;
+  for (int step = 0; step < nMeshes; step++) {
+    int i = step + startIdx;
+    if (i >= nMeshes) i -= nMeshes;
     Mesh& m = meshes[i];
     if (m.count == 0) continue;
     rebuilt += updateChain(m);

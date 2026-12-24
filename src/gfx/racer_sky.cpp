@@ -346,13 +346,14 @@ bool meshHitsLake(float minX, float maxX, float minZ, float maxZ) {
 }
 
 // View sheen and sun glint. No sqrt: graze and spec use squared lengths.
-void iceShade(Tyra::Color& c, float x, float y, float z) {
+inline void iceShade(Tyra::Color& c, float x, float y, float z) {
   float cover = Terrain::lakeBlend(x, z);
   if (cover < 0.08F) return;
   float dx = gEye.x - x, dy = gEye.y - y, dz = gEye.z - z;
   float d2 = dx * dx + dy * dy + dz * dz;
   if (d2 < 1.0e-4F) return;
-  float graze = (dx * dx + dz * dz) / d2;
+  float invD2 = 1.0F / d2;
+  float graze = (dx * dx + dz * dz) * invD2;
   float fres = graze * graze;
   float t = cover * (0.08F + 0.34F * fres);
   c.r += (kHaze.r - c.r) * t;
@@ -362,31 +363,59 @@ void iceShade(Tyra::Color& c, float x, float y, float z) {
   float rx = -dx, ry = dy, rz = -dz;
   float dot = rx * kSunX + ry * kSunY + rz * kSunZ;
   if (dot <= 0.0F) return;
-  float spec = (dot * dot) / d2;
+  float spec = (dot * dot) * invD2;
   if (spec < 0.86F) return;
-  float g = (spec - 0.86F) / 0.14F;
+  float g = (spec - 0.86F) * (1.0F / 0.14F);
   g = g * g * cover;
   c.r += (255.0F - c.r) * g;
   c.g += (248.0F - c.g) * g;
   c.b += (230.0F - c.b) * g;
 }
 
-void iceShadeMesh(Tyra::Color* cols, const Tyra::Vec4* verts, unsigned n,
-                  float minX, float maxX, float minZ, float maxZ) {
-  if (!gEyeSet || !meshHitsLake(minX, maxX, minZ, maxZ)) return;
-  for (unsigned k = 0; k < n; k++) iceShade(cols[k], verts[k].x, verts[k].y, verts[k].z);
+inline void fogVertFast(Tyra::Color& c, float x, float y, float z,
+                        float start2, float end2, float invSpan) {
+  float dx = x - gEye.x, dy = y - gEye.y, dz = z - gEye.z;
+  float d2 = dx * dx + dy * dy + dz * dz;
+  if (d2 <= start2) return;
+  if (d2 >= end2) {
+    c.r = kHaze.r;
+    c.g = kHaze.g;
+    c.b = kHaze.b;
+    return;
+  }
+  float t = (sqrtf(d2) - kFogStart) * invSpan;
+  float f = t * t * (3.0F - 2.0F * t);
+  if (f <= 0.0F) return;
+  c.r += (kHaze.r - c.r) * f;
+  c.g += (kHaze.g - c.g) * f;
+  c.b += (kHaze.b - c.b) * f;
 }
 
 }  // namespace
 
+bool fogMeshBoxIsIdentity(float minX, float maxX, float minY, float maxY, float minZ, float maxZ) {
+  if (!gEyeSet) return true;
+  if (meshHitsLake(minX, maxX, minZ, maxZ)) return false;
+  float fx = (gEye.x - minX > maxX - gEye.x) ? gEye.x - minX : maxX - gEye.x;
+  float fy = (gEye.y - minY > maxY - gEye.y) ? gEye.y - minY : maxY - gEye.y;
+  float fz = (gEye.z - minZ > maxZ - gEye.z) ? gEye.z - minZ : maxZ - gEye.z;
+  return (fx * fx + fy * fy + fz * fz) <= kFogStart * kFogStart;
+}
+
 void fogTerrainMeshBox(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
                        unsigned n, float minX, float maxX, float minY, float maxY,
-                       float minZ, float maxZ) {
+                       float minZ, float maxZ, bool quads6, bool* outIdentity,
+                       bool* outHitsLake) {
+  if (outIdentity) *outIdentity = false;
+  if (outHitsLake) *outHitsLake = false;
   if (!out || !src || n == 0) return;
   if (!gEyeSet || !verts) {
     for (unsigned k = 0; k < n; k++) out[k] = src[k];
+    if (outIdentity) *outIdentity = true;
     return;
   }
+  const bool ice = meshHitsLake(minX, maxX, minZ, maxZ);
+  if (outHitsLake) *outHitsLake = ice;
   float cx = gEye.x < minX ? minX : (gEye.x > maxX ? maxX : gEye.x);
   float cy = gEye.y < minY ? minY : (gEye.y > maxY ? maxY : gEye.y);
   float cz = gEye.z < minZ ? minZ : (gEye.z > maxZ ? maxZ : gEye.z);
@@ -396,12 +425,32 @@ void fogTerrainMeshBox(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec
   float fy = (gEye.y - minY > maxY - gEye.y) ? gEye.y - minY : maxY - gEye.y;
   float fz = (gEye.z - minZ > maxZ - gEye.z) ? gEye.z - minZ : maxZ - gEye.z;
   float far2 = fx * fx + fy * fy + fz * fz;
-  if (far2 <= kFogStart * kFogStart) {
-    for (unsigned k = 0; k < n; k++) out[k] = src[k];
-    iceShadeMesh(out, verts, n, minX, maxX, minZ, maxZ);
+  const float start2 = kFogStart * kFogStart;
+  const float end2 = kFogEnd * kFogEnd;
+  if (far2 <= start2) {
+    if (!ice) {
+      for (unsigned k = 0; k < n; k++) out[k] = src[k];
+      if (outIdentity) *outIdentity = true;
+      return;
+    }
+    if (quads6) {
+      for (unsigned q = 0; q + 6 <= n; q += 6) {
+        out[q] = src[q]; iceShade(out[q], verts[q].x, verts[q].y, verts[q].z);
+        out[q + 1] = src[q + 1]; iceShade(out[q + 1], verts[q + 1].x, verts[q + 1].y, verts[q + 1].z);
+        out[q + 2] = src[q + 2]; iceShade(out[q + 2], verts[q + 2].x, verts[q + 2].y, verts[q + 2].z);
+        out[q + 3] = out[q];
+        out[q + 4] = out[q + 2];
+        out[q + 5] = src[q + 5]; iceShade(out[q + 5], verts[q + 5].x, verts[q + 5].y, verts[q + 5].z);
+      }
+    } else {
+      for (unsigned k = 0; k < n; k++) {
+        out[k] = src[k];
+        iceShade(out[k], verts[k].x, verts[k].y, verts[k].z);
+      }
+    }
     return;
   }
-  if (near2 >= kFogEnd * kFogEnd) {
+  if (near2 >= end2) {
     for (unsigned k = 0; k < n; k++) {
       out[k] = src[k];
       out[k].r = kHaze.r;
@@ -410,11 +459,45 @@ void fogTerrainMeshBox(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec
     }
     return;
   }
-  const bool ice = meshHitsLake(minX, maxX, minZ, maxZ);
-  for (unsigned k = 0; k < n; k++) {
-    out[k] = src[k];
-    if (ice) iceShade(out[k], verts[k].x, verts[k].y, verts[k].z);
-    fogTerrain(out[k], verts[k].x, verts[k].y, verts[k].z);
+  const float invSpan = 1.0F / (kFogEnd - kFogStart);
+  if (quads6) {
+    if (ice) {
+      for (unsigned q = 0; q + 6 <= n; q += 6) {
+        out[q] = src[q];
+        iceShade(out[q], verts[q].x, verts[q].y, verts[q].z);
+        fogVertFast(out[q], verts[q].x, verts[q].y, verts[q].z, start2, end2, invSpan);
+        out[q + 1] = src[q + 1];
+        iceShade(out[q + 1], verts[q + 1].x, verts[q + 1].y, verts[q + 1].z);
+        fogVertFast(out[q + 1], verts[q + 1].x, verts[q + 1].y, verts[q + 1].z, start2, end2, invSpan);
+        out[q + 2] = src[q + 2];
+        iceShade(out[q + 2], verts[q + 2].x, verts[q + 2].y, verts[q + 2].z);
+        fogVertFast(out[q + 2], verts[q + 2].x, verts[q + 2].y, verts[q + 2].z, start2, end2, invSpan);
+        out[q + 3] = out[q];
+        out[q + 4] = out[q + 2];
+        out[q + 5] = src[q + 5];
+        iceShade(out[q + 5], verts[q + 5].x, verts[q + 5].y, verts[q + 5].z);
+        fogVertFast(out[q + 5], verts[q + 5].x, verts[q + 5].y, verts[q + 5].z, start2, end2, invSpan);
+      }
+    } else {
+      for (unsigned q = 0; q + 6 <= n; q += 6) {
+        out[q] = src[q];
+        fogVertFast(out[q], verts[q].x, verts[q].y, verts[q].z, start2, end2, invSpan);
+        out[q + 1] = src[q + 1];
+        fogVertFast(out[q + 1], verts[q + 1].x, verts[q + 1].y, verts[q + 1].z, start2, end2, invSpan);
+        out[q + 2] = src[q + 2];
+        fogVertFast(out[q + 2], verts[q + 2].x, verts[q + 2].y, verts[q + 2].z, start2, end2, invSpan);
+        out[q + 3] = out[q];
+        out[q + 4] = out[q + 2];
+        out[q + 5] = src[q + 5];
+        fogVertFast(out[q + 5], verts[q + 5].x, verts[q + 5].y, verts[q + 5].z, start2, end2, invSpan);
+      }
+    }
+  } else {
+    for (unsigned k = 0; k < n; k++) {
+      out[k] = src[k];
+      if (ice) iceShade(out[k], verts[k].x, verts[k].y, verts[k].z);
+      fogVertFast(out[k], verts[k].x, verts[k].y, verts[k].z, start2, end2, invSpan);
+    }
   }
 }
 

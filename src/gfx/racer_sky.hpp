@@ -50,7 +50,10 @@ void fogTerrainMesh(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* 
 // Camera motion then skips the per-vertex bounds walk.
 void fogTerrainMeshBox(Tyra::Color* out, const Tyra::Color* src, const Tyra::Vec4* verts,
                        unsigned n, float minX, float maxX, float minY, float maxY,
-                       float minZ, float maxZ);
+                       float minZ, float maxZ, bool quads6 = false, bool* outIdentity = nullptr,
+                       bool* outHitsLake = nullptr);
+// Fast AABB test: true if the mesh is completely inside kFogStart and misses both lakes.
+bool fogMeshBoxIsIdentity(float minX, float maxX, float minY, float maxY, float minZ, float maxZ);
 
 // 0 = no fog .. 1 = full haze, for a distance in world units.
 float fogAmount(float dist);

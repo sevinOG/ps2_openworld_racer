@@ -410,7 +410,10 @@ inline float smooth01(float t) {
 }
 
 inline float smoothstep(float a, float b, float x) {
-  return smooth01((x - a) / (b - a));
+  if (x <= a) return 0.0F;
+  if (x >= b) return 1.0F;
+  float t = (x - a) / (b - a);
+  return t * t * (3.0F - 2.0F * t);
 }
 
 // Fast smooth radial bump (C1, compact support at r = radius): avoids expf.
@@ -428,15 +431,15 @@ inline float spawnGenerator(float x, float z) {
   h += 4.2F * sinf(x * 0.045F) * cosf(z * 0.038F);
   h += 6.5F * sinf(x * 0.017F + 0.6F) * sinf(z * 0.015F);
   h += 2.0F * sinf(x * 0.09F + z * 0.06F);
-  float dx = x - 95.0F;
-  float dz = z - 70.0F;
-  h += 46.0F * expf(-(dx * dx + dz * dz) / 2400.0F);
-  float dx2 = x + 120.0F;
-  float dz2 = z - 30.0F;
-  h += 24.0F * expf(-(dx2 * dx2 + dz2 * dz2) / 3800.0F);
-  float dx3 = x - 20.0F;
-  float dz3 = z + 110.0F;
-  h += 16.0F * expf(-(dx3 * dx3 + dz3 * dz3) / 2800.0F);
+  float dx = x - 95.0F, dz = z - 70.0F;
+  float d1 = dx * dx + dz * dz;
+  if (d1 < 43200.0F) h += 46.0F * expf(-d1 * (1.0F / 2400.0F));
+  float dx2 = x + 120.0F, dz2 = z - 30.0F;
+  float d2 = dx2 * dx2 + dz2 * dz2;
+  if (d2 < 68400.0F) h += 24.0F * expf(-d2 * (1.0F / 3800.0F));
+  float dx3 = x - 20.0F, dz3 = z + 110.0F;
+  float d3 = dx3 * dx3 + dz3 * dz3;
+  if (d3 < 50400.0F) h += 16.0F * expf(-d3 * (1.0F / 2800.0F));
   return h;
 }
 
@@ -472,26 +475,30 @@ constexpr TrailWp kSpurWps[] = {
 };
 constexpr int kSpurN = static_cast<int>(sizeof(kSpurWps) / sizeof(kSpurWps[0]));
 
-inline void closestSeg(float x, float z, const TrailWp& a, const TrailWp& b,
-                       float* bestD2, float* bestY) {
-  float minX = a.x < b.x ? a.x : b.x;
-  float maxX = a.x > b.x ? a.x : b.x;
-  if (x < minX - 24.0F || x > maxX + 24.0F) return;
-  float minZ = a.z < b.z ? a.z : b.z;
-  float maxZ = a.z > b.z ? a.z : b.z;
-  if (z < minZ - 24.0F || z > maxZ + 24.0F) return;
-  float abx = b.x - a.x, abz = b.z - a.z;
-  float ab2 = abx * abx + abz * abz;
-  float t = ab2 > 1e-4F ? ((x - a.x) * abx + (z - a.z) * abz) / ab2 : 0.0F;
-  if (t < 0.0F) t = 0.0F;
-  else if (t > 1.0F) t = 1.0F;
-  float px = a.x + abx * t, pz = a.z + abz * t;
-  float dx = x - px, dz = z - pz;
-  float d2 = dx * dx + dz * dz;
-  if (d2 < *bestD2) {
-    *bestD2 = d2;
-    *bestY = a.y + (b.y - a.y) * smooth01(t);
-  }
+struct TrailSeg {
+  float ax, az, ay, abx, abz, dy, invAb2;
+  float minX, maxX, minZ, maxZ;
+};
+constexpr int kTotalTrailSegs = kLoopN + (kSpurN - 1);
+TrailSeg gTrailSegs[kTotalTrailSegs];
+bool gTrailSegsInit = false;
+
+void initTrailSegs() {
+  int k = 0;
+  auto add = [&](const TrailWp& a, const TrailWp& b) {
+    TrailSeg& s = gTrailSegs[k++];
+    s.ax = a.x; s.az = a.z; s.ay = a.y;
+    s.abx = b.x - a.x; s.abz = b.z - a.z; s.dy = b.y - a.y;
+    float ab2 = s.abx * s.abx + s.abz * s.abz;
+    s.invAb2 = ab2 > 1e-4F ? (1.0F / ab2) : 0.0F;
+    s.minX = (a.x < b.x ? a.x : b.x) - 24.0F;
+    s.maxX = (a.x > b.x ? a.x : b.x) + 24.0F;
+    s.minZ = (a.z < b.z ? a.z : b.z) - 24.0F;
+    s.maxZ = (a.z > b.z ? a.z : b.z) + 24.0F;
+  };
+  for (int i = 0; i < kLoopN; i++) add(kLoopWps[i], kLoopWps[(i + 1) % kLoopN]);
+  for (int i = 0; i + 1 < kSpurN; i++) add(kSpurWps[i], kSpurWps[i + 1]);
+  gTrailSegsInit = true;
 }
 
 inline void sampleTrail(float x, float z, float* outD2, float* outY) {
@@ -499,28 +506,49 @@ inline void sampleTrail(float x, float z, float* outD2, float* outY) {
   *outY = 0.0F;
   // Fast global AABB reject for the loop + spur.
   if (x < -530.0F || x > 630.0F || z < -400.0F || z > 540.0F) return;
-  for (int i = 0; i < kLoopN; i++) {
-    closestSeg(x, z, kLoopWps[i], kLoopWps[(i + 1) % kLoopN], outD2, outY);
+  if (!gTrailSegsInit) initTrailSegs();
+  float bestD2 = 1.0e9F;
+  float bestY = 0.0F;
+  for (int i = 0; i < kTotalTrailSegs; i++) {
+    const TrailSeg& s = gTrailSegs[i];
+    if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ) continue;
+    float t = ((x - s.ax) * s.abx + (z - s.az) * s.abz) * s.invAb2;
+    if (t < 0.0F) t = 0.0F;
+    else if (t > 1.0F) t = 1.0F;
+    float dx = x - (s.ax + s.abx * t);
+    float dz = z - (s.az + s.abz * t);
+    float d2 = dx * dx + dz * dz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestY = s.ay + s.dy * (t * t * (3.0F - 2.0F * t));
+    }
   }
-  for (int i = 0; i + 1 < kSpurN; i++) {
-    closestSeg(x, z, kSpurWps[i], kSpurWps[i + 1], outD2, outY);
-  }
+  *outD2 = bestD2;
+  *outY = bestY;
 }
 
 // Mirror Lake (West-Northwest frozen glacier lake) & South Tarn (Southeast alpine pond).
+constexpr float kInvMirrorRx2 = 1.0F / (135.0F * 135.0F);
+constexpr float kInvMirrorRz2 = 1.0F / (102.0F * 102.0F);
+constexpr float kInvTarnR2 = 1.0F / (72.0F * 72.0F);
+
 inline float mirrorLakeU(float x, float z) {
   float dx = x + 360.0F;
+  if (dx < -240.0F || dx > 240.0F) return 4.0F;
   float dz = z - 260.0F;
+  if (dz < -240.0F || dz > 240.0F) return 4.0F;
   // Slight rotation for organic glacial cirque shape.
   float rx = dx * 0.94F + dz * 0.34F;
   float rz = -dx * 0.34F + dz * 0.94F;
-  return (rx * rx) / (135.0F * 135.0F) + (rz * rz) / (102.0F * 102.0F);
+  return (rx * rx) * kInvMirrorRx2 + (rz * rz) * kInvMirrorRz2;
 }
 
 inline float southTarnU(float x, float z) {
   float dx = x - 560.0F;
+  if (dx < -130.0F || dx > 130.0F) return 4.0F;
   float dz = z + 560.0F;
-  return (dx * dx + dz * dz) / (72.0F * 72.0F);
+  if (dz < -130.0F || dz > 130.0F) return 4.0F;
+  return (dx * dx + dz * dz) * kInvTarnR2;
 }
 
 }  // namespace

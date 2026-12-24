@@ -548,6 +548,17 @@ void GroundRenderer::init() {
     }
   }
   ringLive = 0;
+  ringTileDirtyMask = 0xFFFFu;
+  ringTileUrgentMask = 0xFFFFu;
+  for (int g = 0; g < kGroups; g++) {
+    ringTileTx[g] = 0x7fffffff;
+    ringTileTz[g] = 0x7fffffff;
+    ringPackN[g] = 0;
+  }
+  moveDx = 0;
+  moveDz = 0;
+  moveHold = 0;
+  outerBootDone = false;
   for (int j = 0; j < kRingSlots; j++) {
     for (int i = 0; i < kRingSlots; i++) {
       ringQX[j][i] = 0x3fffffff;
@@ -1229,24 +1240,46 @@ bool GroundRenderer::ringCached(int cx, int cz) const {
   return ringKeyX[j][i] == cx && ringKeyZ[j][i] == cz;
 }
 
+namespace {
+inline int floorDiv10(int x) {
+  return x >= 0 ? (x / 10) : -((-x + 9) / 10);
+}
+inline int ringTileSlot(int cx, int cz) {
+  return ((floorDiv10(cz) & 3) << 2) | (floorDiv10(cx) & 3);
+}
+}  // namespace
+
 // Ring corner at chunk corner (cx, cz), from a world-anchored cache.
 void GroundRenderer::ringCorner(int cx, int cz, float* h, Color* c) {
   int i = cx & (kRingCache - 1), j = cz & (kRingCache - 1);
   if (ringKeyX[j][i] != cx || ringKeyZ[j][i] != cz) {
-    float x = static_cast<float>(cx) * kChunkSize;
-    float z = static_cast<float>(cz) * kChunkSize;
-    const float e = kChunkSize;
-    float hc = Terrain::generatorCached(x, z);
-    float dx = (Terrain::generatorCached(x + e, z) - Terrain::generatorCached(x - e, z)) / (2.0F * e);
-    float dz = (Terrain::generatorCached(x, z + e) - Terrain::generatorCached(x, z - e)) / (2.0F * e);
-    float s = shadeOf(dx, dz);
-    ringH[j][i] = hc;
+    // Reuse already-computed outer LOD corner for even chunk coordinates (identical normal & litNatural).
+    bool reused = false;
+    if (((cx | cz) & 1) == 0) {
+      int ox = cx >> 1, oz = cz >> 1;
+      int oi = ox & (kOuterCache - 1), oj = oz & (kOuterCache - 1);
+      if (outerKeyX[oj][oi] == ox && outerKeyZ[oj][oi] == oz) {
+        ringH[j][i] = outerH[oj][oi];
+        ringC[j][i] = outerC[oj][oi];
+        reused = true;
+      }
+    }
+    if (!reused) {
+      float x = static_cast<float>(cx) * kChunkSize;
+      float z = static_cast<float>(cz) * kChunkSize;
+      const float e = kChunkSize;
+      float hc = Terrain::generatorCached(x, z);
+      float dx = (Terrain::generatorCached(x + e, z) - Terrain::generatorCached(x - e, z)) * (0.5F / e);
+      float dz = (Terrain::generatorCached(x, z + e) - Terrain::generatorCached(x, z - e)) * (0.5F / e);
+      float s = shadeOf(dx, dz);
+      ringH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE
-    (void)s;
-    ringC[j][i] = litNatural(x, z, hc, dx, dz, cx * 16, cz * 16);
+      (void)s;
+      ringC[j][i] = litNatural(x, z, hc, dx, dz, cx * 16, cz * 16);
 #else
-    ringC[j][i] = Color(kSnowR * s, kSnowG * s, kSnowB * s, 128.0F);
+      ringC[j][i] = Color(kSnowR * s, kSnowG * s, kSnowB * s, 128.0F);
 #endif
+    }
     ringKeyX[j][i] = cx;
     ringKeyZ[j][i] = cz;
     const EditCorner* ec = editCornerN > 0 ? findEditCorner(cx, cz) : nullptr;
@@ -2136,6 +2169,14 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   //    from the height cache are filled at most kRingBudget a frame.
   const int lo = -kRing, n2 = 2 * kRing;
   if (fcx != ringFcx || fcz != ringFcz) {
+    if (ringFcx != 0x7fffffff) {
+      int stepX = fcx - ringFcx, stepZ = fcz - ringFcz;
+      if (stepX >= -4 && stepX <= 4 && stepZ >= -4 && stepZ <= 4) {
+        moveDx = stepX > 0 ? 1 : (stepX < 0 ? -1 : 0);
+        moveDz = stepZ > 0 ? 1 : (stepZ < 0 ? -1 : 0);
+        moveHold = 30;
+      }
+    }
     for (int j = 0; j < kRingSlots; j++) {
       for (int i = 0; i < kRingSlots; i++) {
         int dx = ringQX[j][i] - fcx, dz = ringQZ[j][i] - fcz;
@@ -2165,34 +2206,61 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     morphFx = fcx;
     morphFz = fcz;
     morphEpoch++;
-    // All band quads in one frame (a split rewrite would leave corners
-    // shared by quads morphed for different focuses: cracks). One cache
-    // writeback for the whole ring instead of one per quad.
-    int left = 1 << 30;
+    // All band quads in one frame (no integer divisions; fast cached corner read).
+    // Tile repacks for morph-only changes are non-urgent and spread 4 tiles/frame in packRing.
     ringBatchSync = true;
-    const int total = kRingSlots * kRingSlots;
-    while (morphCursor < total && left > 0) {
-      int i = morphCursor % kRingSlots, j = morphCursor / kRingSlots;
-      morphCursor++;
-      if (ringQMode[j][i] != 1) continue;
-      int dx = ringQX[j][i] - fcx, dz = ringQZ[j][i] - fcz;
-      int a = dx < 0 ? -dx : dx + 1, b = dz < 0 ? -dz : dz + 1;
-      int ox = ringQX[j][i] - ofx, oz = ringQZ[j][i] - ofz;
-      int a2 = ox < 0 ? -ox : ox + 1, b2 = oz < 0 ? -oz : oz + 1;
-      if ((a > b ? a : b) <= kOuterMorph0 && (a2 > b2 ? a2 : b2) <= kOuterMorph0) continue;
-      if (!ringCached(ringQX[j][i], ringQZ[j][i]) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i]) ||
-          !ringCached(ringQX[j][i], ringQZ[j][i] + 1) || !ringCached(ringQX[j][i] + 1, ringQZ[j][i] + 1)) continue;
-      writeRingQuad(i, j, ringQX[j][i], ringQZ[j][i], true);
-      left--;
+    for (int j = 0; j < kRingSlots; j++) {
+      for (int i = 0; i < kRingSlots; i++) {
+        if (ringQMode[j][i] != 1) continue;
+        int cx = ringQX[j][i], cz = ringQZ[j][i];
+        int dx = cx - fcx, dz = cz - fcz;
+        int a = dx < 0 ? -dx : dx + 1, b = dz < 0 ? -dz : dz + 1;
+        int ox = cx - ofx, oz = cz - ofz;
+        int a2 = ox < 0 ? -ox : ox + 1, b2 = oz < 0 ? -oz : oz + 1;
+        if ((a > b ? a : b) <= kOuterMorph0 && (a2 > b2 ? a2 : b2) <= kOuterMorph0) continue;
+        if (!ringCached(cx, cz) || !ringCached(cx + 1, cz) ||
+            !ringCached(cx, cz + 1) || !ringCached(cx + 1, cz + 1)) continue;
+        int i0 = cx & (kRingCache - 1), i1 = (cx + 1) & (kRingCache - 1);
+        int j0 = cz & (kRingCache - 1), j1 = (cz + 1) & (kRingCache - 1);
+        float h00 = ringH[j0][i0], h10 = ringH[j0][i1], h01 = ringH[j1][i0], h11 = ringH[j1][i1];
+        Color a00 = ringC[j0][i0], a10 = ringC[j0][i1], a01 = ringC[j1][i0], a11 = ringC[j1][i1];
+        morphCorner(cx, cz, &h00, &a00);
+        morphCorner(cx + 1, cz, &h10, &a10);
+        morphCorner(cx, cz + 1, &h01, &a01);
+        morphCorner(cx + 1, cz + 1, &h11, &a11);
+        int k = (j * kRingSlots + i) * 6;
+        float xa = static_cast<float>(cx) * kChunkSize;
+        float za = static_cast<float>(cz) * kChunkSize;
+        Vec4 p00(xa, h00, za), p10(xa + kChunkSize, h10, za);
+        Vec4 p01(xa, h01, za + kChunkSize), p11(xa + kChunkSize, h11, za + kChunkSize);
+        ringTriV[k] = p00; ringTriC[k++] = a00;
+        ringTriV[k] = p10; ringTriC[k++] = a10;
+        ringTriV[k] = p11; ringTriC[k++] = a11;
+        ringTriV[k] = p00; ringTriC[k++] = a00;
+        ringTriV[k] = p11; ringTriC[k++] = a11;
+        ringTriV[k] = p01; ringTriC[k++] = a01;
+        ringTileDirtyMask |= (1u << ringTileSlot(cx, cz));
+        ringPackDirty = true;
+      }
     }
     ringBatchSync = false;
+#ifndef RACER_HF
+    const int total = kRingSlots * kRingSlots;
     Gfx::syncRange(ringTriV, static_cast<unsigned>(total * 6) * sizeof(Vec4));
     Gfx::syncRange(ringTriC, static_cast<unsigned>(total * 6) * sizeof(Color));
-    if (morphCursor >= total) morphCursor = -1;
+#endif
+    ringChainDirty = true;
+    morphCursor = -1;
   }
   V1ADD(3, v1m0);
   unsigned int v1r0 = V1MARK();
-  int budget = kRingBudget;
+  const bool morphRan = (gV1T[3] > 0);
+  const bool ringBootDone = (ringLive >= 400);
+  const unsigned int ringCycStart = cyc();
+  constexpr unsigned int kRingMaxCyc = 294912u * 55u / 100u;  // 0.55 ms post-boot ceiling
+  int ringBuilt = 0;
+  // Don't build new ring corners on the same frame as a morph rewrite.
+  int budget = (ringBootDone && morphRan) ? 0 : (ringBootDone ? kRingBudgetStead : kRingBudget);
   for (int j = 0; j < n2; j++) {
     for (int i = 0; i < n2; i++) {
       int cx = fcx + lo + i;
@@ -2223,8 +2291,15 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
         // rebuilt once the budget allows). A quad whose fine patch just left
         // is drawn by nothing, so it is written anyway (a few a frame).
         const bool wasFine = ringQMode[sj][si] == 0 && ringQX[sj][si] == cx && ringQZ[sj][si] == cz;
-        if (budget <= 0 && !wasFine) continue;
+        if (!wasFine) {
+          if (budget <= 0) continue;
+          if (ringBootDone && ringBuilt >= 2 && (cyc() - ringCycStart) >= kRingMaxCyc) {
+            budget = 0;
+            continue;
+          }
+        }
         budget -= 4;
+        ringBuilt++;
       }
       writeRingQuad(si, sj, cx, cz, true);
     }
@@ -2233,22 +2308,54 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   const int base = kRingSlots * kRingSlots * 6;
   editFcx = fcx;
   editFcz = fcz;
+  bool outerDidWork = false;
 #ifndef RACER_NO_OUTER_LOD
   {
-    // V1: a one-chunk focus step rebuilds the outer LOD the next frame, not
-    // in the frame that writes the new ring row (the outer overlaps the ring
-    // by a chunk, so a one-frame lag leaves no gap). Bigger jumps and edit-
-    // set changes stay immediate.
+    // V1: a one-chunk focus step warms new outer corners incrementally (kOuterWarmBudget/frame)
+    // and only rebuilds the outer vertex buffer once all needed corners are cached.
+    // On boot (outerN == 0), build immediately so the horizon fills right away.
     int odx = fcx - outerFx, odz = fcz - outerFz;
     bool step = (odx != 0 || odz != 0) && odx >= -1 && odx <= 1 && odz >= -1 && odz <= 1;
     if (step && !outerPending && outerDeferFrame == 0) outerDeferFrame = frame + 1;
     bool due = outerPending || (!step && (odx != 0 || odz != 0)) || (step && outerDeferFrame != 0 && frame >= outerDeferFrame);
     if (due) {
-      V1T(5, buildOuter(fcx, fcz));
-      outerDeferFrame = 0;
+      if (!outerBootDone) {
+        V1T(5, buildOuter(fcx, fcz));
+        outerDeferFrame = 0;
+        outerDidWork = true;
+      } else if (!morphRan && ringBuilt <= 2) {
+        constexpr unsigned int kOuterMaxCyc = 294912u * 55u / 100u;  // 0.55 ms ceiling
+        unsigned int ow0 = cyc();
+        bool ready = false;
+        V1T(5, ready = warmOuter(fcx, fcz, kOuterMaxCyc));
+        outerDidWork = true;
+        if (ready) {
+          if ((cyc() - ow0) < 294912u * 15u / 100u) {
+            // All corners already cached -> emit outer mesh now (~0.3 ms).
+            V1T(5, buildOuter(fcx, fcz));
+            outerDeferFrame = 0;
+          } else {
+            // Corners finished warming this frame; emit the cheap mesh copy next frame.
+            outerPending = true;
+          }
+        } else {
+          outerPending = true;
+        }
+      } else {
+        outerPending = true;
+      }
     }
   }
 #endif
+  // On quiet frames (no morph, no outer work, ring didn't build new corners), prefetch
+  // corners ahead along travel direction within a strict 0.45 ms cycle budget.
+  if (moveHold > 0) {
+    moveHold--;
+    if (outerBootDone && !outerDidWork && !morphRan && ringBuilt == 0) {
+      constexpr unsigned int kPrefetchMaxCyc = 294912u * 45u / 100u;
+      V1T(4, prefetchAhead(fcx, fcz, kPrefetchMaxCyc));
+    }
+  }
   // Ring quads rewritten this frame (a fine patch came or went) must
   // rebuild the edited-chunk mesh in the same frame, or an edited chunk
   // whose fine patch just left is drawn by neither for a frame.
@@ -2256,7 +2363,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 #ifndef RACER_NO_OUTER_LOD
   // V1/P1: a lagged outer rebuild runs at most every 8 frames and never in
   // a frame that repacks the ring or rebuilt the outer already.
-  if (outerLag && !ringPackDirty && outerFx == fcx && outerFz == fcz && frame - outerBuiltFrame >= 8) {
+  if (outerLag && !ringPackDirty && !outerDidWork && outerFx == fcx && outerFz == fcz && frame - outerBuiltFrame >= 8) {
     V1T(5, buildOuter(fcx, fcz));
   }
 #endif
@@ -2265,12 +2372,14 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     // A chunk started or stopped being drawn from its grid: repack the
     // ring and rebuild the outer LOD so the flat quads are left out.
     ringPackDirty = true;
+    ringTileDirtyMask = 0xFFFFu;
+    ringTileUrgentMask = 0xFFFFu;
     if (editSetOuter) outerPending = true;
     editSetChanged = false;
     editSetOuter = false;
   }
 #ifndef RACER_NO_OUTER_LOD
-  if (outerPending) V1T(5, buildOuter(fcx, fcz));
+  if (outerPending && !outerBootDone) V1T(5, buildOuter(fcx, fcz));
 #endif
   bool ringRepacked = ringPackDirty || ringChangedBefore;
   if (ringPackDirty) V1T(6, packRing(fcx, fcz));
@@ -2382,8 +2491,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     if (ringPackN[g] <= 0) continue;
     float x0 = static_cast<float>(ringX0[g]) * kChunkSize;
     float z0 = static_cast<float>(ringZ0[g]) * kChunkSize;
-    float x1 = x0 + static_cast<float>(kTile) * kChunkSize;
-    float z1 = z0 + static_cast<float>(kTile) * kChunkSize;
+    float x1 = x0 + static_cast<float>(kPackTile) * kChunkSize;
+    float z1 = z0 + static_cast<float>(kPackTile) * kChunkSize;
     if (!(ringMinY[g] <= ringMaxY[g]) || rejectBox(x0, ringMinY[g], z0, x1, ringMaxY[g], z1)) {
       culledN++;
       continue;
@@ -2394,7 +2503,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     rm.colors = ringPackC[g];
     rm.mask = nullptr;
     rm.count = static_cast<unsigned>(ringPackN[g]);
-    rm.reserve = kGroupVerts;
+    rm.reserve = kRingGroupVerts;
     rm.kind = Hf::Quads6;
     rm.dirty = &ringGDirty[g];
     tris += ringPackN[g] / 3;
@@ -2549,8 +2658,8 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     if (ringPackN[g] <= 0) continue;
     float x0 = static_cast<float>(ringX0[g]) * kChunkSize;
     float z0 = static_cast<float>(ringZ0[g]) * kChunkSize;
-    float x1 = x0 + static_cast<float>(kTile) * kChunkSize;
-    float z1 = z0 + static_cast<float>(kTile) * kChunkSize;
+    float x1 = x0 + static_cast<float>(kPackTile) * kChunkSize;
+    float z1 = z0 + static_cast<float>(kPackTile) * kChunkSize;
     if (!(ringMinY[g] <= ringMaxY[g]) || rejectBox(x0, ringMinY[g], z0, x1, ringMaxY[g], z1)) {
       culledN++;
       continue;
@@ -2561,7 +2670,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
     rb.verts = ringPackV[g];
     rb.colors = ringPackC[g];
     rb.count = rv;
-    rb.reserve = kGroupVerts;
+    rb.reserve = kRingGroupVerts;
     rb.quads = false;
     rb.dirty = &ringGDirty[g];
     tris += ringPackN[g] / 3;
@@ -2649,6 +2758,18 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
 bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c) {
   int i = ox & (kOuterCache - 1), j = oz & (kOuterCache - 1);
   if (outerKeyX[j][i] != ox || outerKeyZ[j][i] != oz) {
+    // Reuse already-computed ring corner for even chunk coordinates (zero generator cost).
+    int rcx = ox * 2, rcz = oz * 2;
+    if (ringCached(rcx, rcz)) {
+      int ri = rcx & (kRingCache - 1), rj = rcz & (kRingCache - 1);
+      outerH[j][i] = ringH[rj][ri];
+      outerC[j][i] = ringC[rj][ri];
+      outerKeyX[j][i] = ox;
+      outerKeyZ[j][i] = oz;
+      *h = outerH[j][i];
+      *c = outerC[j][i];
+      return true;
+    }
     if (*budget <= 0) return false;
     (*budget)--;
     const float e = 2.0F * kChunkSize;
@@ -2657,8 +2778,8 @@ bool GroundRenderer::outerCorner(int ox, int oz, int* budget, float* h, Color* c
     // V1: same normal as ringCorner (central difference over one chunk),
     // so the shared even corners light identically in both LODs.
     const float d = kChunkSize;
-    float dx = (Terrain::generatorCached(x + d, z) - Terrain::generatorCached(x - d, z)) / (2.0F * d);
-    float dz = (Terrain::generatorCached(x, z + d) - Terrain::generatorCached(x, z - d)) / (2.0F * d);
+    float dx = (Terrain::generatorCached(x + d, z) - Terrain::generatorCached(x - d, z)) * (0.5F / d);
+    float dz = (Terrain::generatorCached(x, z + d) - Terrain::generatorCached(x, z - d)) * (0.5F / d);
     float sh = shadeOf(dx, dz);
     outerH[j][i] = hc;
 #ifndef RACER_TERRAIN_WIRE
@@ -2757,62 +2878,163 @@ bool GroundRenderer::fineHidden(const FineSlot* s) const {
 }
 
 void GroundRenderer::packRing(int fcx, int fcz) {
-  if (!ringPackDirty) return;
-  const int lo = -kRing;
-  int copied = 0;
-  for (int gz = 0; gz < kTiles; gz++) {
-    for (int gx = 0; gx < kTiles; gx++) {
-      int g = gz * kTiles + gx;
+  if (!ringPackDirty && ringTileDirtyMask == 0u) return;
+  const int loX = fcx - kRing;
+  const int loZ = fcz - kRing;
+  const int tx0 = floorDiv10(loX);
+  const int tz0 = floorDiv10(loZ);
+  // Always repack urgent tiles (enter/exit/edit) immediately; spread non-urgent
+  // morph-only tile repacks at up to 4 tiles/frame so morph never spikes packRing.
+  int nonUrgentLeft = 4;
+  for (int dz = 0; dz < kTiles; dz++) {
+    int tz = tz0 + dz;
+    for (int dx = 0; dx < kTiles; dx++) {
+      int tx = tx0 + dx;
+      int g = ((tz & 3) << 2) | (tx & 3);
+      unsigned int bit = 1u << g;
+      if (ringTileTx[g] != tx || ringTileTz[g] != tz) {
+        ringTileDirtyMask |= bit;
+        ringTileUrgentMask |= bit;
+      }
+      if ((ringTileDirtyMask & bit) == 0u) continue;
+      bool urgent = (ringTileUrgentMask & bit) != 0u;
+      if (!urgent) {
+        if (nonUrgentLeft <= 0) continue;
+        nonUrgentLeft--;
+      }
       int n = 0;
       float minY = 1.0e30F, maxY = -1.0e30F;
-      int cx0 = fcx + lo + gx * kTile;
-      int cz0 = fcz + lo + gz * kTile;
-      for (int j = 0; j < kTile; j++) {
-        for (int i = 0; i < kTile; i++) {
+      int cx0 = tx * kPackTile;
+      int cz0 = tz * kPackTile;
+      int sj0 = ((cz0 % kRingSlots) + kRingSlots) % kRingSlots;
+      int si0 = ((cx0 % kRingSlots) + kRingSlots) % kRingSlots;
+      int sj = sj0;
+      for (int j = 0; j < kPackTile; j++) {
+        int cz = cz0 + j;
+        int si = si0;
+        for (int i = 0; i < kPackTile; i++) {
           int cx = cx0 + i;
-          int cz = cz0 + j;
-          int si = ((cx % kRingSlots) + kRingSlots) % kRingSlots;
-          int sj = ((cz % kRingSlots) + kRingSlots) % kRingSlots;
-          if (ringQMode[sj][si] != 1 || ringQX[sj][si] != cx || ringQZ[sj][si] != cz) continue;
-          int k0 = (sj * kRingSlots + si) * 6;
-          if (findEditChunk(cx, cz)) {
-            copied++;
-            continue;
-          }
-          if (n + 6 > kGroupVerts) {
-            printf("ASSERT ring tile %d verts %d\n", g, n + 6);
-            for (;;) {
+          if (ringQMode[sj][si] == 1 && ringQX[sj][si] == cx && ringQZ[sj][si] == cz &&
+              !findEditChunk(cx, cz)) {
+            int k0 = (sj * kRingSlots + si) * 6;
+            if (n + 6 > kRingGroupVerts) {
+              printf("ASSERT ring tile %d verts %d\n", g, n + 6);
+              for (;;) {
+              }
+            }
+            for (int q = 0; q < 6; q++) {
+              float y = ringTriV[k0 + q].y;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+              ringPackV[g][n] = ringTriV[k0 + q];
+              ringPackC[g][n] = ringTriC[k0 + q];
+              n++;
             }
           }
-          for (int q = 0; q < 6; q++) {
-            float y = ringTriV[k0 + q].y;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-            ringPackV[g][n] = ringTriV[k0 + q];
-            ringPackC[g][n] = ringTriC[k0 + q];
-            n++;
-          }
-          copied++;
+          if (++si == kRingSlots) si = 0;
         }
+        if (++sj == kRingSlots) sj = 0;
       }
+      ringTileTx[g] = tx;
+      ringTileTz[g] = tz;
       ringPackN[g] = n;
       ringMinY[g] = minY;
       ringMaxY[g] = maxY;
       ringX0[g] = cx0;
       ringZ0[g] = cz0;
       ringGDirty[g] = true;
+      ringTileDirtyMask &= ~bit;
+      ringTileUrgentMask &= ~bit;
       if (n > 0) {
         Gfx::syncRange(ringPackV[g], static_cast<unsigned>(n) * sizeof(Vec4));
         Gfx::syncRange(ringPackC[g], static_cast<unsigned>(n) * sizeof(Color));
       }
     }
   }
-  if (copied != ringLive) {
-    printf("ASSERT ring pack copied=%d live=%d\n", copied, ringLive);
-    for (;;) {
+  ringPackDirty = (ringTileDirtyMask != 0u);
+}
+
+bool GroundRenderer::warmOuter(int fcx, int fcz, unsigned int maxCyc) {
+  const unsigned int t0 = cyc();
+  const int ox0 = (fcx >> 1) - kOuter, oz0 = (fcz >> 1) - kOuter;
+  const int in0x = fcx - kRing + 1, in1x = fcx + kRing - 1;
+  const int in0z = fcz - kRing + 1, in1z = fcz + kRing - 1;
+  int warmed = 0;
+  for (int j = 0; j < kOuterSide; j++) {
+    int oz = oz0 + j;
+    int cz0 = oz * 2;
+    for (int i = 0; i < kOuterSide; i++) {
+      int ox = ox0 + i;
+      int cx0 = ox * 2;
+      if (cx0 >= in0x && cx0 + 1 < in1x && cz0 >= in0z && cz0 + 1 < in1z) continue;
+      if (editOuterDrawn(ox, oz)) continue;
+      const int cos[4][2] = {{ox, oz}, {ox + 1, oz}, {ox, oz + 1}, {ox + 1, oz + 1}};
+      for (int q = 0; q < 4; q++) {
+        int ux = cos[q][0], uz = cos[q][1];
+        int ui = ux & (kOuterCache - 1), uj = uz & (kOuterCache - 1);
+        if (outerKeyX[uj][ui] == ux && outerKeyZ[uj][ui] == uz) continue;
+        if (warmed > 0 && (cyc() - t0) >= maxCyc) return false;
+        int b = 1;
+        float h;
+        Color c;
+        outerCorner(ux, uz, &b, &h, &c);
+        if (b == 0) warmed++;
+      }
     }
   }
-  ringPackDirty = false;
+  return true;
+}
+
+void GroundRenderer::prefetchAhead(int fcx, int fcz, unsigned int maxCyc) {
+  if (moveDx == 0 && moveDz == 0) return;
+  const unsigned int t0 = cyc();
+  float h;
+  Color c;
+  // Prefetch ring corners 1..2 rows ahead along travel direction.
+  if (moveDx != 0) {
+    int targetX = (moveDx > 0) ? (fcx + kRing + 1) : (fcx - kRing - 1);
+    for (int off = 0; off < 2; off++) {
+      int cx = targetX + off * moveDx;
+      for (int j = -kRing; j <= kRing; j++) {
+        int cz = fcz + j;
+        if (!ringCached(cx, cz)) {
+          ringCorner(cx, cz, &h, &c);
+          if ((cyc() - t0) >= maxCyc) return;
+        }
+      }
+    }
+  }
+  if (moveDz != 0) {
+    int targetZ = (moveDz > 0) ? (fcz + kRing + 1) : (fcz - kRing - 1);
+    for (int off = 0; off < 2; off++) {
+      int cz = targetZ + off * moveDz;
+      for (int i = -kRing; i <= kRing; i++) {
+        int cx = fcx + i;
+        if (!ringCached(cx, cz)) {
+          ringCorner(cx, cz, &h, &c);
+          if ((cyc() - t0) >= maxCyc) return;
+        }
+      }
+    }
+  }
+  // Prefetch outer corners 1 step ahead along travel direction.
+  int ox0 = (fcx >> 1) - kOuter, oz0 = (fcz >> 1) - kOuter;
+  if (moveDx != 0) {
+    int ox = (moveDx > 0) ? (ox0 + kOuterSide + 1) : (ox0 - 1);
+    for (int j = 0; j <= kOuterSide; j++) {
+      int b = 1;
+      outerCorner(ox, oz0 + j, &b, &h, &c);
+      if (b == 0 && (cyc() - t0) >= maxCyc) return;
+    }
+  }
+  if (moveDz != 0) {
+    int oz = (moveDz > 0) ? (oz0 + kOuterSide + 1) : (oz0 - 1);
+    for (int i = 0; i <= kOuterSide; i++) {
+      int b = 1;
+      outerCorner(ox0 + i, oz, &b, &h, &c);
+      if (b == 0 && (cyc() - t0) >= maxCyc) return;
+    }
+  }
 }
 
 // 0.08 units so the ring wins there and no crack opens at the T-junctions.
@@ -2886,6 +3108,7 @@ void GroundRenderer::buildOuter(int fcx, int fcz) {
     }
   }
   outerN = n;
+  if (!outerPending) outerBootDone = true;
   int packed = 0;
   for (int g = 0; g < kGroups; g++) packed += outerCnt[g];
   if (packed != n) {
@@ -3036,16 +3259,18 @@ void GroundRenderer::morphCorner(int cx, int cz, float* h, Color* c) {
         findEditCorner(ex + 2, ez + 2))
       return;
   }
-  float e00, e10, e01, e11;
-  Color k00, k10, k01, k11;
-  ringCorner(ex, ez, &e00, &k00);
-  ringCorner(ex + 2, ez, &e10, &k10);
-  ringCorner(ex, ez + 2, &e01, &k01);
-  ringCorner(ex + 2, ez + 2, &e11, &k11);
-  float u = (cx & 1) ? 0.5F : 0.0F, v = (cz & 1) ? 0.5F : 0.0F;
-  float ht = splitLerp(e00, e10, e01, e11, u, v);
+  // Only fetch the 2 even corners actually used by the split diagonal (p00-p11):
+  // (odd,even) -> avg(e00, e10); (even,odd) -> avg(e00, e01); (odd,odd) -> avg(e00, e11).
+  float ea, eb;
+  Color ka, kb;
+  ringCorner(ex, ez, &ea, &ka);
+  int ex2 = (cx & 1) ? (ex + 2) : ex;
+  int ez2 = (cz & 1) ? (ez + 2) : ez;
+  ringCorner(ex2, ez2, &eb, &kb);
+  float ht = 0.5F * (ea + eb);
+  Color kt(0.5F * (ka.r + kb.r), 0.5F * (ka.g + kb.g), 0.5F * (ka.b + kb.b), 128.0F);
   *h += (ht - *h) * t;
-  *c = lerpColor(*c, splitColor(k00, k10, k01, k11, u, v), t);
+  *c = lerpColor(*c, kt, t);
   morphMemoH[mj][mi] = *h;
   morphMemoC[mj][mi] = *c;
 #else
@@ -3099,13 +3324,20 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringQZ[sj][si] = cz;
   ringQMode[sj][si] = live ? 1 : 0;
   ringPackDirty = true;
+  {
+    unsigned int bit = 1u << ringTileSlot(cx, cz);
+    ringTileDirtyMask |= bit;
+    ringTileUrgentMask |= bit;
+  }
   float xa = static_cast<float>(cx) * kChunkSize;
   float za = static_cast<float>(cz) * kChunkSize;
   if (!live) {
     // Degenerate: every vertex on one point, nothing reaches the GS.
     Vec4 p(xa, -1000.0F, za);
     for (int q = 0; q < 6; q++) ringTriV[k + q] = p;
+#ifndef RACER_HF
     Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
+#endif
     ringChainDirty = true;
     return;
   }
@@ -3128,10 +3360,12 @@ void GroundRenderer::writeRingQuad(int si, int sj, int cx, int cz, bool live) {
   ringTriV[k] = p00; ringTriC[k++] = a00;
   ringTriV[k] = p11; ringTriC[k++] = a11;
   ringTriV[k] = p01; ringTriC[k++] = a01;
+#ifndef RACER_HF
   if (!ringBatchSync) {
     Gfx::syncRange(&ringTriV[k0], 6 * sizeof(Vec4));
     Gfx::syncRange(&ringTriC[k0], 6 * sizeof(Color));
   }
+#endif
   ringChainDirty = true;
 }
 
