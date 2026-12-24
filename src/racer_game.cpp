@@ -5437,11 +5437,12 @@ void RacerGame::autoDrive(float dt, float* lx, bool* gas, bool* brake) {
       { 480.0F, -280.0F, 3 },   // cp 3
       { 558.0F, -155.0F, 4 },   // east climb mid (clear of pole at 545,-155)
       { 600.0F,  -20.0F, 4 },   // cp 4
-      { 579.0F,  115.0F, 5 },   // east ridge
+      { 572.0F,  115.0F, 5 },   // east ridge (clear of shoulder pine at 595,75)
       { 544.0F,  250.0F, 5 },   // east switchback
-      { 459.0F,  345.0F, 5 },   // summit approach
+      { 448.0F,  354.0F, 5 },   // summit approach (clear of rock/tree at 459,345)
       { 368.0F,  422.0F, 5 },   // summit still spot (clear of beacon at 360,440)
       { 348.0F,  448.0F, 5 },   // cp 5
+      { 325.0F,  438.0F, 6 },   // summit exit (clear of rock/pine at 335,456)
       { 265.0F,  471.0F, 6 },   // ridge mid
       { 160.0F,  490.0F, 6 },   // cp 6
       {  20.0F,  507.0F, 7 },   // north pass east
@@ -5515,7 +5516,8 @@ void RacerGame::autoDrive(float dt, float* lx, bool* gas, bool* brake) {
   float target = 24.0F;
   if (turn > 0.28F) target = 16.0F;
   if (turn > 0.65F) target = 9.5F;
-  if (dist < 26.0F && turn > 0.18F) target = 10.5F;
+  if (turn > 1.05F) target = 5.0F;
+  if (dist < 28.0F && turn > 0.15F) target = 9.0F;
   *gas = carSpeed < target;
   *brake = carSpeed > target + 1.8F;
 

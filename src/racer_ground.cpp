@@ -2257,7 +2257,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
   const bool morphRan = (gV1T[3] > 0);
   const bool ringBootDone = (ringLive >= 400);
   const unsigned int ringCycStart = cyc();
-  constexpr unsigned int kRingMaxCyc = 294912u * 55u / 100u;  // 0.55 ms post-boot ceiling
+  constexpr unsigned int kRingMaxCyc = 294912u * 45u / 100u;  // 0.45 ms post-boot ceiling
   int ringBuilt = 0;
   // Don't build new ring corners on the same frame as a morph rewrite.
   int budget = (ringBootDone && morphRan) ? 0 : (ringBootDone ? kRingBudgetStead : kRingBudget);
@@ -2324,7 +2324,7 @@ void GroundRenderer::draw(Tyra::StaticPipeline* stapip, float focusX, float focu
         outerDeferFrame = 0;
         outerDidWork = true;
       } else if (!morphRan && ringBuilt <= 2) {
-        constexpr unsigned int kOuterMaxCyc = 294912u * 55u / 100u;  // 0.55 ms ceiling
+        constexpr unsigned int kOuterMaxCyc = 294912u * 45u / 100u;  // 0.45 ms ceiling
         unsigned int ow0 = cyc();
         bool ready = false;
         V1T(5, ready = warmOuter(fcx, fcz, kOuterMaxCyc));
